@@ -40,6 +40,7 @@ public final class ProjectViewClient {
     private ViewState project;
     private ViewState global;
     private PendingProjectSwitch pendingProjectSwitch;
+    private PreviewProject previewProject;
     private int globalServerMask;
     private long nextViewId;
     private long nextViewGeneration;
@@ -51,6 +52,9 @@ public final class ProjectViewClient {
     private Consumer<ClientProjectViewStore> stateListener = store -> {};
     private Consumer<ProjectViewScope> deletionListener = scope -> {};
     private Consumer<String> activeProjectListener = projectId -> {};
+    private Consumer<ProjectViewS2CPacket> previewOpenedListener = packet -> {};
+    private Consumer<String> previewClosedListener = projectId -> {};
+    private Consumer<String> previewFailedListener = message -> {};
 
     public ProjectViewClient(Object connection, long connectionGeneration,
             Consumer<CustomPacketPayload> transport, LongSupplier requestIds,
@@ -112,7 +116,20 @@ public final class ProjectViewClient {
         this.activeProjectListener = Objects.requireNonNull(listener, "listener");
     }
 
+    public void setPreviewOpenedListener(Consumer<ProjectViewS2CPacket> listener) {
+        this.previewOpenedListener = Objects.requireNonNull(listener, "listener");
+    }
+
+    public void setPreviewClosedListener(Consumer<String> listener) {
+        this.previewClosedListener = Objects.requireNonNull(listener, "listener");
+    }
+
+    public void setPreviewFailedListener(Consumer<String> listener) {
+        this.previewFailedListener = Objects.requireNonNull(listener, "listener");
+    }
+
     public long openProject(String projectId, int mask) {
+        closePreview(true);
         return openProject(projectId, mask, true);
     }
 
@@ -167,13 +184,59 @@ public final class ProjectViewClient {
             candidate.store.clear();
             return -1;
         }
-        pendingProjectSwitch = new PendingProjectSwitch(requestId, candidate);
+        pendingProjectSwitch = new PendingProjectSwitch(requestId, candidate, false);
         return requestId;
+    }
+
+    /** Opens a read-only candidate without moving the active project's consumers or leases. */
+    public long openPreview(String projectId, int mask) {
+        if (isClosed() || !protocol5.getAsBoolean() || project == null || pendingProjectSwitch != null
+                || controlsProject(projectId)) return -1;
+        ProjectViewScope scope = ProjectViewScope.project(projectId);
+        PreviewProject current = previewProject;
+        if (current != null) {
+            if (current.target.scope.equals(scope)) return current.requestId;
+            closePreview(true);
+        }
+        ViewState candidate = newView(scope, nextViewId(), nextViewGeneration());
+        candidate.notifyOpened = true;
+        candidate.requestedMask = mask;
+        long requestId = send(candidate, ProjectViewAction.OPEN, mask, 0, 0, null, null, List.of());
+        if (requestId <= 0) {
+            candidate.store.clear();
+            return -1;
+        }
+        previewProject = new PreviewProject(requestId, candidate);
+        return requestId;
+    }
+
+    /** Promotes only an acknowledged preview; a failed hand-over leaves the active view intact. */
+    public boolean promotePreview() {
+        PreviewProject preview = previewProject;
+        if (preview == null || preview.openedReceipt == null || pendingProjectSwitch != null) return false;
+        previewProject = null;
+        completeProjectSwitch(new PendingProjectSwitch(preview.requestId, preview.target, true),
+                preview.openedReceipt);
+        return project == preview.target && preview.target.confirmed;
+    }
+
+    public boolean closePreview(boolean notifyServer) {
+        PreviewProject preview = previewProject;
+        if (preview == null) return false;
+        previewProject = null;
+        pendingOpens.remove(preview.requestId);
+        if (notifyServer) {
+            send(preview.target, ProjectViewAction.CLOSE, 0, 0, 0, null, null, List.of());
+        }
+        discardProjectCandidate(preview.target);
+        previewClosedListener.accept(preview.target.scope.projectId());
+        return true;
     }
 
     /** Editors may be opened directly, without creating or reopening the material-list GUI. */
     public void openEditor(String projectId) {
         if (isClosed() || !protocol5.getAsBoolean()) return;
+        closePreview(true);
         if (!controlsProject(projectId)) openProject(projectId, ProjectInterestLeases.BASE_MASK, false);
         setEditor(projectId, true);
     }
@@ -297,7 +360,9 @@ public final class ProjectViewClient {
     }
 
     public void closeGui(String projectId) {
-        if (controlsProject(projectId)) {
+        if (previewProject != null && previewProject.target.scope.projectId().equals(projectId)) {
+            closePreview(true);
+        } else if (controlsProject(projectId)) {
             suppressPendingOpened(projectId);
             applyLease(leases.closeGui(projectId, project.generation));
         } else if (pendingProjectSwitch != null
@@ -350,6 +415,7 @@ public final class ProjectViewClient {
         boolean outlines = leases.isOutlinesActive();
         boolean editor = leases.isEditorOpen();
         cancelPendingProjectSwitch(true);
+        closePreview(true);
         long generation = nextViewGeneration();
         ViewState previous = project;
         ViewState replacement = newView(ProjectViewScope.project(projectId), previous.viewId, generation);
@@ -431,7 +497,7 @@ public final class ProjectViewClient {
     public void onPacket(Object packetConnection, long packetGeneration, ProjectViewS2CPacket packet) {
         if (packetConnection != connection || packetGeneration != connectionGeneration
                 || !protocol5.getAsBoolean()) return;
-        if (handlePendingProjectSwitch(packet)) return;
+        if (handlePreview(packet) || handlePendingProjectSwitch(packet)) return;
         ViewState target = view(packet.scope());
         if (packet.result() == ProjectViewS2CPacket.Result.OPENED) {
             PendingRequest pending = pendingOpens.get(packet.requestId());
@@ -468,6 +534,41 @@ public final class ProjectViewClient {
             default -> false;
         };
         if (changed) stateListener.accept(target.store);
+    }
+
+    private boolean handlePreview(ProjectViewS2CPacket packet) {
+        PreviewProject preview = previewProject;
+        if (preview == null || packet.requestId() != preview.requestId
+                || !preview.target.matches(packet.scope(), packet.viewId(), packet.generation())) {
+            return false;
+        }
+        if (packet.result() == ProjectViewS2CPacket.Result.OPENED) {
+            PendingRequest open = pendingOpens.get(packet.requestId());
+            if (open == null || open.action() != ProjectViewAction.OPEN
+                    || !open.matches(packet.scope(), packet.viewId(), packet.generation())) {
+                closePreview(true);
+                previewFailedListener.accept("preview open expired");
+                return true;
+            }
+            pendingOpens.remove(packet.requestId(), open);
+            if (!assembler.openView(connection, connectionGeneration, preview.target.scope,
+                    preview.target.viewId, preview.target.generation)) {
+                closePreview(true);
+                previewFailedListener.accept("preview view is no longer current");
+                return true;
+            }
+            preview.target.confirmed = true;
+            preview.openedReceipt = packet;
+            previewOpenedListener.accept(packet);
+            return true;
+        }
+        if (packet.result() == ProjectViewS2CPacket.Result.ERROR) {
+            pendingOpens.remove(packet.requestId());
+            closePreview(false);
+            previewFailedListener.accept(packet.message());
+            return true;
+        }
+        return false;
     }
 
     private boolean handlePendingProjectSwitch(ProjectViewS2CPacket packet) {
@@ -516,7 +617,8 @@ public final class ProjectViewClient {
         boolean editor = leases.isEditorOpen()
                 && previous != null && previous.scope.equals(pending.target.scope);
         ViewState target = pending.target;
-        if (!assembler.openView(connection, connectionGeneration, target.scope,
+        // A confirmed preview already owns its assembler generation so it can receive progress.
+        if (!pending.preview && !assembler.openView(connection, connectionGeneration, target.scope,
                 target.viewId, target.generation)) {
             send(target, ProjectViewAction.CLOSE, 0, 0, 0, null, null, List.of());
             target.store.clear();
@@ -539,7 +641,7 @@ public final class ProjectViewClient {
         activeProjectListener.accept(target.scope.projectId());
         restoreConsumers(gui, pickup, outlines, editor);
         synchronizeProjectMask(target);
-        if (target.notifyOpened) openedListener.accept(packet);
+        if (target.notifyOpened && !pending.preview) openedListener.accept(packet);
     }
 
     private void discardProjectCandidate(ViewState view) {
@@ -616,6 +718,8 @@ public final class ProjectViewClient {
         } else if (target == global) {
             global = null;
             setGlobalServerMask(0);
+        } else if (previewProject != null && previewProject.target == target) {
+            closePreview(false);
         } else if (pendingProjectSwitch != null && pendingProjectSwitch.target == target) {
             cancelPendingProjectSwitch(false);
         }
@@ -628,6 +732,11 @@ public final class ProjectViewClient {
     }
 
     public void tick() {
+        PreviewProject preview = previewProject;
+        if (preview != null && preview.openedReceipt == null && --preview.ticksRemaining <= 0) {
+            closePreview(true);
+            previewFailedListener.accept("preview open timeout");
+        }
         for (var timeout : assembler.tick()) {
             ViewState target = view(timeout.viewId());
             if (target != null && target.store.error(target.scope, target.viewId,
@@ -684,6 +793,12 @@ public final class ProjectViewClient {
 
     public void closeProject(boolean notifyServer) {
         cancelPendingProjectSwitch(notifyServer);
+        closePreview(notifyServer);
+        closeActiveProject(notifyServer);
+    }
+
+    /** Closes only the active view, used when its deletion must not discard a live preview. */
+    public void closeActiveProject(boolean notifyServer) {
         ViewState previous = project;
         if (previous == null) return;
         if (notifyServer) send(previous, ProjectViewAction.CLOSE, 0, 0, 0, null, null, List.of());
@@ -709,6 +824,10 @@ public final class ProjectViewClient {
         if (pendingProjectSwitch != null) {
             pendingProjectSwitch.target.store.clear();
             pendingProjectSwitch = null;
+        }
+        if (previewProject != null) {
+            previewProject.target.store.clear();
+            previewProject = null;
         }
         if (project != null) assembler.closeView(connection, connectionGeneration, project.viewId);
         if (global != null) assembler.closeView(connection, connectionGeneration, global.viewId);
@@ -813,6 +932,9 @@ public final class ProjectViewClient {
     private ViewState view(ProjectViewScope scope) {
         if (project != null && project.scope.equals(scope)) return project;
         if (global != null && global.scope.equals(scope)) return global;
+        if (previewProject != null && previewProject.target.scope.equals(scope)) {
+            return previewProject.target;
+        }
         if (pendingProjectSwitch != null && pendingProjectSwitch.target.scope.equals(scope)) {
             return pendingProjectSwitch.target;
         }
@@ -820,6 +942,7 @@ public final class ProjectViewClient {
     }
 
     private ViewState viewForAreaConfig(ProjectViewScope scope) {
+        if (previewProject != null && previewProject.target.scope.equals(scope)) return null;
         if (pendingProjectSwitch != null && pendingProjectSwitch.target.scope.equals(scope)) {
             return pendingProjectSwitch.target;
         }
@@ -854,6 +977,7 @@ public final class ProjectViewClient {
     private ViewState view(long viewId) {
         if (project != null && project.viewId == viewId) return project;
         if (global != null && global.viewId == viewId) return global;
+        if (previewProject != null && previewProject.target.viewId == viewId) return previewProject.target;
         return null;
     }
 
@@ -875,6 +999,16 @@ public final class ProjectViewClient {
 
     public Optional<ClientProjectViewStore> projectStore() {
         return project == null ? Optional.empty() : Optional.of(project.store);
+    }
+
+    public Optional<ClientProjectViewStore> previewStore() {
+        return previewProject == null || previewProject.openedReceipt == null
+                ? Optional.empty() : Optional.of(previewProject.target.store);
+    }
+
+    public Optional<String> previewProjectId() {
+        return previewProject == null ? Optional.empty()
+                : Optional.of(previewProject.target.scope.projectId());
     }
 
     public Optional<ClientProjectViewStore> globalStore() {
@@ -928,7 +1062,19 @@ public final class ProjectViewClient {
         }
     }
 
-    private record PendingProjectSwitch(long requestId, ViewState target) {
+    private record PendingProjectSwitch(long requestId, ViewState target, boolean preview) {
+    }
+
+    private static final class PreviewProject {
+        private final long requestId;
+        private final ViewState target;
+        private ProjectViewS2CPacket openedReceipt;
+        private int ticksRemaining = OPERATION_TIMEOUT_TICKS;
+
+        private PreviewProject(long requestId, ViewState target) {
+            this.requestId = requestId;
+            this.target = target;
+        }
     }
 
     private static final class ViewState {

@@ -152,6 +152,8 @@ SUITE_TEST_TITLES = {
     "ClientSessionLifecycleClientGameTest": "客户端会话生命周期",
     "StagingAreaDimensionChangeClientGameTest": "换维度后的区域状态",
     "LegacyPickupRefRefreshClientGameTest": "旧客户端引用变化即时刷新",
+    "ProjectPreviewSwitchClientGameTest": "双项目只读预览与显式切换",
+    "FoundationProjectPreviewSwitchClientGameTest": "双项目只读预览与显式切换",
 }
 
 SUITE_METADATA = {

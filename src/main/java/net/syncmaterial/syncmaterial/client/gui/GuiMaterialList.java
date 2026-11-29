@@ -28,6 +28,7 @@ import fi.dy.masa.malilib.util.StringUtils;
 
 public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMaterialListEntry, WidgetListMaterialList> {
     private final SyncMaterialList materialList;
+    private final boolean previewMode;
     private SyncMaterialList.Binding materialBinding;
     private boolean isOwner;
     private boolean isMainOwner;
@@ -71,11 +72,16 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     }
 
     private boolean wideTeam() {
-        return this.isOwner && MaterialListLayout.modeForScreenWidth(this.getScreenWidth())
+        return !this.previewMode && this.isOwner
+                && MaterialListLayout.modeForScreenWidth(this.getScreenWidth())
                 == MaterialListLayout.Mode.WIDE_SIDEBAR;
     }
 
     private List<Integer> toolbarWidths() {
+        if (this.previewMode) {
+            return List.of(StringUtils.getStringWidth(StringUtils.translate(
+                    "syncmaterial.gui.button.close")) + 10);
+        }
         List<Integer> widths = new ArrayList<>(List.of(
                 StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.close")) + 10,
                 StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.refresh")) + 10,
@@ -89,19 +95,26 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     }
 
     private int footerRows() {
-        List<Integer> widths = List.of(
-                StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.hud_toggle",
-                        StringUtils.translate(this.materialList.getHudRenderer().getShouldRender()
-                                ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"))) + 10,
-                StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.pickup_mode",
-                        StringUtils.translate(this.isPickupMode() ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"))) + 10,
-                StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.staging_wireframe",
-                        StringUtils.translate(stagingRenderEnabled() ? "syncmaterial.gui.label.show" : "syncmaterial.gui.label.hide"))) + 10,
-                StringUtils.getStringWidth(StringUtils.translate(this.filterMyMaterials
-                        ? "syncmaterial.gui.button.show_all" : "syncmaterial.gui.button.show_my_materials")) + 10);
+        List<Integer> widths = new ArrayList<>();
+        if (this.previewMode) {
+            widths.add(StringUtils.getStringWidth(StringUtils.translate(
+                    "syncmaterial.gui.button.set_as_current")) + 10);
+        } else {
+            widths.add(StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.hud_toggle",
+                    StringUtils.translate(this.materialList.getHudRenderer().getShouldRender()
+                            ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"))) + 10);
+            widths.add(StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.pickup_mode",
+                    StringUtils.translate(this.isPickupMode()
+                            ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"))) + 10);
+            widths.add(StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.staging_wireframe",
+                    StringUtils.translate(stagingRenderEnabled()
+                            ? "syncmaterial.gui.label.show" : "syncmaterial.gui.label.hide"))) + 10);
+        }
+        widths.add(StringUtils.getStringWidth(StringUtils.translate(this.filterMyMaterials
+                ? "syncmaterial.gui.button.show_all" : "syncmaterial.gui.button.show_my_materials")) + 10);
         int rows = MaterialListLayout.packControls(this.getScreenWidth(), widths, false).rows();
         int total = widths.stream().mapToInt(Integer::intValue).sum() + 6;
-        if (this.isOwner && !this.wideTeam() && !this.selectedMaterials.isEmpty()) {
+        if (!this.previewMode && this.isOwner && !this.wideTeam() && !this.selectedMaterials.isEmpty()) {
             int batchWidth = StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.kick"))
                     + StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.assign_to")) + 22;
             if (total + batchWidth + 4 > this.getScreenWidth() - 24) rows++;
@@ -125,17 +138,31 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
 
     public GuiMaterialList(SyncMaterialList materialList, boolean mainOwner,
             String ownerName, List<String> deputyOwners) {
+        this(materialList, mainOwner, ownerName, deputyOwners, false);
+    }
+
+    public GuiMaterialList(SyncMaterialList materialList, boolean mainOwner,
+            String ownerName, List<String> deputyOwners, boolean previewMode) {
         this(materialList, materialList.getTitle(), List.of(), materialList.isOwner(),
-                mainOwner, ownerName, deputyOwners, materialList.isAllowSelfClaim());
+                mainOwner, ownerName, deputyOwners, materialList.isAllowSelfClaim(), previewMode);
     }
 
     public GuiMaterialList(SyncMaterialList materialList, String schematicName,
             List<net.syncmaterial.syncmaterial.api.MaterialEntry> entries, boolean isOwner,
             boolean isMainOwner, String ownerName, List<String> deputyOwners,
             boolean allowSelfClaim) {
+        this(materialList, schematicName, entries, isOwner, isMainOwner,
+                ownerName, deputyOwners, allowSelfClaim, false);
+    }
+
+    private GuiMaterialList(SyncMaterialList materialList, String schematicName,
+            List<net.syncmaterial.syncmaterial.api.MaterialEntry> entries, boolean isOwner,
+            boolean isMainOwner, String ownerName, List<String> deputyOwners,
+            boolean allowSelfClaim, boolean previewMode) {
         super(10, CONTENT_TOP);
 
         this.materialList = materialList;
+        this.previewMode = previewMode;
         this.isOwner = isOwner;
         this.isMainOwner = isMainOwner;
         this.ownerName = ownerName != null ? ownerName : "";
@@ -152,6 +179,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     public GuiMaterialList(String schematicId, String schematicName, List<net.syncmaterial.syncmaterial.api.MaterialEntry> entries, boolean isOwner, boolean isMainOwner, String ownerName, List<String> deputyOwners, boolean allowSelfClaim) {
         super(10, CONTENT_TOP);
 
+        this.previewMode = false;
         this.isOwner = isOwner;
         this.isMainOwner = isMainOwner;
         this.ownerName = ownerName != null ? ownerName : "";
@@ -175,7 +203,8 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     }
 
     public SyncMaterialList getMaterialList() { return this.materialList; }
-    public boolean isOwner() { return isOwner; }
+    public boolean isOwner() { return !this.previewMode && isOwner; }
+    public boolean isPreviewMode() { return this.previewMode; }
     public boolean isPickupMode() { return net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive(); }
     public static boolean isPickupModeStatic() { return net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive(); }
 
@@ -203,7 +232,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
         return overlapWarning;
     }
 
-    public boolean isMainOwner() { return isMainOwner; }
+    public boolean isMainOwner() { return !this.previewMode && isMainOwner; }
     public String getOwnerName() { return ownerName; }
     public List<String> getDeputyOwners() { return deputyOwners; }
     public boolean isAllowSelfClaim() { return allowSelfClaim; }
@@ -213,7 +242,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     @Override
     protected int getBrowserWidth() {
         // owner 时列表右边缘停在管理栏左侧 6px 处（列表 listX=10，见构造的 super(10, CONTENT_TOP)）
-        return isOwner && net.syncmaterial.syncmaterial.client.gui.MaterialListLayout
+        return isOwner() && net.syncmaterial.syncmaterial.client.gui.MaterialListLayout
                 .modeForScreenWidth(this.getScreenWidth()) == net.syncmaterial.syncmaterial.client.gui.MaterialListLayout.Mode.WIDE_SIDEBAR
                 ? this.mgmtPanelLeft() - 10 - 6 : this.getScreenWidth() - 20;
     }
@@ -232,9 +261,15 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
 
     // ========== 初始化 ==========
 
+    private String materialTitle() {
+        return this.previewMode
+                ? this.materialList.getTitle() + " [" + StringUtils.translate("syncmaterial.gui.label.preview") + "]"
+                : this.materialList.getTitle();
+    }
+
     @Override
     public void initGui() {
-        this.title = this.materialList.getTitle();
+        this.title = materialTitle();
         var list = this.getListWidget();
         if (list.originY() != this.contentTop()) {
             var previous = list.viewportState();
@@ -248,10 +283,12 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
         this.toolbarControls.clear();
         int x = this.getScreenWidth() - 20;
         x -= this.createButtonClose(x, 24) + gap;
-        x -= this.createButtonRefresh(x, 24) + gap;
-        x -= this.createButtonStagingArea(x, 24) + gap;
+        if (!this.previewMode) {
+            x -= this.createButtonRefresh(x, 24) + gap;
+            x -= this.createButtonStagingArea(x, 24) + gap;
+        }
         boolean wideTeam = this.wideTeam();
-        if (!wideTeam) this.createButtonTeam(x, 24);
+        if (!this.previewMode && !wideTeam) this.createButtonTeam(x, 24);
         List<fi.dy.masa.malilib.gui.button.ButtonBase> topControls = this.toolbarControls;
         var topLayout = MaterialListLayout.packControls(this.getScreenWidth(),
                 topControls.stream().map(fi.dy.masa.malilib.gui.button.ButtonBase::getWidth).toList(), true);
@@ -263,9 +300,13 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
         this.footerControls.clear();
         int bottomX = 12;
         int bottomY = this.getScreenHeight() - 24;
-        bottomX += this.createButtonToggleHud(bottomX, bottomY) + gap;
-        bottomX += this.createButtonTogglePickupMode(bottomX, bottomY) + gap;
-        bottomX += this.createButtonToggleStagingRender(bottomX, bottomY) + gap;
+        if (this.previewMode) {
+            bottomX += this.createButtonSetAsCurrent(bottomX, bottomY) + gap;
+        } else {
+            bottomX += this.createButtonToggleHud(bottomX, bottomY) + gap;
+            bottomX += this.createButtonTogglePickupMode(bottomX, bottomY) + gap;
+            bottomX += this.createButtonToggleStagingRender(bottomX, bottomY) + gap;
+        }
         this.createButtonFilterMyMaterials(bottomX, bottomY);
         List<fi.dy.masa.malilib.gui.button.ButtonBase> bottomControls = this.footerControls;
         var bottomLayout = MaterialListLayout.packControls(this.getScreenWidth(),
@@ -275,14 +316,15 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
             var position = bottomLayout.positions().get(index);
             bottomControls.get(index).setPosition(position.x(), footerY + position.y());
         }
-        if (isOwner && !wideTeam && !this.selectedMaterials.isEmpty()) {
+        if (!this.previewMode && isOwner && !wideTeam && !this.selectedMaterials.isEmpty()) {
             int batchX = this.getScreenWidth() - 12;
             batchX -= this.createButtonKick(batchX, bottomY) + gap;
             this.createButtonAssign(batchX, bottomY);
         }
         if (teamPopup) createTeamPopup();
         else popupButtons.clear();
-        if (!legacyViewRequested && !net.syncmaterial.syncmaterial.network.ClientProtocolState.serverSupports(
+        if (!this.previewMode && !legacyViewRequested
+                && !net.syncmaterial.syncmaterial.network.ClientProtocolState.serverSupports(
                 net.syncmaterial.syncmaterial.network.ProtocolVersion.SCOPED_PROJECT_VIEWS)) {
             legacyViewRequested = true;
             this.materialList.requestCollaborationStatus();
@@ -292,6 +334,20 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
                         schematicId, "LIST", -1, java.util.Optional.empty()));
             }
         }
+    }
+
+    private int createButtonSetAsCurrent(int x, int y) {
+        ButtonGeneric button = new ButtonGeneric(x, y, -1, false,
+                StringUtils.translate("syncmaterial.gui.button.set_as_current"));
+        this.addButton(button, (btn, mouseButton) -> {
+            var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
+            if (coordinator == null || !coordinator.promoteToCurrentProject(this.materialList.getSchematicId())) {
+                InfoUtils.showGuiOrActionBarMessage(MessageType.ERROR,
+                        StringUtils.translate("syncmaterial.gui.result.failed"));
+            }
+        });
+        footerControls.add(button);
+        return button.getWidth();
     }
 
     private int createButtonRefresh(int x, int y) {
@@ -306,8 +362,16 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
         return button.getWidth();
     }
 
+    private boolean rejectPreviewWrite() {
+        if (!this.previewMode) return false;
+        InfoUtils.showGuiOrActionBarMessage(MessageType.INFO,
+                StringUtils.translate("syncmaterial.gui.hint.preview_read_only"));
+        return true;
+    }
+
     /** 刷新按钮动作：发送备货区重扫请求（测试钩子与按钮走同一方法） */
     public boolean refreshStagingAreas() {
+        if (rejectPreviewWrite()) return false;
         String schematicId = this.materialList.getSchematicId();
         if (schematicId != null && !schematicId.isEmpty()) {
             if (net.syncmaterial.syncmaterial.network.ClientProtocolState.serverSupports(
@@ -376,6 +440,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
      * （测试钩子与按钮走同一方法）。
      */
     public boolean togglePickupMode() {
+        if (rejectPreviewWrite()) return isPickupMode();
         boolean next = !isPickupMode();
         net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().setActive(next);
         // 协议 5 只使用关联视图兴趣，避免旧订阅与新快照同时覆写同一容器缓存。
@@ -588,7 +653,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     *///?}
         drawContext.fill(0, 0, this.getScreenWidth(), this.getScreenHeight(), 0xFF181B20);
 
-        if (!isOwner || net.syncmaterial.syncmaterial.client.gui.MaterialListLayout
+        if (this.previewMode || !isOwner || net.syncmaterial.syncmaterial.client.gui.MaterialListLayout
                 .modeForScreenWidth(this.getScreenWidth()) != net.syncmaterial.syncmaterial.client.gui.MaterialListLayout.Mode.WIDE_SIDEBAR) {
             return;
         }
@@ -614,26 +679,27 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     // ========== 管理动作（测试钩子与右栏按钮走同一方法）==========
 
     public void openTransfer() {
-        GuiBase.openGui(new GuiPlayerSelectDialog(this, "TRANSFER", this));
+        if (!rejectPreviewWrite()) GuiBase.openGui(new GuiPlayerSelectDialog(this, "TRANSFER", this));
     }
 
     public void openAddDeputy() {
-        GuiBase.openGui(new GuiPlayerSelectDialog(this, "ADD_DEPUTY", this));
+        if (!rejectPreviewWrite()) GuiBase.openGui(new GuiPlayerSelectDialog(this, "ADD_DEPUTY", this));
     }
 
     public void openRemoveDeputies() {
-        GuiBase.openGui(GuiPlayerSelectDialog.forDeputyRemoval(this, this));
+        if (!rejectPreviewWrite()) GuiBase.openGui(GuiPlayerSelectDialog.forDeputyRemoval(this, this));
     }
 
     public void openAssignDialog() {
-        GuiBase.openGui(new GuiPlayerSelectDialog(this, "ASSIGN", this));
+        if (!rejectPreviewWrite()) GuiBase.openGui(new GuiPlayerSelectDialog(this, "ASSIGN", this));
     }
 
     public void openKickDialog() {
-        GuiBase.openGui(new GuiPlayerSelectDialog(this, "KICK", this));
+        if (!rejectPreviewWrite()) GuiBase.openGui(new GuiPlayerSelectDialog(this, "KICK", this));
     }
 
     public void toggleSelfClaim() {
+        if (rejectPreviewWrite()) return;
         String error = TeamManagementClient.toggleSelfClaim(this);
         if (error != null) {
             InfoUtils.showGuiOrActionBarMessage(MessageType.ERROR, error);
@@ -641,6 +707,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     }
 
     public void removeDeputy(String target) {
+        if (rejectPreviewWrite()) return;
         String error = TeamManagementClient.removeDeputy(this, target);
         if (error != null) {
             InfoUtils.showGuiOrActionBarMessage(MessageType.ERROR, error);
@@ -736,7 +803,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     }
 
     public void onMaterialCatalogUpdated() {
-        this.title = this.materialList.getTitle();
+        this.title = materialTitle();
         this.retainMaterialSelection();
         this.onMaterialStatusUpdated();
     }
@@ -1206,7 +1273,9 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
 
     public void closeGui(boolean showParent) {
         var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
-        if (coordinator != null && coordinator.materialScreen() == this) {
+        if (coordinator != null && coordinator.previewScreen() == this) {
+            coordinator.closePreview();
+        } else if (coordinator != null && coordinator.materialScreen() == this) {
             coordinator.closeMaterialScreen(this);
         } else {
             this.suspendBinding();
@@ -1220,7 +1289,8 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     @Override
     public void removed() {
         var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
-        if (coordinator != null && coordinator.materialScreen() == this) {
+        if (coordinator != null && (coordinator.materialScreen() == this
+                || coordinator.previewScreen() == this)) {
             coordinator.materialScreenRemoved(this, net.syncmaterial.syncmaterial.client.ClientScreenAccess
                     .currentScreen(net.minecraft.client.Minecraft.getInstance()));
         } else {

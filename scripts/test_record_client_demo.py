@@ -494,7 +494,7 @@ class ManifestAndMediaTest(unittest.TestCase):
 class SuiteRecordingTest(unittest.TestCase):
     def test_registered_legacy_tests_have_chinese_titles(self):
         classes, titles = DEMO.load_suite_tests(ROOT, "legacy")
-        self.assertEqual(32, len(classes))
+        self.assertEqual(33, len(classes))
         for class_name in classes:
             self.assertNotEqual(class_name.rsplit(".", 1)[-1], titles[class_name], class_name)
 
@@ -510,7 +510,7 @@ class SuiteRecordingTest(unittest.TestCase):
         self.assertEqual("suite", manifest["recordingMode"])
         self.assertEqual("client-regression", manifest["scenario"])
         self.assertEqual("FAIL", manifest["result"], "部分套件不得冒充整体PASS")
-        self.assertEqual({"expected": 32, "started": 2, "completed": 2,
+        self.assertEqual({"expected": 33, "started": 2, "completed": 2,
                           "passed": 2, "failed": 0}, manifest["suite"])
         self.assertEqual([smoke, inventory], [step["id"] for step in manifest["steps"]])
         self.assertTrue(all(step["status"] == "PASS" for step in manifest["steps"]))

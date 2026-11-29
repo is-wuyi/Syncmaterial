@@ -196,6 +196,11 @@ public class SyncMaterialClient implements ClientModInitializer {
         return coordinator != null && coordinator.requestMaterialList(schematicId);
     }
 
+    public static boolean promoteToCurrentProject(String schematicId) {
+        ClientProjectCoordinator coordinator = projectCoordinator();
+        return coordinator != null && coordinator.promoteToCurrentProject(schematicId);
+    }
+
     public static void openMaterialListScreen(String schematicId, String schematicName,
             List<MaterialEntry> materials, boolean isOwner, boolean isMainOwner, String ownerName,
             List<String> deputyOwners, boolean allowSelfClaim) {

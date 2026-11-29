@@ -66,12 +66,12 @@ public class DisconnectCleanupClientGameTest implements FabricClientGameTest {
 
                 // 前置断言：等待状态确实全部铺上，否则后面的"已清空"是假绿。
                 // waitForScreen 只代表控件已显示，握手、监听与项目副作用可能仍在同 tick 排队。
+                ctx.waitFor(client -> SyncMaterialClient.getActiveMaterialList() != null);
+                ctx.waitFor(client -> InventoryWatcher.isWatching());
                 ctx.waitFor(client ->
-                    SyncMaterialClient.getActiveMaterialList() != null
-                        && InventoryWatcher.isWatching()
-                        && net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive()
-                        && !StagingAreaRenderer.getInstance().getWarehouseAreas().isEmpty()
-                        && ClientProtocolState.isUsable());
+                        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive());
+                ctx.waitFor(client -> !StagingAreaRenderer.getInstance().getWarehouseAreas().isEmpty());
+                ctx.waitFor(client -> ClientProtocolState.isUsable());
             }
 
             // 连接在此处关闭，DISCONNECT 回调应已触发

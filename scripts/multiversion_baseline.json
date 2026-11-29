@@ -468,8 +468,8 @@
     "foundation": 19
   },
   "client_entries_expected": {
-    "syncmaterial-test": 32,
-    "syncmaterial-foundation-test": 12,
+    "syncmaterial-test": 33,
+    "syncmaterial-foundation-test": 13,
     "syncmaterial-optional-test": 1
   },
   "test_mods": {
@@ -481,7 +481,7 @@
     "syncmaterial-foundation-test": {
       "resources": "src/foundationtest/resources/fabric.mod.json",
       "server_methods_min": 19,
-      "client_entries_min": 12
+      "client_entries_min": 13
     },
     "syncmaterial-optional-test": {
       "resources": "src/optionaltest/resources/fabric.mod.json",
@@ -583,6 +583,7 @@
       "syncmaterial.gui.button.select",
       "syncmaterial.gui.button.select_area",
       "syncmaterial.gui.button.select_area.hover",
+      "syncmaterial.gui.button.set_as_current",
       "syncmaterial.gui.button.settings",
       "syncmaterial.gui.button.shift_delete",
       "syncmaterial.gui.button.show_all",
@@ -604,6 +605,7 @@
       "syncmaterial.gui.hint.no_materials",
       "syncmaterial.gui.hint.pickup_complete",
       "syncmaterial.gui.hint.pickup_none_needed",
+      "syncmaterial.gui.hint.preview_read_only",
       "syncmaterial.gui.hint.project_view_not_ready",
       "syncmaterial.gui.hint.remove_deputy",
       "syncmaterial.gui.hint.select_materials_first",
@@ -638,6 +640,7 @@
       "syncmaterial.gui.label.players_and_materials_count",
       "syncmaterial.gui.label.players_selected_count",
       "syncmaterial.gui.label.please_select_player",
+      "syncmaterial.gui.label.preview",
       "syncmaterial.gui.label.progress_done",
       "syncmaterial.gui.label.progress_other",
       "syncmaterial.gui.label.progress_other_hover",
@@ -673,6 +676,7 @@
       "syncmaterial.gui.result.failed",
       "syncmaterial.gui.result.invalid_request",
       "syncmaterial.gui.result.not_claimed",
+      "syncmaterial.gui.result.preview_failed",
       "syncmaterial.gui.result.project_missing",
       "syncmaterial.gui.result.stale_materials",
       "syncmaterial.gui.result.superseded",
@@ -794,6 +798,9 @@
         "s": 1
       },
       "syncmaterial.gui.label.warehouse_world": {
+        "s": 1
+      },
+      "syncmaterial.gui.result.preview_failed": {
         "s": 1
       },
       "syncmaterial.message.protocol.client_too_old": {

@@ -1,19 +1,32 @@
 package net.syncmaterial.syncmaterial.mixin;
 
+import fi.dy.masa.malilib.gui.button.ButtonBase;
+import fi.dy.masa.malilib.gui.button.ButtonGeneric;
+import fi.dy.masa.malilib.gui.button.IButtonActionListener;
+import fi.dy.masa.malilib.gui.widgets.WidgetBase;
+import fi.dy.masa.malilib.util.StringUtils;
+import java.util.List;
+import net.syncmaterial.syncmaterial.SyncMaterial;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/**
- * Mixin to enable the Material Gathering button in Syncmatica server placement list.
- */
+/** Adds SyncMaterial's read-only material view and explicit current-project action. */
 @Mixin(targets = "ch.endte.syncmatica.litematica.gui.WidgetSyncmaticaServerPlacementEntry", remap = false)
-public class WidgetSyncmaticaServerPlacementEntryMixin {
+public abstract class WidgetSyncmaticaServerPlacementEntryMixin {
+    @Shadow protected int x;
+    @Shadow protected int y;
+    @Shadow protected int width;
+    @Shadow @Final protected List<WidgetBase> subWidgets;
 
-    /**
-     * 强制启用材料按钮
-     * 修改传递给 setEnabled 方法的参数，从 false 改为 true
-     */
+    @Shadow
+    protected abstract <T extends ButtonBase> T addButton(T button, IButtonActionListener listener);
+
+    /** Force-enable SyncMaterial's material button, which Syncmatica itself leaves disabled. */
     @ModifyArg(
         method = "<init>",
         at = @At(
@@ -26,5 +39,27 @@ public class WidgetSyncmaticaServerPlacementEntryMixin {
     )
     private boolean forceEnableButton(boolean originalEnabled) {
         return true;
+    }
+
+    @Inject(method = "<init>", at = @At("TAIL"), remap = false)
+    private void addCurrentProjectButton(CallbackInfo ci) {
+        String text = StringUtils.translate("syncmaterial.gui.button.set_as_current");
+        int buttonWidth = StringUtils.getStringWidth(text) + 10;
+        for (WidgetBase widget : this.subWidgets) {
+            widget.setPosition(widget.getX() - buttonWidth - 2, widget.getY());
+        }
+        ButtonGeneric button = new ButtonGeneric(this.x + this.width - buttonWidth,
+                this.y + 1, buttonWidth, 20, text);
+        this.addButton(button, (pressed, mouseButton) -> {
+            try {
+                Object serverPlacement = this.getClass().getMethod("getEntry").invoke(this);
+                String schematicId = serverPlacement.getClass().getMethod("getId")
+                        .invoke(serverPlacement).toString();
+                net.syncmaterial.syncmaterial.client.SyncMaterialClient
+                        .promoteToCurrentProject(schematicId);
+            } catch (Exception failure) {
+                SyncMaterial.LOGGER.error("Failed to set current schematic from Syncmatica", failure);
+            }
+        });
     }
 }

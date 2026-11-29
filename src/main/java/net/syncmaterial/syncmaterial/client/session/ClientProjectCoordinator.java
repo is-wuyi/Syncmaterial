@@ -40,6 +40,14 @@ public final class ClientProjectCoordinator {
     private boolean legacyMainOwner;
     private String legacyOwnerName = "";
     private List<String> legacyDeputyOwners = List.of();
+    private SyncMaterialList previewModel;
+    private GuiMaterialList previewScreen;
+    private String previewRequested;
+    private String autoPromoteProject;
+    private boolean previewLegacyMainOwner;
+    private String previewLegacyOwnerName = "";
+    private List<String> previewLegacyDeputyOwners = List.of();
+    private long previewCatalogRevision = -1;
     private long nextSubscription;
     private boolean closed;
 
@@ -51,6 +59,9 @@ public final class ClientProjectCoordinator {
         this.view.setActiveProjectListener(this::projectAccepted);
         this.view.setOperationListener(this::operation);
         this.view.setOperationTimeoutListener(this::operationTimeout);
+        this.view.setPreviewOpenedListener(this::previewOpened);
+        this.view.setPreviewClosedListener(this::previewClosed);
+        this.view.setPreviewFailedListener(this::previewFailed);
         this.view.setDeletionListener(scope -> {
             if (scope.isProject()) this.deleted(scope.projectId());
             else this.globalDeleted();
@@ -66,10 +77,48 @@ public final class ClientProjectCoordinator {
         return this.materialScreen;
     }
 
+    public SyncMaterialList previewMaterialList() {
+        return this.previewModel;
+    }
+
+    public GuiMaterialList previewScreen() {
+        return this.previewScreen;
+    }
+
     /** A material request is a UI intent; project data itself survives closing that UI. */
     public boolean requestMaterialList(String projectId) {
+        return requestMaterialList(projectId, false);
+    }
+
+    private boolean requestMaterialList(String projectId, boolean explicitPromotion) {
         if (!this.session.isOpen() || this.closed || projectId == null || projectId.isBlank()) {
             return false;
+        }
+        if (!explicitPromotion) this.autoPromoteProject = null;
+        String activeProject = activeProjectId();
+        if (projectId.equals(activeProject)) {
+            this.closePreview();
+            this.requestedProject = projectId;
+            model(projectId, projectId);
+            showMaterialScreen();
+            return true;
+        }
+        if (activeProject != null) {
+            if (!projectId.equals(this.previewRequested)) {
+                if (explicitPromotion) discardPreview(true);
+                else closePreview();
+            }
+            this.previewRequested = projectId;
+            if (this.previewModel != null && projectId.equals(this.previewModel.getSchematicId())) {
+                showPreviewScreen();
+                return true;
+            }
+            if (supportsViews()) {
+                return this.view.openPreview(projectId, ProjectInterestLeases.BASE_MASK) > 0;
+            }
+            this.session.sendPacket(
+                    new net.syncmaterial.syncmaterial.network.MaterialStatsRequestC2SPacket(projectId));
+            return true;
         }
         this.requestedProject = projectId;
         if (supportsViews()) {
@@ -80,12 +129,68 @@ public final class ClientProjectCoordinator {
         return true;
     }
 
+    /** Explicit user intent shared by the Syncmatica pin and the preview footer button. */
+    public boolean promoteToCurrentProject(String projectId) {
+        if (!this.session.isOpen() || this.closed || projectId == null || projectId.isBlank()) return false;
+        if (projectId.equals(activeProjectId())) {
+            // Choosing the already-current project cancels any older pending pin/preview intent.
+            closePreview();
+            model(projectId, projectId);
+            showMaterialScreen();
+            return true;
+        }
+        if (this.previewModel != null && projectId.equals(this.previewModel.getSchematicId())) {
+            return promotePreview();
+        }
+        this.autoPromoteProject = projectId;
+        if (!requestMaterialList(projectId, true)) {
+            this.autoPromoteProject = null;
+            return false;
+        }
+        return true;
+    }
+
+    private String activeProjectId() {
+        SyncMaterialList active = materialList();
+        if (active != null) return active.getSchematicId();
+        return this.view.projectStore().map(ClientProjectViewStore::scope)
+                .filter(ProjectViewScope::isProject).map(ProjectViewScope::projectId).orElse(null);
+    }
+
     /** A frozen legacy response is accepted only when the peer lacks protocol 5. */
     public void acceptLegacyMaterialList(String projectId, String name, List<MaterialEntry> materials,
             boolean owner, boolean mainOwner, String ownerName, List<String> deputies,
             boolean allowSelfClaim) {
         if (supportsViews()) return;
+        // A late response for the previous browse intent must not replace a visible preview.
+        if (this.previewRequested != null && !projectId.equals(this.previewRequested)) return;
+        if (projectId.equals(this.previewRequested) && !projectId.equals(activeProjectId())) {
+            presentLegacyPreview(projectId, name, materials, owner, mainOwner,
+                    ownerName, deputies, allowSelfClaim);
+            return;
+        }
         presentMaterialList(projectId, name, materials, owner, mainOwner, ownerName, deputies, allowSelfClaim);
+    }
+
+    private void presentLegacyPreview(String projectId, String name, List<MaterialEntry> materials,
+            boolean owner, boolean mainOwner, String ownerName, List<String> deputies,
+            boolean allowSelfClaim) {
+        SyncMaterialList next = new SyncMaterialList(projectId, name);
+        next.bindSession(this.session);
+        next.setIsOwner(owner || mainOwner);
+        next.setAllowSelfClaim(allowSelfClaim);
+        next.setMaterialEntries(materials);
+        next.getHudRenderer().setShouldRender(false);
+        this.previewLegacyMainOwner = mainOwner;
+        this.previewLegacyOwnerName = ownerName == null ? "" : ownerName;
+        this.previewLegacyDeputyOwners = deputies == null ? List.of() : List.copyOf(deputies);
+        this.previewModel = next;
+        this.previewCatalogRevision = -1;
+        showPreviewScreen();
+        if (projectId.equals(this.autoPromoteProject)) {
+            this.autoPromoteProject = null;
+            promotePreview();
+        }
     }
 
     /** Trusted direct presentation for synthetic UI fixtures and local callers, never a packet route. */
@@ -114,15 +219,24 @@ public final class ClientProjectCoordinator {
     }
 
     private void projectAccepted(String projectId) {
-        if (this.closed || this.model == null || this.model.getSchematicId().equals(projectId)) return;
+        if (this.closed || this.model != null && this.model.getSchematicId().equals(projectId)) return;
+        // Initial OPEN has no old projection to retire; preserve caller-owned pickup/HUD state.
+        if (this.model == null && this.previewModel == null) return;
+        boolean pickup = this.session.pickup().isActive();
+        boolean adoptPreview = this.previewModel != null
+                && projectId.equals(this.previewModel.getSchematicId());
         closeMaterialScreen(this.materialScreen);
-        this.model.clearBindings();
+        if (this.model != null) this.model.clearBindings();
         this.model = null;
         this.session.materialList(null);
         this.session.catalogRevision(-1);
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
-        if (projectId.equals(this.requestedProject)) model(projectId, projectId);
+        if (adoptPreview) {
+            adoptPreview(projectId, pickup);
+        } else if (projectId.equals(this.requestedProject)) {
+            model(projectId, projectId);
+        }
     }
 
     private void opened(ProjectViewS2CPacket packet) {
@@ -138,7 +252,124 @@ public final class ClientProjectCoordinator {
                     if (projection.applyProjectProgress(progress)) this.syncInventory();
                 });
         showMaterialScreen();
-        this.view.openGui(projectId);
+    }
+
+    private void previewOpened(ProjectViewS2CPacket packet) {
+        if (this.closed || !packet.scope().isProject()) return;
+        String projectId = packet.scope().projectId();
+        if (!projectId.equals(this.previewRequested) || projectId.equals(activeProjectId())) return;
+        SyncMaterialList next = new SyncMaterialList(projectId, projectId);
+        next.bindSession(this.session);
+        next.getHudRenderer().setShouldRender(false);
+        this.previewModel = next;
+        this.previewCatalogRevision = -1;
+        this.previewLegacyMainOwner = false;
+        this.previewLegacyOwnerName = "";
+        this.previewLegacyDeputyOwners = List.of();
+        this.view.previewStore().filter(store -> packet.scope().equals(store.scope()))
+                .flatMap(ClientProjectViewStore::progress).ifPresent(next::applyProjectProgress);
+        showPreviewScreen();
+        if (projectId.equals(this.autoPromoteProject)) {
+            // A refresh may temporarily block promotion; reconcileScreen retries the same intent.
+            promotePreview();
+        }
+    }
+
+    public boolean promotePreview() {
+        if (this.closed || this.previewModel == null) return false;
+        String projectId = this.previewModel.getSchematicId();
+        if (supportsViews()) {
+            return this.view.promotePreview() && projectId.equals(activeProjectId());
+        }
+        String previous = activeProjectId();
+        boolean pickup = this.session.pickup().isActive();
+        if (previous != null && !previous.equals(projectId)) {
+            this.session.sendPacket(
+                    new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(previous));
+        }
+        closeMaterialScreen(this.materialScreen);
+        if (this.model != null) this.model.clearBindings();
+        this.model = null;
+        this.session.materialList(null);
+        this.session.catalogRevision(-1);
+        InventoryWatcher.clearContext();
+        this.session.pickup().clear();
+        adoptPreview(projectId, pickup);
+        return projectId.equals(activeProjectId());
+    }
+
+    private void adoptPreview(String projectId, boolean pickup) {
+        SyncMaterialList next = this.previewModel;
+        if (next == null || !projectId.equals(next.getSchematicId())) return;
+        if (this.previewScreen != null) this.previewScreen.suspendBinding();
+        this.previewScreen = null;
+        this.previewModel = null;
+        this.previewRequested = null;
+        this.autoPromoteProject = null;
+        this.model = next;
+        this.legacyMainOwner = this.previewLegacyMainOwner;
+        this.legacyOwnerName = this.previewLegacyOwnerName;
+        this.legacyDeputyOwners = this.previewLegacyDeputyOwners;
+        this.previewLegacyMainOwner = false;
+        this.previewLegacyOwnerName = "";
+        this.previewLegacyDeputyOwners = List.of();
+        next.bindSession(this.session);
+        next.getHudRenderer().setShouldRender(this.session.hudVisible());
+        this.session.materialList(next);
+        this.session.catalogRevision(this.previewCatalogRevision);
+        this.previewCatalogRevision = -1;
+        this.requestedProject = projectId;
+        StagingAreaRenderer.getInstance().activateProject(projectId);
+        StagingAreaRenderer.getInstance().setSchematicName(projectId, next.getTitle());
+        this.session.pickup().setActive(pickup);
+        showMaterialScreen();
+        syncInventory();
+        InventoryWatcher.enablePeriodicReports();
+        InventoryWatcher.forceUpdate();
+    }
+
+    private void previewClosed(String projectId) {
+        if (projectId.equals(this.autoPromoteProject)) this.autoPromoteProject = null;
+        if (this.previewModel == null && !projectId.equals(this.previewRequested)) return;
+        discardPreview(false);
+    }
+
+    private void previewFailed(String message) {
+        this.autoPromoteProject = null;
+        discardPreview(false);
+        String detail = message == null || message.isBlank()
+                ? fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.result.failed") : message;
+        fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.ERROR,
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.preview_failed", detail));
+    }
+
+    public void closePreview() {
+        this.autoPromoteProject = null;
+        discardPreview(true);
+    }
+
+    private void discardPreview(boolean notifyServer) {
+        String projectId = this.previewModel != null ? this.previewModel.getSchematicId() : this.previewRequested;
+        GuiMaterialList screen = this.previewScreen;
+        this.previewScreen = null;
+        if (this.previewModel != null) this.previewModel.clearBindings();
+        this.previewModel = null;
+        this.previewRequested = null;
+        this.previewLegacyMainOwner = false;
+        this.previewLegacyOwnerName = "";
+        this.previewLegacyDeputyOwners = List.of();
+        this.previewCatalogRevision = -1;
+        if (screen != null) {
+            screen.suspendBinding();
+            Minecraft mc = Minecraft.getInstance();
+            if (ClientScreenAccess.currentScreen(mc) == screen) ClientScreenAccess.showScreen(mc, null);
+        }
+        if (!notifyServer || projectId == null) return;
+        if (supportsViews()) this.view.closePreview(true);
+        else this.session.sendPacket(
+                new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
     }
 
     private SyncMaterialList model(String projectId, String name) {
@@ -169,6 +400,8 @@ public final class ClientProjectCoordinator {
 
     private void showMaterialScreen() {
         if (this.model == null || this.closed) return;
+        // Every visible active list owns AREA_CONFIG, including preview promotion and reopening A.
+        if (supportsViews()) this.view.openGui(this.model.getSchematicId());
         Minecraft mc = Minecraft.getInstance();
         if (this.materialScreen != null
                 && ClientScreenAccess.currentScreen(mc) == this.materialScreen) {
@@ -183,9 +416,34 @@ public final class ClientProjectCoordinator {
         ClientScreenAccess.showScreen(mc, next);
     }
 
+    private void showPreviewScreen() {
+        if (this.previewModel == null || this.closed) return;
+        if (this.materialScreen != null) closeMaterialScreen(this.materialScreen);
+        Minecraft mc = Minecraft.getInstance();
+        if (this.previewScreen != null
+                && ClientScreenAccess.currentScreen(mc) == this.previewScreen) {
+            this.previewScreen.resumeBinding();
+            return;
+        }
+        if (this.previewScreen != null) this.previewScreen.suspendBinding();
+        GuiMaterialList next = new GuiMaterialList(this.previewModel, this.previewLegacyMainOwner,
+                this.previewLegacyOwnerName, this.previewLegacyDeputyOwners, true);
+        this.previewScreen = next;
+        ClientScreenAccess.showScreen(mc, next);
+    }
+
     /** A child screen pauses only its parent's visible binding, not the project data lease. */
     public void materialScreenRemoved(GuiMaterialList screen, Screen replacement) {
-        if (screen == null || screen != this.materialScreen || this.closed) return;
+        if (screen == null || this.closed) return;
+        if (screen == this.previewScreen) {
+            if (isTemporaryTransition(screen, replacement)) {
+                screen.suspendBinding();
+            } else {
+                closePreview();
+            }
+            return;
+        }
+        if (screen != this.materialScreen) return;
         if (isTemporaryTransition(screen, replacement)) {
             screen.suspendBinding();
             return;
@@ -194,9 +452,9 @@ public final class ClientProjectCoordinator {
     }
 
     public void materialScreenShown(GuiMaterialList screen) {
-        if (screen != null && screen == this.materialScreen && !this.closed) {
-            screen.resumeBinding();
-        }
+        if (this.closed) return;
+        if (screen != null && screen == this.previewScreen) screen.resumeBinding();
+        if (screen != null && screen == this.materialScreen) screen.resumeBinding();
     }
 
     private boolean isTemporaryTransition(GuiMaterialList parent, Screen replacement) {
@@ -230,7 +488,19 @@ public final class ClientProjectCoordinator {
     /** Reconciles third-party setScreen calls as well as the mod's explicit transitions. */
     public void reconcileScreen(Screen visible) {
         if (this.closed) return;
+        if (this.autoPromoteProject != null && this.previewModel != null
+                && this.autoPromoteProject.equals(this.previewModel.getSchematicId())
+                && !this.autoPromoteProject.equals(activeProjectId()) && promotePreview()) {
+            return;
+        }
         this.reconcileConfigurationSubscriptions(visible);
+        if (this.previewScreen != null) {
+            if (visible == this.previewScreen) {
+                this.previewScreen.resumeBinding();
+            } else if (!isTemporaryTransition(this.previewScreen, visible)) {
+                closePreview();
+            }
+        }
         if (this.materialScreen == null) return;
         if (visible == this.materialScreen) {
             this.materialScreen.resumeBinding();
@@ -243,6 +513,16 @@ public final class ClientProjectCoordinator {
         if (this.closed) return;
         ProjectViewScope scope = store.scope();
         if (scope == null) return;
+        if (scope.isProject() && this.previewModel != null
+                && scope.projectId().equals(this.previewModel.getSchematicId())
+                && this.view.previewStore().filter(store::equals).isPresent()) {
+            if (!store.valid()) {
+                this.previewModel.invalidateProjectProgress();
+            } else {
+                store.progress().ifPresent(this.previewModel::applyProjectProgress);
+            }
+            return;
+        }
         ProjectViewClient.ViewToken accepted = this.view.viewToken(scope);
         if (!this.view.isAcceptedView(accepted)) return;
         if (scope.isProject()) {
@@ -337,8 +617,19 @@ public final class ClientProjectCoordinator {
     }
 
     public void managementCatalog(net.syncmaterial.syncmaterial.network.MaterialCatalogUpdateS2CPacket update) {
-        if (this.closed || !ClientProtocolState.serverSupports(ProtocolVersion.MATERIAL_CATALOG_UPDATES)
-                || this.model == null || !this.model.getSchematicId().equals(update.schematicId())
+        if (this.closed || !ClientProtocolState.serverSupports(ProtocolVersion.MATERIAL_CATALOG_UPDATES)) return;
+        if (this.previewModel != null && this.previewModel.getSchematicId().equals(update.schematicId())) {
+            if (update.revision() <= this.previewCatalogRevision) return;
+            this.previewCatalogRevision = update.revision();
+            this.previewModel.applyManagementCatalog(update);
+            if (!this.previewModel.hasProjectProgress()) {
+                this.previewModel.setTitle(update.schematicName());
+                this.previewModel.setMaterialEntries(update.materials(), update.revision());
+                this.previewModel.useFoundationBackend();
+            }
+            return;
+        }
+        if (this.model == null || !this.model.getSchematicId().equals(update.schematicId())
                 || update.revision() <= this.session.catalogRevision()) return;
         this.session.catalogRevision(update.revision());
         this.model.applyManagementCatalog(update);
@@ -355,20 +646,30 @@ public final class ClientProjectCoordinator {
     }
 
     public void collaboration(net.syncmaterial.syncmaterial.network.CollaborationStatusS2CPacket update) {
+        if (this.closed) return;
+        if (this.previewModel != null && this.previewModel.getSchematicId().equals(update.schematicId())) {
+            this.previewModel.onCollaborationStatus(update);
+            return;
+        }
         SyncMaterialList current = materialList();
-        if (!this.closed && current != null && current.getSchematicId().equals(update.schematicId())) {
+        if (current != null && current.getSchematicId().equals(update.schematicId())) {
             current.onCollaborationStatus(update);
         }
     }
 
     public void areaInventory(net.syncmaterial.syncmaterial.network.AreaInventorySnapshotS2CPacket snapshot) {
-        if (this.closed || !ClientProtocolState.serverSupports(ProtocolVersion.AREA_INVENTORY_SNAPSHOTS)
-                || this.model == null || !this.model.getSchematicId().equals(snapshot.schematicId())) return;
+        if (this.closed || !ClientProtocolState.serverSupports(ProtocolVersion.AREA_INVENTORY_SNAPSHOTS)) return;
+        if (this.previewModel != null && this.previewModel.getSchematicId().equals(snapshot.schematicId())) {
+            this.previewModel.applyAreaInventorySnapshot(snapshot);
+            return;
+        }
+        if (this.model == null || !this.model.getSchematicId().equals(snapshot.schematicId())) return;
         if (this.model.applyAreaInventorySnapshot(snapshot)) this.recomputePickup();
     }
 
     public void dimensionChanged() {
         if (this.closed) return;
+        if (!supportsViews()) closePreview();
         this.session.selector().onDimensionChanged();
         String projectId = this.view.projectStore().map(ClientProjectViewStore::scope)
                 .filter(ProjectViewScope::isProject).map(ProjectViewScope::projectId).orElse(null);
@@ -388,6 +689,11 @@ public final class ClientProjectCoordinator {
 
     public void deleted(String projectId) {
         if (this.closed || projectId == null) return;
+        if (this.previewModel != null && projectId.equals(this.previewModel.getSchematicId())
+                || projectId.equals(this.previewRequested)) {
+            this.autoPromoteProject = null;
+            discardPreview(false);
+        }
         TeamManagementClient.onProjectDeleted(projectId);
         StagingAreaRenderer.getInstance().clearProject(projectId);
         var selection = StagingAreaSelector.getInstance().getScope();
@@ -420,7 +726,7 @@ public final class ClientProjectCoordinator {
         this.requestedProject = null;
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
-        if (supportsViews()) this.view.closeProject(true);
+        if (supportsViews()) this.view.closeActiveProject(true);
         else this.session.sendPacket(
                 new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
     }
@@ -544,6 +850,13 @@ public final class ClientProjectCoordinator {
         this.configurations.clear();
         if (this.materialScreen != null) this.materialScreen.suspendBinding();
         this.materialScreen = null;
+        if (this.previewScreen != null) this.previewScreen.suspendBinding();
+        this.previewScreen = null;
+        if (this.previewModel != null) this.previewModel.clearBindings();
+        this.previewModel = null;
+        this.previewRequested = null;
+        this.autoPromoteProject = null;
+        this.previewCatalogRevision = -1;
         if (this.model != null) this.model.clearBindings();
         this.model = null;
         this.requestedProject = null;

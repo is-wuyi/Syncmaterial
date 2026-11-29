@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -37,9 +38,11 @@ class ClientProjectCoordinatorTest {
         this.minecraft.when(Minecraft::getInstance).thenReturn(mock(Minecraft.class));
         this.info = mockStatic(fi.dy.masa.malilib.util.InfoUtils.class);
         this.screens = mockConstruction(GuiMaterialList.class, (mock, context) -> {
-            when(mock.getSchematicId()).thenAnswer(ignored ->
-                    this.coordinator.materialList().getSchematicId());
-            when(mock.getMaterialList()).thenReturn(this.coordinator.materialList());
+            SyncMaterialList projection = (SyncMaterialList) context.arguments().getFirst();
+            when(mock.getSchematicId()).thenAnswer(ignored -> projection.getSchematicId());
+            when(mock.getMaterialList()).thenReturn(projection);
+            when(mock.isPreviewMode()).thenReturn(context.arguments().size() >= 5
+                    && Boolean.TRUE.equals(context.arguments().get(4)));
         });
         this.session = ClientSessionManager.join(new Object(), this.sent::add);
         this.coordinator = this.session.projectCoordinator();
@@ -113,6 +116,18 @@ class ClientProjectCoordinatorTest {
     }
 
     @Test
+    void initialOpenPreservesCallerOwnedPickupState() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        this.session.pickup().setActive(true);
+
+        acceptOnlyOpen("project");
+
+        assertTrue(this.session.pickup().isActive());
+        assertEquals("project", this.coordinator.materialList().getSchematicId());
+    }
+
+    @Test
     void failedCandidateKeepsTheAcceptedProjectAndItsModel() {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
@@ -136,6 +151,17 @@ class ClientProjectCoordinatorTest {
         var open = this.sent.stream()
                 .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
                 .filter(packet -> packet.scope().projectId().equals(projectId)).findFirst().orElseThrow();
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
+                        open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+    }
+
+    private void acceptLatestOpen(String projectId) {
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.scope().projectId().equals(projectId)
+                        && packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN)
+                .reduce((first, second) -> second).orElseThrow();
         this.session.projectView().onPacket(this.session.connection(), this.session.token(),
                 net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
                         open.viewId(), open.generation(), java.util.UUID.randomUUID()));
@@ -263,6 +289,202 @@ class ClientProjectCoordinatorTest {
         org.junit.jupiter.api.Assertions.assertTrue(this.sent.stream()
                 .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
                 .anyMatch(packet -> packet.generation() > 1));
+    }
+
+    @Test
+    void previewKeepsActiveProjectionAndClosingItOnlyClosesPreview() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+
+        assertSame(active, this.coordinator.materialList());
+        assertSame(active, this.session.materialList());
+        assertNull(this.coordinator.materialScreen(), "预览屏替换可见界面，但不替换活动模型");
+        assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
+        org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.previewScreen().isPreviewMode());
+
+        this.coordinator.closePreview();
+
+        assertSame(active, this.coordinator.materialList());
+        assertNull(this.coordinator.previewMaterialList());
+        assertTrue(this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .anyMatch(packet -> packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.CLOSE
+                        && packet.scope().projectId().equals("other")));
+        assertTrue(this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .noneMatch(packet -> packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.CLOSE
+                        && packet.scope().projectId().equals("project")));
+
+        this.coordinator.requestMaterialList("project");
+        assertNotNull(this.coordinator.materialScreen());
+        assertTrue((this.session.projectView().desiredMask()
+                & net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit()) != 0,
+                "回点活动项目必须恢复区域配置兴趣");
+    }
+
+    @Test
+    void promotionAdoptsPreviewAndRestoresInventoryAndPickupContext() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        SyncMaterialList preview = this.coordinator.previewMaterialList();
+        this.session.pickup().setActive(true);
+        this.session.projectView().setPickup("project", true);
+
+        org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.promoteToCurrentProject("other"));
+
+        assertSame(preview, this.coordinator.materialList());
+        assertSame(preview, this.session.materialList());
+        assertNull(this.coordinator.previewMaterialList());
+        assertEquals("other", this.session.inventory().currentSchematicId());
+        org.junit.jupiter.api.Assertions.assertTrue(this.session.inventory().hasPeriodicReports());
+        org.junit.jupiter.api.Assertions.assertTrue(this.session.pickup().isActive());
+        assertTrue((this.session.projectView().desiredMask()
+                & net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit()) != 0,
+                "提升后必须恢复区域配置兴趣");
+        assertTrue(this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .anyMatch(packet -> packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.CLOSE
+                        && packet.scope().projectId().equals("project")));
+    }
+
+    @Test
+    void explicitPinIntentSwitchesOnlyAfterItsOwnPreviewOpened() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+
+        org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.promoteToCurrentProject("other"));
+        assertSame(active, this.coordinator.materialList());
+        acceptOnlyOpen("other");
+
+        assertEquals("other", this.coordinator.materialList().getSchematicId());
+        assertNull(this.coordinator.previewMaterialList());
+    }
+
+    @Test
+    void ordinaryBrowseIntentCancelsPendingPinPromotion() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.promoteToCurrentProject("other");
+
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+
+        assertSame(active, this.coordinator.materialList());
+        assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
+    }
+
+    @Test
+    void choosingCurrentProjectCancelsPendingPinBeforeItsLateOpened() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.promoteToCurrentProject("other");
+
+        org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.promoteToCurrentProject("project"));
+        acceptOnlyOpen("other");
+
+        assertSame(active, this.coordinator.materialList());
+        assertNull(this.coordinator.previewMaterialList());
+        assertNotNull(this.coordinator.materialScreen());
+        assertTrue((this.session.projectView().desiredMask()
+                & net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit()) != 0);
+    }
+
+    @Test
+    void pinPromotionRetriesAfterTheBlockingRefreshCompletes() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        this.coordinator.promoteToCurrentProject("other");
+        this.session.projectView().refreshProject("project");
+
+        acceptOnlyOpen("other");
+        assertEquals("project", this.coordinator.materialList().getSchematicId());
+        assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
+        acceptLatestOpen("project");
+        this.coordinator.reconcileScreen(this.coordinator.previewScreen());
+
+        assertEquals("other", this.coordinator.materialList().getSchematicId());
+        assertNull(this.coordinator.previewMaterialList());
+    }
+
+    @Test
+    void legacyPreviewIsReadOnlyAndPromotionClosesOnlyThePreviousActiveProject() {
+        this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
+                false, false, "", List.of(), true);
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.requestMaterialList("other");
+        this.coordinator.acceptLegacyMaterialList("other", "Other", List.of(),
+                false, false, "", List.of(), true);
+
+        assertSame(active, this.coordinator.materialList());
+        assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
+        assertTrue(this.sent.stream().noneMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket));
+
+        this.coordinator.closePreview();
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket close
+                        && close.schematicId().equals("other")));
+        assertSame(active, this.coordinator.materialList());
+
+        this.coordinator.requestMaterialList("other");
+        this.coordinator.acceptLegacyMaterialList("other", "Other", List.of(),
+                false, false, "", List.of(), true);
+        org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.promotePreview());
+        assertEquals("other", this.coordinator.materialList().getSchematicId());
+        assertEquals("other", this.session.inventory().currentSchematicId());
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket close
+                        && close.schematicId().equals("project")));
+    }
+
+    @Test
+    void lateLegacyActiveResponseDoesNotReplaceVisiblePreview() {
+        this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
+                false, false, "", List.of(), true);
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.requestMaterialList("other");
+        this.coordinator.acceptLegacyMaterialList("other", "Other", List.of(),
+                false, false, "", List.of(), true);
+        GuiMaterialList preview = this.coordinator.previewScreen();
+
+        this.coordinator.acceptLegacyMaterialList("project", "Project refreshed", List.of(),
+                false, false, "", List.of(), true);
+
+        assertSame(active, this.coordinator.materialList());
+        assertSame(preview, this.coordinator.previewScreen());
+        assertNull(this.coordinator.materialScreen());
+        assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
+    }
+
+    @Test
+    void deletingActiveProjectKeepsPreviewCandidate() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        SyncMaterialList preview = this.coordinator.previewMaterialList();
+
+        this.coordinator.deleted("project");
+
+        assertNull(this.coordinator.materialList());
+        assertSame(preview, this.coordinator.previewMaterialList());
+        assertTrue(this.session.projectView().previewStore().isPresent());
     }
 
     @Test

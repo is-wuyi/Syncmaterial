@@ -60,6 +60,10 @@
       {
         "adapter": "syncmaterial-foundation-test-report",
         "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationStagingAreaDimensionChangeClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationProjectPreviewSwitchClientGameTest"
       }
     ]
   },

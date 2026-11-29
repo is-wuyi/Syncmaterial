@@ -73,7 +73,8 @@ public class WidgetMaterialListEntry extends WidgetListEntrySortable<MaterialLis
         this.isOwner = listWidget.getGui().isOwner();
         boolean allowSelfClaim = materialList instanceof SyncMaterialList syncList && syncList.isAllowSelfClaim();
         boolean isCollaborating = materialList instanceof SyncMaterialList sl && this.entry != null && sl.isCollaborating(this.entry);
-        this.claimDisabled = !isCollaborating && !allowSelfClaim && !this.isOwner
+        this.claimDisabled = listWidget.getGui().isPreviewMode()
+                || !isCollaborating && !allowSelfClaim && !this.isOwner
                 || materialList instanceof SyncMaterialList pending && this.entry != null
                 && pending.isClaimPending(this.entry.getDatabaseId());
         this.layout = this.listWidget.rowLayout(width);
@@ -642,6 +643,12 @@ public class WidgetMaterialListEntry extends WidgetListEntrySortable<MaterialLis
 
             if (this.type == ButtonType.CLAIM)
             {
+                if (this.listWidget.getGui().isPreviewMode()) {
+                    fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                            fi.dy.masa.malilib.gui.Message.MessageType.INFO,
+                            StringUtils.translate("syncmaterial.gui.hint.preview_read_only"));
+                    return;
+                }
                 this.materialList.claimEntry(this.entry);
             }
         }

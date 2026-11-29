@@ -486,6 +486,172 @@ class ProjectViewClientTest {
         assertTrue(client.projectStore().isPresent());
     }
 
+    @Test
+    void previewKeepsActiveConsumersUntilExplicitPromotion() {
+        AtomicInteger activeChanges = new AtomicInteger();
+        client.setActiveProjectListener(projectId -> activeChanges.incrementAndGet());
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        client.openGui("project");
+        client.setPickup("project", true);
+        assertEquals(1, activeChanges.get());
+
+        long request = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket preview = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, request,
+                preview.viewId(), preview.generation(), UUID.randomUUID()));
+
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertEquals(OTHER, client.previewStore().orElseThrow().scope());
+        assertEquals(1, activeChanges.get());
+        assertEquals(-1, client.areaConfig(OTHER, 0, "LIST", Optional.empty()));
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast)
+                .noneMatch(packet -> packet.action() == ProjectViewAction.CLOSE));
+
+        assertTrue(client.promotePreview());
+        assertEquals(OTHER, client.projectStore().orElseThrow().scope());
+        assertTrue(client.previewStore().isEmpty());
+        assertEquals(2, activeChanges.get());
+        assertTrue((client.desiredMask() & InterestKind.WAREHOUSE_CONTENTS.bit()) != 0);
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast).anyMatch(packet ->
+                packet.action() == ProjectViewAction.CLOSE && packet.scope().equals(PROJECT)
+                        && packet.viewId() == active.viewId()
+                        && packet.generation() == active.generation()));
+    }
+
+    @Test
+    void closingPreviewClosesOnlyItsOwnGeneration() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        long request = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket preview = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, request,
+                preview.viewId(), preview.generation(), UUID.randomUUID()));
+
+        assertTrue(client.closePreview(true));
+
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertTrue(client.previewStore().isEmpty());
+        assertEquals(ProjectViewAction.CLOSE, lastCommand().action());
+        assertEquals(OTHER, lastCommand().scope());
+        assertEquals(preview.generation(), lastCommand().generation());
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast).noneMatch(packet ->
+                packet.action() == ProjectViewAction.CLOSE && packet.scope().equals(PROJECT)));
+    }
+
+    @Test
+    void refreshingActiveProjectDoesNotCancelPreview() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        long previewRequest = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket preview = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, previewRequest,
+                preview.viewId(), preview.generation(), UUID.randomUUID()));
+
+        long refresh = client.refreshProject("project");
+        ProjectViewCommandC2SPacket replacement = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, refresh,
+                replacement.viewId(), replacement.generation(), UUID.randomUUID()));
+
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertEquals(OTHER, client.previewStore().orElseThrow().scope());
+    }
+
+    @Test
+    void directEditorClosesSameScopePreviewBeforeActivatingIt() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        long previewRequest = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket preview = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, previewRequest,
+                preview.viewId(), preview.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        assertTrue(client.previewStore().isEmpty());
+        ProjectViewCommandC2SPacket editor = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, editor.requestId(),
+                editor.viewId(), editor.generation(), UUID.randomUUID()));
+
+        assertEquals(OTHER, client.projectStore().orElseThrow().scope());
+        assertTrue(client.areaConfig(OTHER, 0, "LIST", Optional.empty()) > 0);
+    }
+
+    @Test
+    void promotionWaitsForAnInFlightActiveRefreshInsteadOfStealingIt() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        long previewRequest = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket preview = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, previewRequest,
+                preview.viewId(), preview.generation(), UUID.randomUUID()));
+        long refresh = client.refreshProject("project");
+        ProjectViewCommandC2SPacket replacement = lastCommand();
+
+        assertFalse(client.promotePreview());
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, refresh,
+                replacement.viewId(), replacement.generation(), UUID.randomUUID()));
+
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertEquals(OTHER, client.previewStore().orElseThrow().scope());
+        assertTrue(client.promotePreview());
+        assertEquals(OTHER, client.projectStore().orElseThrow().scope());
+    }
+
+    @Test
+    void failedAndTimedOutPreviewsKeepActiveProjectAndRejectLateReceipts() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        AtomicInteger failures = new AtomicInteger();
+        client.setPreviewFailedListener(message -> failures.incrementAndGet());
+        long failedRequest = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket failed = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.error(OTHER, failedRequest,
+                failed.viewId(), failed.generation(), ProjectViewAction.OPEN, "denied"));
+
+        assertEquals(1, failures.get());
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertTrue(client.previewStore().isEmpty());
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, failedRequest,
+                failed.viewId(), failed.generation(), UUID.randomUUID()));
+        assertTrue(client.previewStore().isEmpty());
+
+        client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        for (int tick = 0; tick < ProjectViewClient.OPERATION_TIMEOUT_TICKS; tick++) client.tick();
+        assertEquals(2, failures.get());
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertTrue(client.previewProjectId().isEmpty());
+    }
+
+    @Test
+    void deletingActiveProjectDoesNotDiscardConfirmedPreview() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket active = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, active.requestId(),
+                active.viewId(), active.generation(), UUID.randomUUID()));
+        long request = client.openPreview("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket preview = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, request,
+                preview.viewId(), preview.generation(), UUID.randomUUID()));
+
+        client.onPacket(connection, 1, ProjectViewPackets.deleted(PROJECT,
+                active.viewId(), active.generation()));
+
+        assertTrue(client.projectStore().isEmpty());
+        assertEquals(OTHER, client.previewStore().orElseThrow().scope());
+    }
+
     private ProjectViewCommandC2SPacket lastCommand() {
         return (ProjectViewCommandC2SPacket) sent.getLast();
     }
