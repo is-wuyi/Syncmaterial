@@ -286,6 +286,9 @@ public final class ClientProjectCoordinator {
         if (previous != null && !previous.equals(projectId)) {
             this.session.sendPacket(
                     new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(previous));
+            this.session.sendPacket(
+                    new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
+                            previous, false));
         }
         closeMaterialScreen(this.materialScreen);
         if (this.model != null) this.model.clearBindings();
@@ -295,6 +298,11 @@ public final class ClientProjectCoordinator {
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
         adoptPreview(projectId, pickup);
+        if (pickup && projectId.equals(activeProjectId())) {
+            this.session.sendPacket(
+                    new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
+                            projectId, true));
+        }
         return projectId.equals(activeProjectId());
     }
 
@@ -726,9 +734,15 @@ public final class ClientProjectCoordinator {
         this.requestedProject = null;
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
-        if (supportsViews()) this.view.closeActiveProject(true);
-        else this.session.sendPacket(
-                new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
+        if (supportsViews()) {
+            this.view.closeActiveProject(true);
+        } else {
+            this.session.sendPacket(
+                    new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
+            this.session.sendPacket(
+                    new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
+                            projectId, false));
+        }
     }
 
     private void globalDeleted() {
@@ -738,13 +752,30 @@ public final class ClientProjectCoordinator {
     public void syncInventory() {
         if (this.model == null || this.closed) return;
         Map<String, Integer> whitelist = new HashMap<>();
+        Map<Integer, Integer> observed = new HashMap<>();
         for (var material : this.model.getMaterialsAll()) {
             whitelist.put(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(
                     material.getStack().getItem()).toString(), material.getDatabaseId());
+            observed.put(material.getDatabaseId(), observedPersonalCount(material));
         }
-        InventoryWatcher.setContext(this.model.getSchematicId(), whitelist);
+        InventoryWatcher.setContext(this.model.getSchematicId(), whitelist, observed);
         MaterialListUtils.updateAvailableCounts(this.model.getMaterialsAll(), Minecraft.getInstance().player);
         this.recomputePickup();
+    }
+
+    private int observedPersonalCount(net.syncmaterial.syncmaterial.client.gui.MaterialListEntry material) {
+        if (this.model.hasProjectProgress()) {
+            return observedInt(material.progressView(this.model).myObserved());
+        }
+        var player = Minecraft.getInstance().player;
+        String playerName = player == null ? "" : player.getName().getString();
+        return material.getParticipants().stream()
+                .filter(participant -> participant.playerName().equals(playerName))
+                .mapToInt(participant -> observedInt(participant.count())).findFirst().orElse(0);
+    }
+
+    private static int observedInt(long count) {
+        return (int) Math.min(count, Integer.MAX_VALUE);
     }
 
     public void recomputePickup() {

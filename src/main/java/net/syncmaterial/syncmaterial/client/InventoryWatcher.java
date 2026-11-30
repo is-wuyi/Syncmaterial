@@ -64,7 +64,18 @@ public class InventoryWatcher {
          * 否则 GUI 每次重开都会把整份背包重新上报一遍。
          */
         public void setContext(String schematicId, Map<String, Integer> itemIdToMaterialIdMap) {
+            setContext(schematicId, itemIdToMaterialIdMap, Map.of());
+        }
+
+        /**
+         * Switches the watched project and seeds the server's last personal observation.
+         * A real project change can therefore report disappeared materials as zero instead
+         * of treating an empty baseline as proof that nothing ever existed.
+         */
+        public void setContext(String schematicId, Map<String, Integer> itemIdToMaterialIdMap,
+                Map<Integer, Integer> observedCounts) {
             Objects.requireNonNull(itemIdToMaterialIdMap, "itemIdToMaterialIdMap");
+            Objects.requireNonNull(observedCounts, "observedCounts");
             if (Objects.equals(currentSchematicId, schematicId)
                     && itemIdToMaterialId.equals(itemIdToMaterialIdMap)) {
                 return;
@@ -73,6 +84,9 @@ public class InventoryWatcher {
             itemIdToMaterialId.clear();
             itemIdToMaterialId.putAll(itemIdToMaterialIdMap);
             lastKnownCounts.clear();
+            observedCounts.forEach((materialId, count) -> {
+                if (count != null && count > 0) lastKnownCounts.put(materialId, count);
+            });
             tickCounter = 0;
             periodicReports = false;
         }
@@ -102,7 +116,8 @@ public class InventoryWatcher {
         public List<ContainerDiff> observeCounts(Map<Integer, Integer> currentCounts) {
             List<ContainerDiff> diffs = computeDiffs(currentCounts, lastKnownCounts);
             for (ContainerDiff diff : diffs) {
-                lastKnownCounts.put(diff.materialId(), diff.newCount());
+                if (diff.newCount() == 0) lastKnownCounts.remove(diff.materialId());
+                else lastKnownCounts.put(diff.materialId(), diff.newCount());
             }
             return diffs;
         }
@@ -168,6 +183,13 @@ public class InventoryWatcher {
     public static void setContext(String schematicId, Map<String, Integer> itemIdToMaterialIdMap) {
         Context context = currentContext();
         if (context != null) context.setContext(schematicId, itemIdToMaterialIdMap);
+    }
+
+    /** 兼容入口：委托当前会话并初始化项目权威观测；没有会话时不做任何事。 */
+    public static void setContext(String schematicId, Map<String, Integer> itemIdToMaterialIdMap,
+            Map<Integer, Integer> observedCounts) {
+        Context context = currentContext();
+        if (context != null) context.setContext(schematicId, itemIdToMaterialIdMap, observedCounts);
     }
 
     /** 兼容入口：委托当前会话；没有会话时不做任何事。 */
@@ -284,7 +306,7 @@ public class InventoryWatcher {
         }
         // 消失的
         for (int key : lastKnownCounts.keySet()) {
-            if (!currentCounts.containsKey(key)) {
+            if (!currentCounts.containsKey(key) && lastKnownCounts.getOrDefault(key, 0) > 0) {
                 diffs.add(new ContainerDiff(key, 0));
             }
         }

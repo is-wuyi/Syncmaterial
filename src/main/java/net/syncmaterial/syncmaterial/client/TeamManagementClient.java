@@ -891,9 +891,8 @@ public final class TeamManagementClient {
             if (!response.success() || response.action() != TeamAction.TEAM_STATE) {
                 return;
             }
-            if (!ClientSessionManager.isConnected() || !isActiveProject(state, response.projectId())) {
-                return;
-            }
+            if (!ClientSessionManager.isConnected()) return;
+            // Preview subscriptions cache their own team state; only the active GUI is applied.
             applyTeamState(state, response.projectId(), response.team(), response.sequence());
             return;
         }

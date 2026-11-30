@@ -8,7 +8,10 @@ import java.util.function.BooleanSupplier;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
@@ -119,6 +122,10 @@ public final class ProjectPreviewSwitchClientGameTest implements FabricClientGam
                 claim(context, activeB, materialB);
                 waitInventory(context, server, projectB, materialB, 6);
                 waitAvailable(context, activeB, materialB, 6, "提升后 B 接收当前背包");
+                assertActiveRole(context, projectB, true);
+                context.runOnClient(client -> ClientSessionManager.current().orElseThrow()
+                        .projectCoordinator().materialScreen().toggleSelfClaim());
+                assertActiveRole(context, projectB, false);
 
                 server.runCommand("clear @a minecraft:dirt");
                 waitInventory(context, server, projectB, materialB, 0);
@@ -126,6 +133,28 @@ public final class ProjectPreviewSwitchClientGameTest implements FabricClientGam
                 int inactiveA = persistedInventory(server, projectA, materialA);
                 if (inactiveA != 6) {
                     throw new AssertionError("B 活跃后 A 的最后已知贡献被改写: " + inactiveA);
+                }
+
+                context.runOnClient(client -> requireTrue(
+                        SyncMaterialClient.requestMaterialList(projectA), "切回 A 的预览请求未发送"));
+                waitPreviewProgress(context, projectA);
+                context.runOnClient(client -> requireTrue(
+                        SyncMaterialClient.promoteToCurrentProject(projectA), "切回 A 的显式提升未接受"));
+                waitActiveProgress(context, projectA);
+                waitInventory(context, server, projectA, materialA, 0);
+                SyncMaterialList reactivatedA = activeList(context);
+                waitAvailable(context, reactivatedA, materialA, 0, "空背包切回 A 必须补零");
+                assertActiveRole(context, projectA, true);
+
+                context.runOnClient(client -> requireTrue(
+                        SyncMaterialClient.requestMaterialList(projectB), "再次切回 B 的预览请求未发送"));
+                waitPreviewProgress(context, projectB);
+                context.runOnClient(client -> requireTrue(
+                        SyncMaterialClient.promoteToCurrentProject(projectB), "再次切回 B 的显式提升未接受"));
+                waitActiveProgress(context, projectB);
+                assertActiveRole(context, projectB, false);
+                if (!BackendMode.isFoundationEnabled()) {
+                    runLegacyPickupSubscriptionScenario(context, server, projectA, projectB, materialA);
                 }
             } finally {
                 context.runOnClient(client -> {
@@ -139,11 +168,100 @@ public final class ProjectPreviewSwitchClientGameTest implements FabricClientGam
         }
     }
 
+    private static void runLegacyPickupSubscriptionScenario(ClientGameTestContext context,
+            TestDedicatedServerContext server, String projectA, String projectB, int materialA) {
+        int originalProtocol = context.computeOnClient(client ->
+                net.syncmaterial.syncmaterial.network.ClientProtocolState.getServerProtocolVersion());
+        String originalMod = context.computeOnClient(client ->
+                net.syncmaterial.syncmaterial.network.ClientProtocolState.getServerModVersion());
+        int[] warehouses = {0, 0};
+        try {
+            warehouses = server.computeOnServer(instance -> {
+                var player = instance.getPlayerList().getPlayerByName("Player0");
+                var manager = SyncMaterial.getServerStagingAreaManager();
+                var base = player.blockPosition();
+                String world = net.syncmaterial.syncmaterial.compat.McCompat.dimensionId(player.level());
+                int first = manager.addWarehouse("Preview pickup A", world,
+                        base.getX() + 4, base.getY(), base.getZ(),
+                        base.getX() + 4, base.getY(), base.getZ());
+                int second = manager.addWarehouse("Preview pickup B", world,
+                        base.getX() + 6, base.getY(), base.getZ(),
+                        base.getX() + 6, base.getY(), base.getZ());
+                manager.addWarehouseReference(projectA, first);
+                manager.addWarehouseReference(projectB, second);
+                return new int[]{first, second};
+            });
+            final int first = warehouses[0];
+            final int second = warehouses[1];
+            context.runOnClient(client -> {
+                ProjectViewClient.current().ifPresent(view -> view.closeProject(true));
+                net.syncmaterial.syncmaterial.network.ClientProtocolState.onHandshakeResponse(
+                        4, "legacy-pickup-preview", true);
+                var coordinator = ClientSessionManager.current().orElseThrow().projectCoordinator();
+                coordinator.presentMaterialList(projectA, "Legacy A",
+                        List.of(new MaterialEntry(materialA, new ItemStack(Items.DIRT), 64)),
+                        true, true, "Player0", List.of(), true);
+                ClientSessionManager.current().orElseThrow().pickup().clear();
+                coordinator.materialScreen().togglePickupMode();
+            });
+            require(context, () -> legacyWarehouseIds(server).equals(java.util.Set.of(first)),
+                    "旧协议 A 初始取货订阅未建立");
+
+            context.runOnClient(client -> requireTrue(
+                    SyncMaterialClient.requestMaterialList(projectB), "旧协议 B 预览请求未发送"));
+            require(context, () -> context.computeOnClient(client -> {
+                var preview = ClientSessionManager.current().orElseThrow()
+                        .projectCoordinator().previewMaterialList();
+                return preview != null && projectB.equals(preview.getSchematicId())
+                        && !preview.getMaterialsAll().isEmpty();
+            }), "旧协议 B 预览未收到真实材料响应");
+            context.runOnClient(client -> requireTrue(ClientSessionManager.current().orElseThrow()
+                    .projectCoordinator().promotePreview(), "旧协议 B 提升未接受"));
+            require(context, () -> legacyWarehouseIds(server).equals(java.util.Set.of(second)),
+                    "旧协议提升后取货订阅未从 A 迁移到 B");
+
+            context.runOnClient(client -> ClientSessionManager.current().orElseThrow()
+                    .projectCoordinator().deleted(projectB));
+            require(context, () -> legacyWarehouseIds(server).isEmpty(),
+                    "旧协议删除活动项目后取货订阅未清空");
+        } finally {
+            final int first = warehouses[0];
+            final int second = warehouses[1];
+            server.computeOnServer(instance -> {
+                var manager = SyncMaterial.getServerStagingAreaManager();
+                if (first > 0) manager.deleteWarehouse(first);
+                if (second > 0) manager.deleteWarehouse(second);
+                return null;
+            });
+            context.runOnClient(client -> net.syncmaterial.syncmaterial.network.ClientProtocolState
+                    .onHandshakeResponse(originalProtocol, originalMod, true));
+        }
+    }
+
+    private static java.util.Set<Integer> legacyWarehouseIds(TestDedicatedServerContext server) {
+        return server.computeOnServer(instance -> {
+            var owner = net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry.get(instance);
+            var player = instance.getPlayerList().getPlayerByName("Player0");
+            return owner.subscriptions().warehouseIds(player);
+        });
+    }
+
     private static void claim(ClientGameTestContext context, SyncMaterialList list, int materialId) {
         MaterialListEntry entry = findEntry(list, materialId);
         context.runOnClient(client -> list.claimEntry(entry));
         require(context, () -> context.computeOnClient(client -> entry.isCurrentPlayerClaimed()),
                 "材料认领未生效: " + materialId);
+    }
+
+    private static void assertActiveRole(ClientGameTestContext context, String projectId,
+            boolean allowSelfClaim) {
+        require(context, () -> context.computeOnClient(client -> {
+            SyncMaterialList list = SyncMaterialClient.getActiveMaterialList();
+            return list != null && projectId.equals(list.getSchematicId())
+                    && list.isOwner() && list.isAllowSelfClaim() == allowSelfClaim
+                    && net.syncmaterial.syncmaterial.client.TeamManagementClient
+                    .getTeamState(projectId) != null;
+        }), "提升后的负责人或自行认领状态未恢复: " + projectId);
     }
 
     private static void waitActiveProgress(ClientGameTestContext context, String projectId) {

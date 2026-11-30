@@ -187,17 +187,24 @@ class TeamManagementClientTest {
     }
 
     @Test
-    void pushForAnotherProjectIsIgnored() {
+    void previewPushIsCachedWithoutTouchingActiveGuiAndAppliedOnPromotion() {
         scopedProtocol();
         TeamManagementClient.onMaterialListOpened(gui);
 
-        TeamState other = state("project-b", ACTOR, List.of(), true);
+        TeamState other = state("project-b", ACTOR, List.of(), false);
         clearInvocations(gui);
         TeamManagementClient.onTeamResponse(new TeamResponse("project-b", 0, TeamAction.TEAM_STATE,
                 1, true, "", other, List.of(), 0, 0));
 
         verifyNoInteractions(gui);
-        assertNull(TeamManagementClient.getTeamState("project-b"));
+        assertSame(other, TeamManagementClient.getTeamState("project-b"));
+
+        GuiMaterialList promoted = mockGui("project-b");
+        currentScreen = promoted;
+        TeamManagementClient.onMaterialListOpened(promoted);
+        verify(promoted).applyTeamState(other, ACTOR);
+        verify(promoted.getMaterialList()).setIsOwner(true);
+        verify(promoted.getMaterialList()).setAllowSelfClaim(false);
     }
 
     @Test

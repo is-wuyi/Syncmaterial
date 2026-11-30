@@ -127,6 +127,45 @@ public class InventoryWatcherDiffTest {
     }
 
     @Test
+    void projectActivationUsesAuthoritativeBaselineToReportMissingItems() {
+        InventoryWatcher.Context context = new InventoryWatcher.Context();
+        Map<String, Integer> mapping = Map.of("minecraft:dirt", 1);
+        context.setContext("project", mapping, mapOf(1, 6));
+
+        List<ContainerDiff> removed = context.observeCounts(Map.of());
+        assertEquals(1, removed.size());
+        assertEquals(1, removed.getFirst().materialId());
+        assertEquals(0, removed.getFirst().newCount());
+
+        context.setContext("project", mapping, mapOf(1, 99));
+        assertTrue(context.observeCounts(Map.of()).isEmpty(),
+            "相同上下文重开不能被新的基线触发重复上报");
+    }
+
+    @Test
+    void projectActivationDoesNotReportUnchangedObservedCounts() {
+        InventoryWatcher.Context context = new InventoryWatcher.Context();
+        context.setContext("project", Map.of("minecraft:dirt", 1), mapOf(1, 6));
+
+        assertTrue(context.observeCounts(mapOf(1, 6)).isEmpty());
+        List<ContainerDiff> changed = context.observeCounts(mapOf(1, 2));
+        assertEquals(1, changed.size());
+        assertEquals(2, changed.getFirst().newCount());
+    }
+
+    @Test
+    void zeroObservedBaselineDoesNotCreateZeroUpdateStorm() {
+        InventoryWatcher.Context context = new InventoryWatcher.Context();
+        context.setContext("project", Map.of("minecraft:dirt", 1, "minecraft:stone", 2),
+                mapOf(1, 0, 2, 5));
+
+        List<ContainerDiff> removed = context.observeCounts(Map.of());
+        assertEquals(1, removed.size(), "只有此前非零的材料需要补零");
+        assertEquals(2, removed.getFirst().materialId());
+        assertTrue(context.observeCounts(Map.of()).isEmpty(), "补零后不得重复发送零更新");
+    }
+
+    @Test
     void firstTimeSeesMaterial_detectedAsNew() {
         // lastKnownCounts 为空（首次检查）
         var current = mapOf(1, 5, 2, 10);

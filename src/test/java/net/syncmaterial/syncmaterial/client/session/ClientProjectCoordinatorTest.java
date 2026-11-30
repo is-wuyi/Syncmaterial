@@ -444,12 +444,32 @@ class ClientProjectCoordinatorTest {
         this.coordinator.requestMaterialList("other");
         this.coordinator.acceptLegacyMaterialList("other", "Other", List.of(),
                 false, false, "", List.of(), true);
+        this.session.pickup().setActive(true);
         org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.promotePreview());
         assertEquals("other", this.coordinator.materialList().getSchematicId());
         assertEquals("other", this.session.inventory().currentSchematicId());
         assertTrue(this.sent.stream().anyMatch(packet ->
                 packet instanceof net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket close
                         && close.schematicId().equals("project")));
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
+                        && request.schematicId().equals("project") && !request.subscribe()));
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
+                        && request.schematicId().equals("other") && request.subscribe()));
+    }
+
+    @Test
+    void deletingLegacyActiveProjectAlsoUnsubscribesPickup() {
+        this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
+                false, false, "", List.of(), true);
+        this.session.pickup().setActive(true);
+
+        this.coordinator.deleted("project");
+
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
+                        && request.schematicId().equals("project") && !request.subscribe()));
     }
 
     @Test
