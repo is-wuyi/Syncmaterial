@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-11-30 |
-| 当前阶段 | 0.4.0-beta.4 切换状态完整性已完成本地三节点完整验收；提交、线上CI与媒体验收待完成，WP10／WP11未开始 |
+| 当前阶段 | 0.4.0-beta.4 切换状态完整性已完成本地、线上CI与媒体验收；WP9仍部分完成，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
-| 最新实现提交 | [`a6ef483`](https://github.com/is-wuyi/Syncmaterial/commit/a6ef48319cbefad36e0857b1c1bae01f36cf38ed)：0.4.0-beta.3单活跃只读预览与显式切换，[CI 46294109572](https://github.com/is-wuyi/Syncmaterial/actions/runs/46294109572)全部10项通过 |
+| 最新实现提交 | [`66029f2`](https://github.com/is-wuyi/Syncmaterial/commit/66029f2f2a6b66dde055fefad14c848ad7d5c5c8)：0.4.0-beta.4切换状态完整性，[CI 46385354090](https://github.com/is-wuyi/Syncmaterial/actions/runs/46385354090)全部10项通过 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.4本地完整矩阵通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.4本地完整矩阵及线上CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 提交推送beta.4并完成线上CI与33项媒体验收；随后再评审下一批，不自动进入WP10 |
-| 当前阻塞 | beta.4尚未提交；线上CI与媒体验收未完成 |
-| 发布状态 | beta.4未提交、未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 评审后续收尾任务；不自动进入WP10，不改变单活跃查看与显式切换语义 |
+| 当前阻塞 | 当前批无交付阻塞；后续批次需另行制定范围 |
+| 发布状态 | 0.4.0-beta.4实现与完整回归已提交推送且CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -389,7 +389,7 @@
 - **媒体证据**：完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/46294109572/)为33／33 PASS，run、commit `a6ef483` 与beta.3一致；原始和带标注MP4均259.8秒、854×480、7794帧，全部素材SHA-256与manifest一致，媒体状态ok且无警告。raw/demo MP4及GIF的Range请求均返回206，新场景中文标题“双项目只读预览与显式切换”已列入第33项。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
-## 4M. 切换状态完整性：补零、团队角色与旧协议取货（本地完整验收通过，CI待完成）
+## 4M. 切换状态完整性：补零、团队角色与旧协议取货（本地与CI验收通过）
 
 2026-11-30用户批准以 **0.4.0-beta.4** 完成单活跃切换的剩余状态迁移，不采用“离开旧项目立即清零”的错误语义：旧项目可保留最后已知贡献，重新激活时必须按当前背包校正，包括消失材料补 0。
 
@@ -400,7 +400,9 @@
 - **复核与矩阵过程**：独立复核发现零观测会产生整目录零包，已改为仅保留非零观测并补测试；活动项目删除漏退订已补齐。首轮完整矩阵在1.21.7发现新增NP_NULL_ON_SOME_PATH告警，改用局部player变量和饱和long→int转换后，SpotBugs回到6项且无新增。一次Fabric NetworkSynchronizer失效及一次后台任务句柄丢失均未计通过；另一次Foundation专服启动超时按原配置重跑。补零首轮服务端已为0但断言误用第一次A的旧模型，修正为当前活动模型后双后端通过，没有放宽生产断言。
 - **本地完整验收**：最终候选从clean构建目录以`--no-build-cache`运行完整聚合矩阵，第三轮退出0；前两轮分别因旧ClientSessionLifecycle与另一节点Foundation首场景专服启动超时失败，均未进入对应业务断言，不计放行。随后独立严格守卫50／50通过，0警告／0缺证据／0失败。shared 541项，1.21.7／1.21.8各988项、26.2为985项；每节点服务端41＋19、客户端33＋13，完整客户端共138项；缺依赖双后端全部通过。SpotBugs shared 0、平台各6且无新增。
 - **包装与证据**：三个beta.4 jar的Minecraft范围、Java 65／65／69、shared／SQLite嵌套及测试隔离全部通过；8语言200键及占位符合同通过，112项Python合同测试通过。530个受控文件前后逐文件SHA-256完全一致，摘要为 `5bf9e1004712ff4e9c076b564fadfc08d6fa475d203a0e80ab6dff65e028732b`。实现版本、注册数量和测试证据一致，没有未注册测试计入。
-- **尚未完成**：提交推送、线上CI、33项完整客户端录制和播放页验收尚未完成。协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不进入WP10。
+- **提交与线上验收**：实现 `66029f2` 已提交推送，[CI 46385354090](https://github.com/is-wuyi/Syncmaterial/actions/runs/46385354090)的preflight、shared、三节点platform/client、summary及非门禁demo-pages共10项全部成功。
+- **媒体证据**：完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/46385354090/)为33／33 PASS，run、commit `66029f2` 与beta.4一致；原始和带标注MP4均255.8秒、854×480、7674帧，全部素材SHA-256与manifest一致，媒体状态ok且无警告。raw/demo MP4及GIF的Range请求均返回206。
+- **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
 ## 5. 已确认决策
 
