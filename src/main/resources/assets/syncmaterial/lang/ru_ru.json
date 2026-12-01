@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "Операция не удалась",
   "syncmaterial.gui.result.preview_failed": "Не удалось открыть предпросмотр проекта: %s",
   "syncmaterial.gui.label.preview": "Предпросмотр",
+  "syncmaterial.gui.label.current_project": "Текущий проект: %s",
+  "syncmaterial.gui.label.current_project_badge": "Текущий проект",
   "syncmaterial.gui.button.set_as_current": "Сделать текущим проектом",
   "syncmaterial.gui.hint.preview_read_only": "Предпросмотр доступен только для чтения. Сделайте проект текущим для изменений.",
   "syncmaterial.gui.result.unconfirmed": "Результат не подтверждён; проверьте текущее состояние. Автоматического повтора нет.",

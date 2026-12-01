@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "Échec de l’opération",
   "syncmaterial.gui.result.preview_failed": "Impossible d’afficher l’aperçu du projet : %s",
   "syncmaterial.gui.label.preview": "Aperçu",
+  "syncmaterial.gui.label.current_project": "Projet actuel : %s",
+  "syncmaterial.gui.label.current_project_badge": "Projet actuel",
   "syncmaterial.gui.button.set_as_current": "Définir comme projet actuel",
   "syncmaterial.gui.hint.preview_read_only": "Cet aperçu est en lecture seule. Définissez ce projet comme actuel pour le modifier.",
   "syncmaterial.gui.result.unconfirmed": "Résultat non confirmé ; vérifiez l’état actuel. Aucune relance automatique.",

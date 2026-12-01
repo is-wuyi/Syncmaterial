@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "操作に失敗しました",
   "syncmaterial.gui.result.preview_failed": "プロジェクトをプレビューできません：%s",
   "syncmaterial.gui.label.preview": "プレビュー",
+  "syncmaterial.gui.label.current_project": "現在のプロジェクト：%s",
+  "syncmaterial.gui.label.current_project_badge": "現在のプロジェクト",
   "syncmaterial.gui.button.set_as_current": "現在のプロジェクトに設定",
   "syncmaterial.gui.hint.preview_read_only": "プレビューは読み取り専用です。変更するには現在のプロジェクトに設定してください。",
   "syncmaterial.gui.result.unconfirmed": "操作結果は未確認です。現在の状態を確認してください。自動再試行はしません。",

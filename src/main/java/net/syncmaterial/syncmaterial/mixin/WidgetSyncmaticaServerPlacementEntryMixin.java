@@ -43,23 +43,39 @@ public abstract class WidgetSyncmaticaServerPlacementEntryMixin {
 
     @Inject(method = "<init>", at = @At("TAIL"), remap = false)
     private void addCurrentProjectButton(CallbackInfo ci) {
-        String text = StringUtils.translate("syncmaterial.gui.button.set_as_current");
+        String projectId = null;
+        try {
+            projectId = placementId();
+        } catch (Exception failure) {
+            SyncMaterial.LOGGER.error("Failed to read schematic ID from Syncmatica", failure);
+        }
+        boolean current = net.syncmaterial.syncmaterial.client.SyncmaticaProjectState
+                .isCurrentProject(projectId);
+        String text = StringUtils.translate(current
+                ? "syncmaterial.gui.label.current_project_badge" : "syncmaterial.gui.button.set_as_current");
         int buttonWidth = StringUtils.getStringWidth(text) + 10;
         for (WidgetBase widget : this.subWidgets) {
             widget.setPosition(widget.getX() - buttonWidth - 2, widget.getY());
         }
         ButtonGeneric button = new ButtonGeneric(this.x + this.width - buttonWidth,
                 this.y + 1, buttonWidth, 20, text);
+        if (current) {
+            button.setEnabled(false);
+            this.addButton(button, null);
+            return;
+        }
         this.addButton(button, (pressed, mouseButton) -> {
             try {
-                Object serverPlacement = this.getClass().getMethod("getEntry").invoke(this);
-                String schematicId = serverPlacement.getClass().getMethod("getId")
-                        .invoke(serverPlacement).toString();
                 net.syncmaterial.syncmaterial.client.SyncMaterialClient
-                        .promoteToCurrentProject(schematicId);
+                        .promoteToCurrentProject(placementId());
             } catch (Exception failure) {
                 SyncMaterial.LOGGER.error("Failed to set current schematic from Syncmatica", failure);
             }
         });
+    }
+
+    private String placementId() throws Exception {
+        Object serverPlacement = this.getClass().getMethod("getEntry").invoke(this);
+        return serverPlacement.getClass().getMethod("getId").invoke(serverPlacement).toString();
     }
 }

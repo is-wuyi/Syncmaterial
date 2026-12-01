@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "Operation failed",
   "syncmaterial.gui.result.preview_failed": "Could not preview project: %s",
   "syncmaterial.gui.label.preview": "Preview",
+  "syncmaterial.gui.label.current_project": "Current project: %s",
+  "syncmaterial.gui.label.current_project_badge": "Current project",
   "syncmaterial.gui.button.set_as_current": "Set as current project",
   "syncmaterial.gui.hint.preview_read_only": "This preview is read-only. Set it as the current project to make changes.",
   "syncmaterial.gui.result.unconfirmed": "Operation result unconfirmed; check current state. No automatic retry.",

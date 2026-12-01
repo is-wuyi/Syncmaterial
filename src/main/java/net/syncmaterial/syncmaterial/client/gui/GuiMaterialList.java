@@ -263,7 +263,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
 
     private String materialTitle() {
         return this.previewMode
-                ? this.materialList.getTitle() + " [" + StringUtils.translate("syncmaterial.gui.label.preview") + "]"
+                ? "[" + StringUtils.translate("syncmaterial.gui.label.preview") + "] " + this.materialList.getTitle()
                 : this.materialList.getTitle();
     }
 
@@ -315,6 +315,15 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
         for (int index = 0; index < bottomControls.size(); index++) {
             var position = bottomLayout.positions().get(index);
             bottomControls.get(index).setPosition(position.x(), footerY + position.y());
+        }
+        if (this.previewMode) {
+            var active = net.syncmaterial.syncmaterial.client.SyncMaterialClient.getActiveMaterialList();
+            if (active != null) {
+                String name = this.mc.font.plainSubstrByWidth(active.getTitle(),
+                        Math.max(40, this.getScreenWidth() / 2));
+                this.addLabel(12, footerY - 14, this.getScreenWidth() - 24, 12, 0xFFA0A0A0,
+                        StringUtils.translate("syncmaterial.gui.label.current_project", name));
+            }
         }
         if (!this.previewMode && isOwner && !wideTeam && !this.selectedMaterials.isEmpty()) {
             int batchX = this.getScreenWidth() - 12;

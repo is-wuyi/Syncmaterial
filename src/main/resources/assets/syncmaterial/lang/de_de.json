@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "Aktion fehlgeschlagen",
   "syncmaterial.gui.result.preview_failed": "Projektvorschau fehlgeschlagen: %s",
   "syncmaterial.gui.label.preview": "Vorschau",
+  "syncmaterial.gui.label.current_project": "Aktuelles Projekt: %s",
+  "syncmaterial.gui.label.current_project_badge": "Aktuelles Projekt",
   "syncmaterial.gui.button.set_as_current": "Als aktuelles Projekt festlegen",
   "syncmaterial.gui.hint.preview_read_only": "Diese Vorschau ist schreibgeschützt. Zum Bearbeiten als aktuelles Projekt festlegen.",
   "syncmaterial.gui.result.unconfirmed": "Ergebnis unbestätigt; aktuellen Zustand prüfen. Kein automatischer Neuversuch.",

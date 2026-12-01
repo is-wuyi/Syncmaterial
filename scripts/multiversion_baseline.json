@@ -640,6 +640,8 @@
       "syncmaterial.gui.label.players_and_materials_count",
       "syncmaterial.gui.label.players_selected_count",
       "syncmaterial.gui.label.please_select_player",
+      "syncmaterial.gui.label.current_project",
+      "syncmaterial.gui.label.current_project_badge",
       "syncmaterial.gui.label.preview",
       "syncmaterial.gui.label.progress_done",
       "syncmaterial.gui.label.progress_other",
@@ -798,6 +800,9 @@
         "s": 1
       },
       "syncmaterial.gui.label.warehouse_world": {
+        "s": 1
+      },
+      "syncmaterial.gui.label.current_project": {
         "s": 1
       },
       "syncmaterial.gui.result.preview_failed": {

@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "작업 실패",
   "syncmaterial.gui.result.preview_failed": "프로젝트 미리보기 실패: %s",
   "syncmaterial.gui.label.preview": "미리보기",
+  "syncmaterial.gui.label.current_project": "현재 프로젝트: %s",
+  "syncmaterial.gui.label.current_project_badge": "현재 프로젝트",
   "syncmaterial.gui.button.set_as_current": "현재 프로젝트로 설정",
   "syncmaterial.gui.hint.preview_read_only": "미리보기는 읽기 전용입니다. 변경하려면 현재 프로젝트로 설정하세요.",
   "syncmaterial.gui.result.unconfirmed": "작업 결과가 확인되지 않았습니다. 현재 상태를 확인하세요. 자동 재시도하지 않습니다.",

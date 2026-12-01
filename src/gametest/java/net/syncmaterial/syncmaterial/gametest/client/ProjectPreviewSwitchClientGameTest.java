@@ -1,5 +1,6 @@
 package net.syncmaterial.syncmaterial.gametest.client;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.function.BooleanSupplier;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
+import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.syncmaterial.syncmaterial.SyncMaterial;
@@ -74,6 +76,16 @@ public final class ProjectPreviewSwitchClientGameTest implements FabricClientGam
                                 && ClientSessionManager.current().orElseThrow().projectCoordinator()
                                 .previewScreen().isPreviewMode()), "打开 B 预览后 A 不再是活动模型");
                 SyncMaterialList previewB = previewList(context);
+                String longA = "A 主仓库扩建与全服备货协作项目 · 当前活动名称需要截断";
+                String longB = "B 下界合金升级与远古城市探索项目 · 只读预览名称需要截断";
+                context.runOnClient(client -> {
+                    activeA.setTitle(longA);
+                    previewB.setTitle(longB);
+                    ClientSessionManager.current().orElseThrow().projectCoordinator()
+                            .previewScreen().initGui();
+                });
+                assertProjectIdentity(context, longA, longB);
+                captureIdentityScreenshot(context);
 
                 server.runCommand("clear @a minecraft:dirt");
                 waitInventory(context, server, projectA, materialA, 0);
@@ -122,6 +134,7 @@ public final class ProjectPreviewSwitchClientGameTest implements FabricClientGam
                 claim(context, activeB, materialB);
                 waitInventory(context, server, projectB, materialB, 6);
                 waitAvailable(context, activeB, materialB, 6, "提升后 B 接收当前背包");
+                assertActiveIdentity(context, projectB);
                 assertActiveRole(context, projectB, true);
                 context.runOnClient(client -> ClientSessionManager.current().orElseThrow()
                         .projectCoordinator().materialScreen().toggleSelfClaim());
@@ -251,6 +264,52 @@ public final class ProjectPreviewSwitchClientGameTest implements FabricClientGam
         context.runOnClient(client -> list.claimEntry(entry));
         require(context, () -> context.computeOnClient(client -> entry.isCurrentPlayerClaimed()),
                 "材料认领未生效: " + materialId);
+    }
+
+    private static void assertProjectIdentity(ClientGameTestContext context,
+            String activeName, String previewName) {
+        require(context, () -> context.computeOnClient(client -> {
+            var session = ClientSessionManager.current().orElseThrow();
+            String hud = net.syncmaterial.syncmaterial.client.gui.MaterialListHudRenderer
+                    .titleText(activeName, session.pickup().isActive());
+            String previewTitle = session.projectCoordinator().previewScreen().getTitleString();
+            return hud.contains(activeName) && !hud.contains(previewName)
+                    && previewTitle.contains(previewName)
+                    && previewTitle.contains(fi.dy.masa.malilib.util.StringUtils.translate(
+                    "syncmaterial.gui.label.preview"))
+                    && net.syncmaterial.syncmaterial.client.SyncmaticaProjectState
+                    .isCurrentProject(session.materialList().getSchematicId());
+        }), "HUD、预览页或Syncmatica的项目身份不一致");
+    }
+
+    private static void assertActiveIdentity(ClientGameTestContext context, String projectId) {
+        require(context, () -> context.computeOnClient(client -> {
+            var session = ClientSessionManager.current().orElseThrow();
+            String title = session.materialList().getTitle();
+            return title != null && projectId.equals(session.materialList().getSchematicId())
+                    && net.syncmaterial.syncmaterial.client.gui.MaterialListHudRenderer
+                    .titleText(title, session.pickup().isActive()).contains(title)
+                    && net.syncmaterial.syncmaterial.client.SyncmaticaProjectState
+                    .isCurrentProject(projectId);
+        }), "提升后的活动项目身份未切换: " + projectId);
+    }
+
+    private static void captureIdentityScreenshot(ClientGameTestContext context) {
+        context.getInput().resizeWindow(854, 480);
+        context.runOnClient(client -> {
+            client.options.guiScale().set(2);
+            //? if >=26.2 {
+            client.resizeGui();
+            //?} else {
+            /*client.resizeDisplay();
+            *///?}
+        });
+        context.waitTicks(3);
+        Path path = context.takeScreenshot(TestScreenshotOptions.of("project-preview-identity")
+                .disableCounterPrefix());
+        long size = Files.isRegularFile(path) ? path.toFile().length() : -1;
+        SyncMaterial.LOGGER.info("UI_SHOT project-preview-identity path={} bytes={}", path, size);
+        if (size <= 0) throw new AssertionError("项目身份截图未生成");
     }
 
     private static void assertActiveRole(ClientGameTestContext context, String projectId,

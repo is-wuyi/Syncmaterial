@@ -133,10 +133,13 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
                 views, isPickupMode, liveCounts, this.materialList.isPreparationKnown());
 
         String warning = this.warningText(model);
+        Font font = mc.font;
+        int scaledWidth = GuiUtils.getScaledWindowWidth();
+        int titleWidth = Math.min(240, Math.max(80, scaledWidth / 3));
 
         if (model.rows().isEmpty()) {
             this.renderEmpty(drawContext, xOffset, yOffset, alignment,
-                    GuiBase.TXT_BOLD + StringUtils.translate(this.titleKey(isPickupMode)) + GuiBase.TXT_RST,
+                    this.title(isPickupMode, font, titleWidth),
                     StringUtils.translate(model.emptyState() == MaterialHudProjection.EmptyState.NONE
                             ? "syncmaterial.gui.hint.no_materials"
                             : model.emptyState().translationKey()),
@@ -152,7 +155,6 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
             rows = sorted;
         }
 
-        Font font = mc.font;
         String shulkerBoxAbbr = StringUtils.translate("litematica.gui.label.material_list.abbr.shulker_box");
         int lineHeight = 16;
         int warehouseLineHeight = 12; // 仓库小字行高
@@ -185,12 +187,11 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         long desiredLineLength = Math.max(
                 (long) maxTextLength + maxCountLength + 30L,
                 (long) maxWarehouseTextLength + 20L);
-        String title = GuiBase.TXT_BOLD + StringUtils.translate(this.titleKey(isPickupMode)) + GuiBase.TXT_RST;
+        String title = this.title(isPickupMode, font, titleWidth);
         desiredLineLength = Math.max(desiredLineLength, (long) font.width(title) + 10L);
         desiredLineLength = Math.max(desiredLineLength, (long) font.width(warning) + 10L);
         int maxLineLength = (int) Math.min(desiredLineLength, Integer.MAX_VALUE);
         double scale = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_SCALE.getDoubleValue();
-        int scaledWidth = GuiUtils.getScaledWindowWidth();
         int scaledHeight = GuiUtils.getScaledWindowHeight();
         boolean scaled = scale != 1.0;
 
@@ -280,8 +281,15 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         return contentHeight;
     }
 
-    private String titleKey(boolean pickupMode) {
-        return pickupMode ? "syncmaterial.gui.title.material_list_pickup" : "syncmaterial.gui.title.material_list";
+    private String title(boolean pickupMode, Font font, int maxWidth) {
+        return GuiBase.TXT_BOLD + font.plainSubstrByWidth(titleText(this.materialList.getTitle(), pickupMode), maxWidth)
+                + GuiBase.TXT_RST;
+    }
+
+    public static String titleText(String projectName, boolean pickupMode) {
+        String base = StringUtils.translate(pickupMode
+                ? "syncmaterial.gui.title.material_list_pickup" : "syncmaterial.gui.title.material_list");
+        return projectName == null || projectName.isBlank() ? base : projectName + " · " + base;
     }
 
     /**

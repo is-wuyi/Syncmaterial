@@ -10,6 +10,8 @@
   "syncmaterial.gui.result.failed": "Operación fallida",
   "syncmaterial.gui.result.preview_failed": "No se pudo previsualizar el proyecto: %s",
   "syncmaterial.gui.label.preview": "Vista previa",
+  "syncmaterial.gui.label.current_project": "Proyecto actual: %s",
+  "syncmaterial.gui.label.current_project_badge": "Proyecto actual",
   "syncmaterial.gui.button.set_as_current": "Establecer como proyecto actual",
   "syncmaterial.gui.hint.preview_read_only": "Esta vista previa es de solo lectura. Establece el proyecto como actual para modificarlo.",
   "syncmaterial.gui.result.unconfirmed": "Resultado sin confirmar; comprueba el estado actual. Sin reintento automático.",

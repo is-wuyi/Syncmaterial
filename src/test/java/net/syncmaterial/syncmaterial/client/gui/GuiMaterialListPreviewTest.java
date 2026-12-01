@@ -63,8 +63,8 @@ class GuiMaterialListPreviewTest {
 
         gui.onMaterialCatalogUpdated();
 
-        String expected = "Project B [" + fi.dy.masa.malilib.util.StringUtils.translate(
-                "syncmaterial.gui.label.preview") + "]";
+        String expected = "[" + fi.dy.masa.malilib.util.StringUtils.translate(
+                "syncmaterial.gui.label.preview") + "] Project B";
         assertEquals(expected, getField(gui, "title"));
     }
 
