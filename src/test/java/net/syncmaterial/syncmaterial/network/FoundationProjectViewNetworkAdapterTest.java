@@ -903,6 +903,48 @@ class FoundationProjectViewNetworkAdapterTest {
         verify(runtime, never()).unsubscribe(any(), any());
     }
 
+    @Test
+    void viewLimitReturnsErrorInsteadOfSilentTimeout() {
+        for (int index = 0; index < 8; index++) {
+            views.open(playerId, 1L, ProjectViewScope.project("project-" + index), index + 1, 1, 0);
+        }
+        packets.clear();
+
+        receive(command(ProjectViewScope.project("overflow"), 99, 9, 1, ProjectViewAction.OPEN, 0));
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.ERROR && result.requestId() == 99
+                && result.action() == ProjectViewAction.OPEN));
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.OPENED && result.requestId() == 99));
+        assertEquals(8, views.viewCount());
+    }
+
+    @Test
+    void rejectedSetInterestsReturnsError() {
+        packets.clear();
+
+        receive(command(SCOPE, 77, 7, 3, ProjectViewAction.SET_INTERESTS, InterestKind.TEAM.bit()));
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.ERROR && result.requestId() == 77
+                && result.action() == ProjectViewAction.SET_INTERESTS));
+        assertEquals(0, views.viewCount());
+    }
+
+    @Test
+    void zeroMaskMissingProjectClosesViewInsteadOfLeavingAnEmptySubscription() {
+        when(runtime.readProgress(PROJECT)).thenReturn(
+                CompletableFuture.completedFuture(Optional.empty()));
+
+        receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN, 0));
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.DELETED));
+        assertEquals(0, views.viewCount());
+        assertEquals(0, interests.projectCount());
+    }
+
     private ProjectProgressRead progressReadAtRevision(long revision) {
         var current = read.state();
         var inventory = new AreaInventoryView(current.inventory().staging(), current.inventory().warehouse(),

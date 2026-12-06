@@ -218,6 +218,42 @@ class ProjectViewTrackerTest {
     }
 
     @Test
+    void viewLimitRejectsOnlyNewScopesAndCloseReleasesCapacity() {
+        try (ProjectInterestRegistry interests = new ProjectInterestRegistry();
+             ProjectViewTracker views = new ProjectViewTracker(interests)) {
+            for (int index = 0; index < 8; index++) {
+                assertNotNull(views.open(PLAYER, 1, ProjectViewScope.project("project-" + index),
+                        index + 1, 1, 0), "正常预览与切换候选应有足够余量");
+            }
+            assertEquals(8, views.viewCount());
+            assertNull(views.open(PLAYER, 1, ProjectViewScope.project("overflow"), 99, 1, 0));
+            assertEquals(8, views.viewCount());
+
+            assertNotNull(views.open(PLAYER, 1, ProjectViewScope.project("project-0"),
+                    100, 2, InterestKind.MATERIALS.bit()), "同 scope 刷新不受上限影响");
+            assertTrue(views.close(PLAYER, 1, ProjectViewScope.project("project-0"), 100, 2));
+            assertNotNull(views.open(PLAYER, 1, ProjectViewScope.project("overflow"), 99, 1, 0));
+
+            views.disconnected(PLAYER, 1);
+            assertEquals(0, views.viewCount());
+            assertNotNull(views.open(PLAYER, 2, ProjectViewScope.project("after-reconnect"), 1, 1, 0));
+        }
+    }
+
+    @Test
+    void viewLimitIsolatedByPlayer() {
+        UUID otherPlayer = UUID.randomUUID();
+        try (ProjectInterestRegistry interests = new ProjectInterestRegistry();
+             ProjectViewTracker views = new ProjectViewTracker(interests)) {
+            for (int index = 0; index < 8; index++) {
+                views.open(PLAYER, 1, ProjectViewScope.project("project-" + index), index + 1, 1, 0);
+            }
+            assertNotNull(views.open(otherPlayer, 1, PROJECT, 100, 1, 0));
+            assertEquals(9, views.viewCount());
+        }
+    }
+
+    @Test
     void interestedViewsReturnsImmutableSnapshots() {
         try (ProjectInterestRegistry interests = new ProjectInterestRegistry();
              ProjectViewTracker views = new ProjectViewTracker(interests)) {

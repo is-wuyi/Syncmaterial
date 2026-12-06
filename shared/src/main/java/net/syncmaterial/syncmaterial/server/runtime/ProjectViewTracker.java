@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import net.syncmaterial.syncmaterial.core.InterestKind;
+import net.syncmaterial.syncmaterial.core.ProjectViewLimits;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 
 /** Server-owned, connection-scoped project view identities and their interest masks. */
@@ -29,6 +30,8 @@ public final class ProjectViewTracker implements AutoCloseable {
                     || generation == previous.generation() && viewId != previous.viewId()) {
                 return null;
             }
+        } else if (session.views.size() >= ProjectViewLimits.MAX_VIEWS_PER_CONNECTION) {
+            return null;
         }
         View view = new View(playerId, connection, scope, viewId, generation, mask);
         if (!interests.setMask(playerId, connection, interestScope(scope), mask)) {

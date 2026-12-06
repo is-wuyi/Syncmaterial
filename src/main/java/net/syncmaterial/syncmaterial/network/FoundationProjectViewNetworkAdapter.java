@@ -70,7 +70,11 @@ final class FoundationProjectViewNetworkAdapter {
         ProjectViewTracker.View view = runtime.views().open(player.getUUID(),
                 runtime.connection(player.getUUID()), request.scope(), request.viewId(),
                 request.generation(), request.interestMask());
-        if (view == null || player(server, runtime, player.getUUID()) == null) return;
+        if (view == null) {
+            rejectView(server, runtime, player, request);
+            return;
+        }
+        if (player(server, runtime, player.getUUID()) == null) return;
         FoundationNetworkAdapter.send(player, ProjectViewPackets.opened(request.scope(), request.requestId(),
                 request.viewId(), request.generation(), UUID.randomUUID()));
         sendContent(server, runtime, view, request.interestMask());
@@ -83,12 +87,22 @@ final class FoundationProjectViewNetworkAdapter {
                 request.viewId(), request.generation());
         ProjectViewTracker.View updated = runtime.views().setInterests(player.getUUID(),
                 connection, request.scope(), request.viewId(), request.generation(), request.interestMask());
-        if (updated == null) return;
+        if (updated == null) {
+            rejectView(server, runtime, player, request);
+            return;
+        }
         int added = request.interestMask() & ~previousMask;
         FoundationNetworkAdapter.send(player, ProjectViewPackets.operation(request.scope(), request.requestId(),
                 request.viewId(), request.generation(), ProjectViewAction.SET_INTERESTS, true,
                 previousMask != request.interestMask(), "interests updated"));
         sendContent(server, runtime, updated, added);
+    }
+
+    private static void rejectView(MinecraftServer server, ServerRuntime runtime, ServerPlayer player,
+                                   ProjectViewCommandC2SPacket request) {
+        if (player(server, runtime, player.getUUID()) == null) return;
+        FoundationNetworkAdapter.send(player, ProjectViewPackets.error(request.scope(), request.requestId(),
+                request.viewId(), request.generation(), request.action(), "项目视图数量已达上限或视图已失效"));
     }
 
     private static void close(MinecraftServer server, ServerRuntime runtime, ServerPlayer player,
@@ -237,10 +251,17 @@ final class FoundationProjectViewNetworkAdapter {
                                                         ProjectViewTracker.View view) {
         runtime.readProgress(view.scope().projectId()).whenComplete((read, error) ->
                 FoundationNetworkAdapter.execute(server, runtime, () -> {
-            if (error == null && read.isPresent() && runtime.views().matches(view.playerId(),
-                    view.connection(), view.scope(), view.viewId(), view.generation())) {
-                syncLegacySubscription(runtime, view);
+            if (!runtime.views().matches(view.playerId(), view.connection(), view.scope(),
+                    view.viewId(), view.generation())) return;
+            if (error != null) {
+                sendError(server, runtime, view, "项目读取失败");
+                return;
             }
+            if (read.isEmpty()) {
+                deleteProject(server, runtime, List.of(view));
+                return;
+            }
+            syncLegacySubscription(runtime, view);
         }));
     }
 

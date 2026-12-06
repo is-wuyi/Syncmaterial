@@ -59,6 +59,8 @@ public final class ProjectViewLimits {
     public static final int MAX_ACTIVE_CONNECTIONS = 8;
     /** Safety bound for explicitly opened view records retained by the assembler. */
     public static final int MAX_ACTIVE_VIEWS = 64;
+    /** Maximum distinct project/global scopes retained per server-side connection. */
+    public static final int MAX_VIEWS_PER_CONNECTION = 8;
 
     /**
      * Conservative S2C safety budget below the registered custom-payload path's real

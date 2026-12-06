@@ -8,17 +8,17 @@
 
 | 项目 | 状态 |
 |---|---|
-| 最近核对日期 | 2026-12-01 |
-| 当前阶段 | 0.4.0-beta.5 当前项目身份展示已完成本地、线上CI与媒体验收；WP9仍部分完成，WP10／WP11未开始 |
+| 最近核对日期 | 2026-12-06 |
+| 当前阶段 | 0.4.0-beta.6 协议视图健壮性正在临时验证分支验收；完整CI通过前不快进当前分支，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
 | 最新实现提交 | [`55bb37d`](https://github.com/is-wuyi/Syncmaterial/commit/55bb37dafcba6611d614789de661a81c47d39204)：0.4.0-beta.5当前项目身份展示，[CI 46650927411](https://github.com/is-wuyi/Syncmaterial/actions/runs/46650927411)全部10项通过 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.5本地完整矩阵及线上CI通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.6正在验证分支验收；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 评审后续收尾任务；不自动进入WP10，不改变单活跃查看与显式切换语义 |
-| 当前阻塞 | 当前批无交付阻塞；后续批次需另行制定范围 |
-| 发布状态 | 0.4.0-beta.5实现与完整回归已提交推送且CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 在validation/protocol-view-limits完成定向测试和完整CI，之后快进当前分支；不自动进入WP10 |
+| 当前阻塞 | beta.6尚未完成定向验证与完整CI |
+| 发布状态 | beta.6未合入当前分支、未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -417,6 +417,14 @@
 - **提交与线上验收**：实现 `55bb37d` 已提交推送，[CI 46650927411](https://github.com/is-wuyi/Syncmaterial/actions/runs/46650927411)的preflight、shared、三节点platform/client、summary及非门禁demo-pages共10项全部成功。
 - **媒体证据**：完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/46650927411/)为33／33 PASS，run、commit `55bb37d` 与beta.5一致；原始和带标注MP4均约240.77秒、854×480、7223帧，全部素材SHA-256与manifest一致，媒体状态ok且无警告。raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
+
+## 4O. 协议视图健壮性与NixOS／CI验证流程（实施中）
+
+2026-12-06用户授权自行选择验证方式，采用Nix临时开发工具做定向验证、GitHub Actions做完整矩阵；实现先进入`validation/protocol-view-limits`，完整CI全绿后才快进`rewrite/backend-foundation`，不把未验收代码直接推入当前分支。
+
+- **范围**：共享`ProjectViewTracker`每连接最多8个不同scope，同scope刷新、close、断线重连及玩家间隔离保持正常；`mask=0`合法语义与协议5／最低兼容1不变。Foundation对拒绝的OPEN／SET_INTERESTS回明确错误包，零mask缺项目复用现有删除路径，避免静默空订阅。
+- **不包含**：`QueryMaterialStatus`缺项目是否允许等待导入及其TTL／数量策略需要另行定案；不删除旧实现、不切默认后端、不进入WP10。
+- **验证边界**：新增共享上限、刷新／释放／重连／玩家隔离及Foundation错误包、零mask缺项目回归；完整三节点和客户端媒体仍需CI验证。`gh`已永久安装到Nix用户环境，Java／构建工具使用临时Nix环境，未改系统级开发配置。
 
 ## 5. 已确认决策
 
