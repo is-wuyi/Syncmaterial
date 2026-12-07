@@ -11,12 +11,12 @@
 | 最近核对日期 | 2026-12-08 |
 | 当前阶段 | 0.4.0-beta.7 导入与世界监听本地及验证CI验收通过；WP10前置功能对等审计尚未重新放行；WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
-| 最新实现提交 | [`9809dae`](https://github.com/is-wuyi/Syncmaterial/commit/9809dae19939feb9ffb1236685782f71c6ca31fc)：0.4.0-beta.7导入隔离与真实世界监听，[验证CI 47863297858](https://github.com/is-wuyi/Syncmaterial/actions/runs/47863297858)9项测试／汇总全成功，demo-pages按分支规则跳过 |
+| 最新实现提交 | [`9809dae`](https://github.com/is-wuyi/Syncmaterial/commit/9809dae19939feb9ffb1236685782f71c6ca31fc)：0.4.0-beta.7导入隔离与真实世界监听，[验证CI 47863297858](https://github.com/is-wuyi/Syncmaterial/actions/runs/47863297858)9项测试／汇总全成功；[主开发分支CI 47870323538](https://github.com/is-wuyi/Syncmaterial/actions/runs/47870323538)重跑后10项全部成功 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
 | 实现版本 | 0.4.0-beta.7本地完整验收及验证CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 先完成审计列出的Foundation导入、世界监听与协议5取货缺口，再补真实生命周期证据；不自动进入WP10 |
+| 下一批 | beta.8先修协议5取货新鲜度、旧协议服务端下当前客户端换维度重订阅及同名区域自动编号；GUI CRUD与断线重开证据另列，不自动进入WP10 |
 | 当前阻塞 | 本批无交付阻塞；beta.8与其余WP10证据另行制定范围，不授权WP10退场或默认后端切换 |
 | 发布状态 | 0.4.0-beta.7实现与完整回归已提交推送且验证CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
 
@@ -437,7 +437,8 @@
 - **同JVM生命周期**：真实客户端测试发现Syncmatica在客户端断开时清空进程级context，导致仍在运行的测试专服失去服务端监听。`SyncmaticaServerContextLifecycle`只在所属服务端tick中检测缺失／已停止context并恢复其正常manager启动；不替代其他活跃世界，不在客户端断开回调中抢改全局状态。
 - **已实现证据**：8项`PlacementsDiscoveryTest`及10项`SyncmaticaDiscoveryAdapterTest`通过，含重复坏行、竞争窗口及manager active对象读取。1.21.8的15个Foundation客户端场景全部真实PASS：文件恢复→NBT解码→新库→客户端更新／完整空清单删除，包含坏行保留、缺文件恢复与同hash改名；真实Syncmatica manager新增／更新／删除、客户端视图和精确consumer注销通过。测试夹具发现启动遗留的有效空主文件会压住`.new`，已按真实原子恢复语义修正，不修改生产扫描规则。
 - **本地完整验收**：2026-12-07电脑重启后在同一持久副本执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，39分3秒退出0。独立严格守卫50／50通过，0警告／0缺证据／0失败；shared 547项，1.21.7／1.21.8各1005项、26.2为1002项；每节点服务端41＋19、legacy客户端33＋Foundation客户端15，完整客户端共144项，缺依赖双后端全部通过。SpotBugs shared 0、平台各6且无新增；三个beta.7 jar的版本、Java 65／65／69、shared／SQLite嵌套和测试隔离通过；112项离线合同测试通过。NixOS需要Xvfb、Mesa软件渲染及显式libglvnd／Mesa库路径；此前GLX失败、旧产物残留、Fabric专服启动超时和电脑重启中断均未计通过。
-- **提交与线上验收**：实现`9809dae`已提交并推送`validation/beta7-foundation-discovery`。[验证CI 47863297858](https://github.com/is-wuyi/Syncmaterial/actions/runs/47863297858)的preflight、shared、三节点platform/client与summary共9项全部成功，demo-pages按分支规则跳过。验证分支未快进`rewrite/backend-foundation`，本批不声称主开发分支已更新。
+- **提交与线上验收**：实现`9809dae`已提交并推送`validation/beta7-foundation-discovery`。[验证CI 47863297858](https://github.com/is-wuyi/Syncmaterial/actions/runs/47863297858)的preflight、shared、三节点platform/client与summary共9项全部成功，demo-pages按分支规则跳过。随后主工作区保留受保护未跟踪目录并快进，已推送`rewrite/backend-foundation`；[主开发分支CI 47870323538](https://github.com/is-wuyi/Syncmaterial/actions/runs/47870323538)首次26.2客户端因Gson下载HTTP 429未启动测试，重跑后10项全部成功。
+- **媒体证据**：完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47870323538/)为1.21.8 legacy 33／33 PASS，mod为0.4.0-beta.7、commit `c11be98`；原始／标注MP4和GIF的Range请求均返回206。内容仅为离线Player0与测试世界，不是mod发布或正式服部署。
 - **验证边界**：Foundation客户端基线更新为15且新平台测试纳入必需基线，新文件／真实manager场景在三节点均实际START＋PASS。真实GUI CRUD、协议5取货、同名区域、旧客户端／旧协议及完整断线重开仍分属后续独立工作，不能从本批结果推导通过；不授权WP10退场或默认后端切换。
 
 ## 4P. WP10前置逐职责功能对等审计（只读完成，未放行退场）
