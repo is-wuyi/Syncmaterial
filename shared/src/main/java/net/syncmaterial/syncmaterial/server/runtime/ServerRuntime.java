@@ -35,6 +35,7 @@ public final class ServerRuntime implements AutoCloseable {
 
     private final UUID epoch = UUID.randomUUID();
     private final AtomicBoolean open = new AtomicBoolean(true);
+    private final Path worldRoot;
     private final SqliteProjectStore store;
     private final ExecutorService parserExecutor;
     private final ScheduledExecutorService discoveryExecutor;
@@ -58,8 +59,9 @@ public final class ServerRuntime implements AutoCloseable {
     private final Set<String> pendingChanges = ConcurrentHashMap.newKeySet();
     private int discoveryTicks;
 
-    private ServerRuntime(SqliteProjectStore store, MaterialDecoder decoder, Consumer<String> onProjectChanged,
-                          LifecycleHook lifecycleHook) {
+    private ServerRuntime(Path worldRoot, SqliteProjectStore store, MaterialDecoder decoder,
+                          Consumer<String> onProjectChanged, LifecycleHook lifecycleHook) {
+        this.worldRoot = worldRoot.toAbsolutePath().normalize();
         this.store = store;
         this.onProjectChanged = onProjectChanged;
         this.parserExecutor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS,
@@ -119,7 +121,7 @@ public final class ServerRuntime implements AutoCloseable {
         }
         SqliteProjectStore store = SqliteProjectStore.open(database);
         try {
-            return new ServerRuntime(store, decoder,
+            return new ServerRuntime(worldRoot, store, decoder,
                     java.util.Objects.requireNonNull(onProjectChanged), lifecycleHook);
         } catch (RuntimeException | Error failure) {
             // The constructor closes the runtime when attach fails; this also covers
@@ -145,6 +147,11 @@ public final class ServerRuntime implements AutoCloseable {
                 LOGGER.warn("新后端 placements 发现失败，不修改已提交项目", error);
             }
         }, 0, 1, TimeUnit.SECONDS);
+    }
+
+    /** Owning world root captured before optional platform discovery attaches. */
+    public Path worldRoot() {
+        return worldRoot;
     }
 
     public SqliteProjectStore store() {

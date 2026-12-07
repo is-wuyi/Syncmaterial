@@ -59,8 +59,152 @@ class PlacementsDiscoveryTest {
             discovery.scan();
             await(() -> changed.size() == 1);
             Files.writeString(placements, "{\"placements\":[{\"id\":\"broken\"}]}");
+            discovery.scan();
+            assertTrue(store.findProject("a").get().isPresent());
+            Files.writeString(placements, "not valid json");
             org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, discovery::scan);
             assertTrue(store.findProject("a").get().isPresent());
+        }
+    }
+
+    @Test
+    void malformedEntryDoesNotBlockValidImportsOrDeleteCommittedProjects() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("old.litematic"), "old fixture");
+        Files.writeString(files.resolve("new.litematic"), "new fixture");
+        Files.writeString(placements, document(entry("keep", "old"), entry("remove", "old")));
+        var changed = new CopyOnWriteArrayList<String>();
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newFixedThreadPool(2);
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount("minecraft:stone", 64)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, changed::add, errors::add);
+            discovery.scan();
+            await(() -> store.listProjects().join().size() == 2);
+
+            Files.writeString(placements, "{\"placements\":[{\"id\":\"broken\"},"
+                    + entry("keep", "new") + "]}");
+            discovery.scan();
+            await(() -> store.findProject("keep").join().orElseThrow().hash().equals("new"));
+            assertTrue(store.findProject("remove").join().isPresent(),
+                    "a partially invalid document must not delete a missing entry");
+            assertEquals(1, errors.size());
+            discovery.scan();
+            assertEquals(1, errors.size(), "unchanged invalid entry must not spam every scan");
+
+            Files.writeString(placements, document(entry("keep", "new")));
+            discovery.scan();
+            await(() -> store.findProject("remove").join().isEmpty());
+        }
+    }
+
+    @Test
+    void duplicateIdCannotSelectAWinnerOrDeleteDurableProjects() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("old.litematic"), "old fixture");
+        Files.writeString(files.resolve("new.litematic"), "new fixture");
+        Files.writeString(placements, document(entry("project", "old")));
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount("minecraft:stone", 64)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, ignored -> {}, ignored -> {});
+            discovery.scan();
+            await(() -> store.findProject("project").join().isPresent());
+            var original = store.findProject("project").join().orElseThrow();
+            Files.writeString(placements, document(entry("project", "new"), entry("project", "new")));
+            discovery.scan();
+            assertTrue(ingest.isMaterialSnapshotCurrent(original),
+                    "duplicate rows must not announce an arbitrary content winner");
+            assertEquals("old", store.findProject("project").join().orElseThrow().hash());
+
+            Files.writeString(placements, document(entry("project", "new"), "{\"id\":\"project\"}"));
+            discovery.scan();
+            assertTrue(ingest.isMaterialSnapshotCurrent(original),
+                    "a malformed duplicate must not select the valid row as a winner");
+            assertEquals("old", store.findProject("project").join().orElseThrow().hash());
+
+            Files.writeString(placements, document("{\"id\":\"project\"}", entry("project", "new")));
+            discovery.scan();
+            assertTrue(ingest.isMaterialSnapshotCurrent(original),
+                    "a malformed first row must still reserve its ambiguous identity");
+
+            Files.writeString(placements, document(entry("project", "new")));
+            discovery.scan();
+            await(() -> store.findProject("project").join().orElseThrow().hash().equals("new"));
+        }
+    }
+
+    @Test
+    void temporaryPlacementsFileIsARecoveryFallbackOnly() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path temporary = root.resolve("placements.json.new");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("old.litematic"), "old fixture");
+        Files.writeString(files.resolve("new.litematic"), "new fixture");
+        Files.writeString(temporary, document(entry("project", "old")));
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount("minecraft:stone", 64)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, ignored -> {}, ignored -> {});
+            discovery.scan();
+            await(() -> store.findProject("project").join().isPresent());
+
+            Files.writeString(placements, document(entry("project", "new")));
+            Files.writeString(temporary, document());
+            discovery.scan();
+            await(() -> store.findProject("project").join().orElseThrow().hash().equals("new"));
+            assertTrue(store.findProject("project").join().isPresent(),
+                    "the primary file must win over a stale temporary file");
+
+            var original = store.findProject("project").join().orElseThrow();
+            Files.delete(placements);
+            Files.delete(temporary);
+            discovery.scan();
+            assertTrue(ingest.isMaterialSnapshotCurrent(original),
+                    "missing documents must not announce a deletion");
+            assertTrue(store.findProject("project").join().isPresent());
+
+            Files.writeString(temporary, document(entry("project", "old")));
+            Files.writeString(placements, document());
+            discovery.scan();
+            await(() -> store.findProject("project").join().isEmpty());
+        }
+    }
+
+    @Test
+    void ambiguousFileDoesNotBlockValidEntriesAndExactHashResolvesTheAmbiguity() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("valid.litematic"), "valid fixture");
+        Files.writeString(files.resolve("ambiguous-a.litematic"), "first fixture");
+        Files.writeString(files.resolve("ambiguous-b.litematic"), "second fixture");
+        Files.writeString(placements, document(entry("preserved", "valid")));
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        var decoded = new CopyOnWriteArrayList<Path>();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> {
+                 decoded.add(path);
+                 return List.of(new MaterialCount("minecraft:stone", 64));
+             }, executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, ignored -> {}, errors::add);
+            discovery.scan();
+            await(() -> store.findProject("preserved").join().isPresent());
+
+            Files.writeString(placements, document(entry("ambiguous", "ambiguous"), entry("valid", "valid")));
+            discovery.scan();
+            await(() -> store.findProject("valid").join().isPresent());
+            assertTrue(store.findProject("ambiguous").join().isEmpty());
+            assertTrue(store.findProject("preserved").join().isPresent());
+            assertEquals(1, errors.size());
+
+            Files.writeString(files.resolve("ambiguous.litematic"), "exact fixture");
+            discovery.scan();
+            await(() -> store.findProject("ambiguous").join().isPresent()
+                    && store.findProject("preserved").join().isEmpty());
+            assertEquals(files.resolve("ambiguous.litematic").toRealPath(), decoded.getLast());
         }
     }
 

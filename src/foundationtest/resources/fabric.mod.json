@@ -64,6 +64,14 @@
       {
         "adapter": "syncmaterial-foundation-test-report",
         "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationProjectPreviewSwitchClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationPlacementDiscoveryClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationSyncmaticaEventsClientGameTest"
       }
     ]
   },

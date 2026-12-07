@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,6 +26,7 @@ public final class PlacementsDiscovery {
     private final Map<String, SchematicMetadata> scheduled = new HashMap<>();
     private final Set<String> deleting = new HashSet<>();
     private final Set<String> retry = new HashSet<>();
+    private final Set<String> invalidEntries = new HashSet<>();
 
     public PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
                                Consumer<String> onChanged, Consumer<Throwable> onFailure) {
@@ -36,11 +38,14 @@ public final class PlacementsDiscovery {
     }
 
     public synchronized void scan() throws IOException {
-        if (!Files.isRegularFile(placementsFile)) return;
-        if (Files.size(placementsFile) > MAX_PLACEMENTS_BYTES) {
+        Path actualFile = Files.isRegularFile(placementsFile) ? placementsFile
+                : placementsFile.resolveSibling(placementsFile.getFileName() + ".new");
+        if (!Files.isRegularFile(actualFile)) return;
+        if (Files.size(actualFile) > MAX_PLACEMENTS_BYTES) {
             throw new IOException("Placements file exceeds its size limit");
         }
-        Map<String, SchematicMetadata> desired = readPlacements();
+        PlacementDocument document = readPlacements(actualFile);
+        Map<String, SchematicMetadata> desired = document.entries();
         for (var metadata : desired.values()) {
             boolean scheduledAlready = metadata.equals(scheduled.get(metadata.id()));
             boolean committedAlready = metadata.equals(committed.get(metadata.id()));
@@ -51,28 +56,32 @@ public final class PlacementsDiscovery {
             CompletableFuture<Void> operation = ingest.ingest(metadata);
             operation.whenComplete((ignored, error) -> completed(metadata, error));
         }
-        Set<String> removed = new HashSet<>(committed.keySet());
-        removed.addAll(scheduled.keySet());
-        removed.removeAll(desired.keySet());
-        for (String projectId : removed) {
-            retry.remove(projectId);
-            if (!deleting.add(projectId)) continue;
-            scheduled.remove(projectId);
-            ingest.remove(projectId).whenComplete((ignored, error) -> {
-                synchronized (this) {
-                    if (!deleting.remove(projectId)) return;
-                    if (error != null) {
-                        // The removal intent was accepted by the ingest service even
-                        // though the row survived. Subscribers must re-read the
-                        // snapshot so the freshness guard can report it as expired.
-                        onChanged.accept(projectId);
-                        onFailure.accept(error);
-                    } else {
-                        committed.remove(projectId);
-                        onChanged.accept(projectId);
+        if (document.complete()) {
+            // A partially invalid document can add/update valid entries, but must never
+            // turn an omitted or malformed entry into a deletion of durable project data.
+            Set<String> removed = new HashSet<>(committed.keySet());
+            removed.addAll(scheduled.keySet());
+            removed.removeAll(desired.keySet());
+            for (String projectId : removed) {
+                retry.remove(projectId);
+                if (!deleting.add(projectId)) continue;
+                scheduled.remove(projectId);
+                ingest.remove(projectId).whenComplete((ignored, error) -> {
+                    synchronized (this) {
+                        if (!deleting.remove(projectId)) return;
+                        if (error != null) {
+                            // The removal intent was accepted by the ingest service even
+                            // though the row survived. Subscribers must re-read the
+                            // snapshot so the freshness guard can report it as expired.
+                            onChanged.accept(projectId);
+                            onFailure.accept(error);
+                        } else {
+                            committed.remove(projectId);
+                            onChanged.accept(projectId);
+                        }
                     }
-                }
-            });
+                });
+            }
         }
     }
 
@@ -97,58 +106,94 @@ public final class PlacementsDiscovery {
         onChanged.accept(metadata.id());
     }
 
-    private Map<String, SchematicMetadata> readPlacements() throws IOException {
+    private PlacementDocument readPlacements(Path actualFile) throws IOException {
+        Map<String, SchematicMetadata> result = new LinkedHashMap<>();
+        Set<String> identities = new HashSet<>();
+        Set<String> invalid = new HashSet<>();
         try {
-            var root = JsonParser.parseString(Files.readString(placementsFile)).getAsJsonObject();
+            var root = JsonParser.parseString(Files.readString(actualFile)).getAsJsonObject();
             var entries = root.getAsJsonArray("placements");
             if (entries == null) throw new IOException("Placements array is missing");
-            Map<String, SchematicMetadata> result = new HashMap<>();
-            for (var element : entries) {
-                var entry = element.getAsJsonObject();
-                String id = entry.get("id").getAsString();
-                String hash = entry.get("hash").getAsString();
-                if (id.isBlank() || id.length() > 100 || hash.isBlank() || hash.length() > 100
-                        || hash.contains("/") || hash.contains("\\")) {
-                    throw new IOException("Invalid placement identity");
+            SchematicIndex index = schematicIndex();
+            for (int indexInDocument = 0; indexInDocument < entries.size(); indexInDocument++) {
+                try {
+                    var entry = entries.get(indexInDocument).getAsJsonObject();
+                    String id = entry.get("id").getAsString();
+                    if (!identities.add(id)) {
+                        // Reject a duplicate even when the later row's other metadata is malformed.
+                        // Otherwise dropping the later row could authorize omission-based deletion.
+                        result.remove(id);
+                        throw new IOException("Duplicate placement id: " + id);
+                    }
+                    result.put(id, readPlacement(entry, index));
+                } catch (IOException | RuntimeException error) {
+                    invalid.add("entry " + indexInDocument);
+                    reportEntryFailure(indexInDocument, error);
                 }
-                String name = entry.has("display_name") ? entry.get("display_name").getAsString() : id;
-                String ownerName = "unknown";
-                if (entry.has("owner") && entry.get("owner").isJsonObject()) {
-                    var owner = entry.getAsJsonObject("owner");
-                    if (owner.has("name")) ownerName = owner.get("name").getAsString();
-                }
-                Path file = findFile(hash);
-                if (file == null) {
-                    // A placement can be announced before the uploaded file is available.
-                    file = schematicsRoot.resolve(hash + ".litematic");
-                }
-                var metadata = new SchematicMetadata(id, name, file, hash, new PlayerIdentity(null, ownerName));
-                if (result.put(id, metadata) != null) throw new IOException("Duplicate placement id: " + id);
             }
-            return result;
         } catch (RuntimeException error) {
             throw new IOException("Invalid placements document", error);
         }
+        invalidEntries.retainAll(invalid);
+        return new PlacementDocument(result, invalid.isEmpty());
     }
 
-    private Path findFile(String hash) throws IOException {
+    private SchematicMetadata readPlacement(com.google.gson.JsonElement element, SchematicIndex index) throws IOException {
+        var entry = element.getAsJsonObject();
+        String id = entry.get("id").getAsString();
+        String hash = entry.get("hash").getAsString();
+        if (id.isBlank() || id.length() > 100 || hash.isBlank() || hash.length() > 100
+                || hash.contains("/") || hash.contains("\\")) {
+            throw new IOException("Invalid placement identity");
+        }
+        String name = entry.has("display_name") ? entry.get("display_name").getAsString() : id;
+        String ownerName = "unknown";
+        if (entry.has("owner") && entry.get("owner").isJsonObject()) {
+            var owner = entry.getAsJsonObject("owner");
+            if (owner.has("name")) ownerName = owner.get("name").getAsString();
+        }
+        Path file = findFile(hash, index);
+        if (file == null) {
+            // A placement can be announced before the uploaded file is available.
+            file = schematicsRoot.resolve(hash + ".litematic");
+        }
+        return new SchematicMetadata(id, name, file, hash, new PlayerIdentity(null, ownerName));
+    }
+
+    private void reportEntryFailure(int index, Exception error) {
+        String key = "entry " + index;
+        if (!invalidEntries.add(key)) return;
+        onFailure.accept(new IOException("Invalid placement at " + key, error));
+    }
+
+    private SchematicIndex schematicIndex() throws IOException {
         if (!Files.isDirectory(schematicsRoot)) return null;
         Path realRoot = schematicsRoot.toRealPath();
         try (var files = Files.list(schematicsRoot)) {
-            List<Path> matches = files.filter(Files::isRegularFile)
-                    .filter(path -> {
-                        Path name = path.getFileName();
-                        return name != null && name.toString().startsWith(hash)
-                                && name.toString().endsWith(".litematic");
-                    })
-                    .sorted().toList();
-            if (matches.isEmpty()) return null;
-            Path exact = schematicsRoot.resolve(hash + ".litematic");
-            Path chosen = matches.contains(exact) ? exact : matches.size() == 1 ? matches.get(0) : null;
-            if (chosen == null) throw new IOException("Ambiguous schematic files for hash: " + hash);
-            Path realFile = chosen.toRealPath();
-            if (!realFile.startsWith(realRoot)) throw new IOException("Schematic file is outside its root");
-            return realFile;
+            List<Path> regular = files.filter(Files::isRegularFile).sorted().toList();
+            return new SchematicIndex(realRoot, regular);
         }
     }
+
+    private Path findFile(String hash, SchematicIndex index) throws IOException {
+        if (index == null) return null;
+        List<Path> matches = index.files().stream()
+                .filter(path -> {
+                    Path name = path.getFileName();
+                    return name != null && name.toString().startsWith(hash)
+                            && name.toString().endsWith(".litematic");
+                })
+                .toList();
+        if (matches.isEmpty()) return null;
+        Path exact = schematicsRoot.resolve(hash + ".litematic");
+        Path chosen = matches.contains(exact) ? exact : matches.size() == 1 ? matches.get(0) : null;
+        if (chosen == null) throw new IOException("Ambiguous schematic files for hash: " + hash);
+        Path realFile = chosen.toRealPath();
+        if (!realFile.startsWith(index.realRoot())) throw new IOException("Schematic file is outside its root");
+        return realFile;
+    }
+
+    private record PlacementDocument(Map<String, SchematicMetadata> entries, boolean complete) {}
+
+    private record SchematicIndex(Path realRoot, List<Path> files) {}
 }

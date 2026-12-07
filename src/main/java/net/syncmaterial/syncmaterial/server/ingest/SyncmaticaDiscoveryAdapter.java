@@ -1,5 +1,6 @@
 package net.syncmaterial.syncmaterial.server.ingest;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -16,15 +17,33 @@ import net.minecraft.resources.Identifier;
 /*import net.minecraft.resources.ResourceLocation;
 *///?}
 
-public final class SyncmaticaDiscoveryAdapter implements Consumer<Object>, LifecycleHook {
+public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
+    @FunctionalInterface
+    interface ContextSource {
+        Object get() throws ReflectiveOperationException;
+    }
+
     private ServerRuntime runtime;
+    private Path expectedConfig;
+    private Object context;
     private Object manager;
     private Path root;
+    private Consumer<Object> consumer;
+    private final ContextSource contextSource;
+
+    public SyncmaticaDiscoveryAdapter() {
+        this(SyncmaticaDiscoveryAdapter::serverContext);
+    }
+
+    SyncmaticaDiscoveryAdapter(ContextSource contextSource) {
+        this.contextSource = java.util.Objects.requireNonNull(contextSource);
+    }
 
     @Override
     public synchronized void attach(ServerRuntime runtime) {
         if (this.runtime != null) throw new IllegalStateException("Discovery hook is already attached");
         this.runtime = java.util.Objects.requireNonNull(runtime);
+        this.expectedConfig = runtime.worldRoot().resolve("syncmatica").toAbsolutePath().normalize();
     }
 
     @Override
@@ -33,86 +52,179 @@ public final class SyncmaticaDiscoveryAdapter implements Consumer<Object>, Lifec
     }
 
     public synchronized void register() {
-        if (manager != null || runtime == null || !runtime.isOpen() || !FabricLoader.getInstance().isModLoaded("syncmatica")) return;
+        if (runtime == null || !runtime.isOpen()) return;
         try {
-            Class<?> entrypoint = Class.forName("ch.endte.syncmatica.Syncmatica");
-            Class<?> contextType = Class.forName("ch.endte.syncmatica.Context");
-            Object key = entrypoint.getField("SERVER_CONTEXT").get(null);
-            //? if >=26.2 {
-            Object context = entrypoint.getMethod("getContext", Identifier.class).invoke(null, key);
-            //?} else {
-            /*Object context = entrypoint.getMethod("getContext", ResourceLocation.class).invoke(null, key);
-            *///?}
-            if (context == null || !Boolean.TRUE.equals(contextType.getMethod("isServer").invoke(context))) return;
-            Object candidate = contextType.getMethod("getSyncmaticManager").invoke(context);
-            if (candidate == null) return;
-            root = ((Path) contextType.getMethod("getLitematicFolder").invoke(context)).toAbsolutePath().normalize();
-            manager = candidate;
-            candidate.getClass().getMethod("addServerPlacementConsumer", Consumer.class).invoke(candidate, this);
-            SyncMaterial.LOGGER.info("实验后端已接入 Syncmatica 服务端发现事件");
+            Object candidate = contextSource.get();
+            if (candidate == context) return;
+            detach();
+            if (!isValidServerContext(candidate)) return;
+            Class<?> contextType = candidate.getClass();
+            Object target = contextType.getMethod("getSyncmaticManager").invoke(candidate);
+            if (target == null) return;
+            Path targetRoot = ((Path) contextType.getMethod("getLitematicFolder").invoke(candidate))
+                    .toAbsolutePath().normalize();
+            Consumer<Object> callback = placement -> accept(candidate, target, targetRoot, placement);
+            target.getClass().getMethod("addServerPlacementConsumer", Consumer.class).invoke(target, callback);
+            context = candidate;
+            manager = target;
+            root = targetRoot;
+            consumer = callback;
+            SyncMaterial.LOGGER.info("实验后端已接入所属世界的 Syncmatica 服务端发现事件");
         } catch (ReflectiveOperationException error) {
-            manager = null;
-            root = null;
+            detach();
             SyncMaterial.LOGGER.debug("Syncmatica 服务端上下文尚未就绪，文件发现继续工作", error);
+        } catch (RuntimeException error) {
+            detach();
+            SyncMaterial.LOGGER.warn("接入 Syncmatica 服务端发现事件失败", error);
+        }
+    }
+
+    private boolean isValidServerContext(Object candidate) throws ReflectiveOperationException {
+        if (candidate == null) return false;
+        Class<?> contextType = candidate.getClass();
+        if (!Boolean.TRUE.equals(contextType.getMethod("isServer").invoke(candidate))) return false;
+        Object config = contextType.getMethod("getConfigFolder").invoke(candidate);
+        return config instanceof Path path
+                && path.toAbsolutePath().normalize().equals(expectedConfig);
+    }
+
+    private synchronized void detach() {
+        Object previousManager = manager;
+        Consumer<Object> previousConsumer = consumer;
+        context = null;
+        manager = null;
+        root = null;
+        consumer = null;
+        if (previousManager == null || previousConsumer == null) return;
+        try {
+            previousManager.getClass().getMethod("removeServerPlacementConsumer", Consumer.class)
+                    .invoke(previousManager, previousConsumer);
+        } catch (ReflectiveOperationException error) {
+            SyncMaterial.LOGGER.warn("注销 Syncmatica 服务端发现监听失败", error);
         }
     }
 
     @Override
     public synchronized void close() {
+        detach();
+        runtime = null;
+        expectedConfig = null;
+    }
+
+    private void accept(Object origin, Object originManager, Path originRoot, Object placement) {
+        if (placement == null) return;
+        // The old world's manager may still dispatch to an unregistered consumer.
+        // Reject as early as possible so a replaced world never does file IO here.
+        if (!matchesLiveSource(origin)) return;
+        UUID id;
         try {
-            if (manager != null) {
-                manager.getClass().getMethod("removeServerPlacementConsumer", Consumer.class).invoke(manager, this);
+            id = placementId(placement);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            SyncMaterial.LOGGER.warn("读取 Syncmatica 原理图标识失败", error);
+            return;
+        }
+        try {
+            Object active = originManager.getClass().getMethod("getPlacement", UUID.class)
+                    .invoke(originManager, id);
+            if (active == null) {
+                enqueueRemoval(origin, originManager, originRoot, id);
+                return;
             }
-        } catch (ReflectiveOperationException error) {
-            SyncMaterial.LOGGER.warn("停止 Syncmatica 发现监听失败", error);
-        } finally {
-            manager = null;
-            root = null;
-            runtime = null;
+            SchematicMetadata metadata = readMetadata(active, id, originRoot);
+            if (metadata != null) enqueueIngest(origin, originManager, originRoot, metadata);
+        } catch (ReflectiveOperationException | IOException | RuntimeException error) {
+            SyncMaterial.LOGGER.warn("读取 Syncmatica 原理图元数据失败", error);
         }
     }
 
-    @Override
-    public void accept(Object placement) {
-        Object currentManager;
-        Path currentRoot;
-        ServerRuntime currentRuntime;
-        synchronized (this) {
-            currentManager = manager;
-            currentRoot = root;
-            currentRuntime = runtime;
+    private static UUID placementId(Object placement) throws ReflectiveOperationException {
+        Object value = placement.getClass().getMethod("getId").invoke(placement);
+        return value instanceof UUID id ? id : UUID.fromString(value.toString());
+    }
+
+    /**
+     * Builds metadata from the manager's current placement, never from the
+     * potentially stale event object. A late event must not overwrite a newer
+     * hash, name or owner that is already active in the manager.
+     */
+    private SchematicMetadata readMetadata(Object active, UUID expectedId, Path originRoot)
+            throws ReflectiveOperationException, IOException {
+        Class<?> type = active.getClass();
+        Object activeId = type.getMethod("getId").invoke(active);
+        UUID id = activeId instanceof UUID value ? value : UUID.fromString(activeId.toString());
+        if (!id.equals(expectedId)) {
+            throw new IllegalArgumentException("Syncmatica placement id changed during dispatch");
         }
-        if (placement == null || currentManager == null || currentRoot == null || currentRuntime == null || !currentRuntime.isOpen()) return;
+        Object hashValue = type.getMethod("getHash").invoke(active);
+        if (hashValue == null) throw new IllegalArgumentException("Syncmatica placement has no hash");
+        String hash = hashValue.toString();
+        UUID.fromString(hash);
+        Path path = originRoot.resolve(hash + ".litematic");
+        if (!Files.isRegularFile(path)) return null;
+        Path realFile = path.toRealPath();
+        if (!realFile.startsWith(originRoot.toRealPath())) {
+            throw new IllegalArgumentException("Schematic file is outside its root");
+        }
+        String name = hash + ".litematic";
         try {
-            Class<?> type = placement.getClass();
-            Object placementId = type.getMethod("getId").invoke(placement);
-            UUID id = placementId instanceof UUID value ? value : UUID.fromString(placementId.toString());
-            Object active = currentManager.getClass().getMethod("getPlacement", UUID.class).invoke(currentManager, id);
-            if (active == null) {
-                currentRuntime.removeProject(id.toString());
-                return;
-            }
-            String hash = type.getMethod("getHash").invoke(placement).toString();
-            UUID.fromString(hash);
-            Path path = currentRoot.resolve(hash + ".litematic");
-            if (!Files.isRegularFile(path)) return;
-            Path realFile = path.toRealPath();
-            if (!realFile.startsWith(currentRoot.toRealPath())) throw new IllegalArgumentException("Schematic file is outside its root");
-            String name = hash + ".litematic";
-            try {
-                Object value = type.getMethod("getName").invoke(placement);
-                if (value != null) name = value.toString();
-            } catch (ReflectiveOperationException ignored) {
-                // Older Syncmatica versions display the uploaded file name.
-            }
-            Object owner = type.getMethod("getOwner").invoke(placement);
-            String ownerName = owner == null ? "unknown" : owner.getClass().getMethod("getName").invoke(owner).toString();
-            var metadata = new SchematicMetadata(id.toString(), name, realFile, hash, new PlayerIdentity(null, ownerName));
-            currentRuntime.ingest(metadata).whenComplete((ignored, error) -> {
-                if (error != null) SyncMaterial.LOGGER.warn("Syncmatica 发现的原理图导入失败: {}", id, error);
-            });
-        } catch (Exception error) {
-            SyncMaterial.LOGGER.warn("读取 Syncmatica 原理图元数据失败", error);
+            Object value = type.getMethod("getName").invoke(active);
+            if (value != null) name = value.toString();
+        } catch (ReflectiveOperationException ignored) {
+            // Older Syncmatica versions display the uploaded file name.
         }
+        Object owner = type.getMethod("getOwner").invoke(active);
+        String ownerName = "unknown";
+        if (owner != null) {
+            Object value = owner.getClass().getMethod("getName").invoke(owner);
+            if (value != null) ownerName = value.toString();
+        }
+        return new SchematicMetadata(id.toString(), name, realFile, hash, new PlayerIdentity(null, ownerName));
+    }
+
+    private void enqueueIngest(Object origin, Object originManager, Path originRoot,
+                               SchematicMetadata metadata) {
+        // Final gate and enqueue are one operation: close() cannot interleave
+        // between the ownership check and the runtime accepting the intent.
+        synchronized (this) {
+            if (!owns(origin, originManager, originRoot) || !matchesLiveSource(origin)) return;
+            ServerRuntime current = runtime;
+            current.ingest(metadata).whenComplete((ignored, error) -> {
+                if (error != null) {
+                    SyncMaterial.LOGGER.warn("Syncmatica 发现的原理图导入失败: {}", metadata.id(), error);
+                }
+            });
+        }
+    }
+
+    private void enqueueRemoval(Object origin, Object originManager, Path originRoot, UUID id) {
+        synchronized (this) {
+            if (!owns(origin, originManager, originRoot) || !matchesLiveSource(origin)) return;
+            runtime.removeProject(id.toString());
+        }
+    }
+
+    private boolean owns(Object origin, Object originManager, Path originRoot) {
+        return runtime != null && runtime.isOpen()
+                && context == origin && manager == originManager && root == originRoot;
+    }
+
+    private boolean matchesLiveSource(Object origin) {
+        try {
+            return contextSource.get() == origin;
+        } catch (ReflectiveOperationException error) {
+            SyncMaterial.LOGGER.debug("无法确认 Syncmatica 回调所属世界，忽略该事件", error);
+            return false;
+        }
+    }
+
+    private static Object serverContext() throws ReflectiveOperationException {
+        if (!FabricLoader.getInstance().isModLoaded("syncmatica")) return null;
+        Class<?> entrypoint = Class.forName("ch.endte.syncmatica.Syncmatica");
+        Object key = entrypoint.getField("SERVER_CONTEXT").get(null);
+        //? if >=26.2 {
+        return entrypoint.getMethod("getContext", Identifier.class).invoke(null, key);
+        //?} else {
+        /*return entrypoint.getMethod("getContext", ResourceLocation.class).invoke(null, key);
+        *///?}
     }
 }

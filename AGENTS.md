@@ -137,7 +137,8 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 ### Mixin 规范
 
 - 每个 Mixin 类只针对**一个目标类**，不能将多个目标放在同一个 `@Mixin(targets = {...})` 中
-- Syncmatica 发现监听必须绑定真实服务端上下文并保留注销句柄；不能通过客户端 `LitematicManager.setActiveContext` 选择服务端数据库。
+- Syncmatica 发现监听必须绑定真实服务端上下文并保留注销句柄；不能通过客户端 `LitematicManager.setActiveContext` 选择服务端数据库。事件只用于取 ID，元数据读取 manager 当前 active placement；最终入队前复核实时 context 和所属世界。
+- Syncmatica 的客户端断开会清掉同 JVM 全局服务端 context。仍在运行的服务器由自己的 tick 恢复缺失／停止的 context 并重新绑定 consumer，不能替换其他活跃世界，也不能把客户端断开当成服务端停止。
 
 ### 关键实现细节
 
