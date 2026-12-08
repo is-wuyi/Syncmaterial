@@ -70,6 +70,14 @@ public final class ProjectViewPackets {
                 0, false, "", 0, 0, 0, 0, 0, new byte[0], Optional.empty(), Optional.empty());
     }
 
+    /** Same typed completion boundary with success=false: pickup is unavailable, not known-empty. */
+    public static ProjectViewS2CPacket warehouseUnavailable(ProjectViewScope scope, long viewId,
+            long generation, long sequence) {
+        return new ProjectViewS2CPacket(scope, 0, viewId, generation, sequence,
+                ProjectViewS2CPacket.Result.WAREHOUSE, ProjectViewAction.NONE, false, "COMPLETE",
+                0, false, "", 0, 0, 0, 0, 0, new byte[0], Optional.empty(), Optional.empty());
+    }
+
     public static ProjectViewS2CPacket invalidated(ProjectViewScope scope, long viewId, long generation,
                                                     String message) {
         return untyped(scope, 0, viewId, generation, ProjectViewS2CPacket.Result.INVALIDATED,

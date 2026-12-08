@@ -66,6 +66,8 @@ class ProjectViewS2CCodecTest {
                 0, true, "", 7, 8, 0, 0, 0, new byte[0],
                 Optional.empty(), Optional.of(warehouse)));
 
+        roundtrip(ProjectViewPackets.warehouseUnavailable(PROJECT, 9, 4, 4));
+
         roundtrip(new ProjectViewS2CPacket(PROJECT, 5, 9, 4, 3,
                 ProjectViewS2CPacket.Result.OPERATION, ProjectViewAction.JOIN, true, "joined",
                 42, true, "", 7, 8, 0, 0, 0, new byte[0],

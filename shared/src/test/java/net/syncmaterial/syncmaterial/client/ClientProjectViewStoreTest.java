@@ -134,6 +134,29 @@ class ClientProjectViewStoreTest {
     }
 
     @Test
+    void unavailableWarehouseRetainsLastKnownDataButCannotRestoreHighlightUntilFreshComplete() {
+        ClientProjectViewStore store = open();
+        store.install(assembled(5, "project"));
+        ContainerObservation observation = observation("minecraft:overworld", 1);
+        store.warehouse(SCOPE, 7, 3, 10, Optional.of(observation), false);
+        store.warehouse(SCOPE, 7, 3, 10, Optional.empty(), true);
+
+        assertTrue(store.warehouse(SCOPE, 7, 3, 11, Optional.empty(), true, false));
+
+        assertTrue(store.warehouseUnavailable());
+        assertFalse(store.hasWarehouseSnapshot());
+        assertEquals(List.of(observation), store.warehouse());
+        assertEquals(5, store.progress().orElseThrow().publicationSequence());
+        assertFalse(store.warehouse(SCOPE, 7, 3, 10, Optional.empty(), true),
+                "an older success must not erase the newer unavailable barrier");
+
+        assertTrue(store.warehouse(SCOPE, 7, 3, 12, Optional.empty(), true, true));
+        assertFalse(store.warehouseUnavailable());
+        assertTrue(store.hasWarehouseSnapshot());
+        assertTrue(store.warehouse().isEmpty());
+    }
+
+    @Test
     void closeAndLatePacketsAreFencedByScopeAndGeneration() {
         ClientProjectViewStore store = open();
         assertFalse(store.close(SCOPE, 7, 2));

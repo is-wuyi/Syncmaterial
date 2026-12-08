@@ -548,6 +548,8 @@ public final class ClientProjectCoordinator {
                         renderer.applyWarehouseReferences(projectId, areas));
             } else if (this.model != null && projectId.equals(this.model.getSchematicId())) {
                 this.model.invalidateProjectProgress();
+            }
+            if (!store.valid() || store.warehouseUnavailable()) {
                 renderer.clearWarehouseContainers(projectId);
             }
         } else if (scope.global() && store.valid()) {
@@ -566,7 +568,7 @@ public final class ClientProjectCoordinator {
             }
         });
         if (store.valid() && store.hasWarehouseSnapshot() && store.pendingWarehouseParts() == 0
-                && scope.isProject()) {
+                && scope.isProject() && !store.warehouseUnavailable()) {
             var entries = store.warehouse().stream().map(observation ->
                     new net.syncmaterial.syncmaterial.network.WarehouseContainerResponseS2CPacket.ContainerEntry(
                             observation.key().x(), observation.key().y(), observation.key().z(),
@@ -829,10 +831,11 @@ public final class ClientProjectCoordinator {
 
     private void reconcileWarehouseLeases(Screen visible) {
         if (this.warehouseLeases.isEmpty()) return;
-        Screen current = visible != null ? visible : this.session.selector().selectionReturnScreen();
+        Screen selectionReturn = this.session.selector().selectionReturnScreen();
         this.warehouseLeases.entrySet().removeIf(entry -> {
             var lease = entry.getValue();
-            if (lease.isHeld() && isVisibleOrAncestor(entry.getKey(), current)) return false;
+            if (lease.isHeld() && (isVisibleOrAncestor(entry.getKey(), visible)
+                    || isVisibleOrAncestor(entry.getKey(), selectionReturn))) return false;
             lease.close();
             return true;
         });

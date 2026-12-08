@@ -689,6 +689,19 @@ public final class SqliteProjectStore implements AutoCloseable {
         }
     }
 
+    /** Containers and freshness are sampled together so pickup cannot mix database revisions. */
+    public CompletableFuture<WarehouseContentsRead> warehouseContents(String projectId, String world) {
+        try {
+            requireProjectId(projectId);
+            requireNonBlank(world, "world");
+            return readOnWriter("warehouseContents", connection -> new WarehouseContentsRead(
+                    AreaReads.warehouseContainers(connection, projectId, world),
+                    AreaReads.projectInventory(connection, projectId)));
+        } catch (Throwable failure) {
+            return failedFuture(failure);
+        }
+    }
+
     /** One transaction reads the current area-inventory projection for pickup freshness. */
     public CompletableFuture<AreaInventoryView> areaInventoryView(String projectId) {
         try {

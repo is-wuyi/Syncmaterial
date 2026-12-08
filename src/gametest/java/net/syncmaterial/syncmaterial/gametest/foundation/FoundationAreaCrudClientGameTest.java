@@ -21,6 +21,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.core.BlockPos;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
@@ -86,6 +87,22 @@ public final class FoundationAreaCrudClientGameTest implements FabricClientGameT
         context.getInput().pressKey(GLFW_KEY_ENTER);
         context.waitFor(client -> StagingAreaSelector.getInstance().isActive()
                 && ClientScreenAccess.currentScreen(client) == null);
+        context.runOnClient(client -> ClientScreenAccess.showScreen(client,
+                new InventoryScreen(client.player)));
+        context.waitForScreen(InventoryScreen.class);
+        context.waitTicks(2);
+        if (clientAreas(context, WAREHOUSES).isEmpty()) {
+            throw new AssertionError("选区中打开背包不应释放仓库视图");
+        }
+        await(context, "选区中打开背包后服务端仓库视图被释放", () -> server.computeOnServer(instance ->
+                ServerRuntimeRegistry.get(instance).views().viewCount() == 1));
+        context.runOnClient(client -> ClientScreenAccess.showScreen(client, null));
+        context.waitFor(client -> ClientScreenAccess.currentScreen(client) == null);
+        context.waitTicks(2);
+        if (!context.computeOnClient(client -> StagingAreaSelector.getInstance().isActive())
+                || clientAreas(context, WAREHOUSES).isEmpty()) {
+            throw new AssertionError("关闭背包后选区及其仓库返回视图必须继续有效");
+        }
         BlockPos first = StagingAreaDimensionScenario.setCornerByRealClick(context, server, true);
         BlockPos second = StagingAreaDimensionScenario.setCornerByRealClick(context, server, false);
         context.getInput().pressKey(GLFW_KEY_ENTER);

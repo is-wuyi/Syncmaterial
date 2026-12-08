@@ -15,6 +15,10 @@
     "fabric-client-gametest": [
       {
         "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationPickupFreshnessClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
         "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationDisconnectReopenClientGameTest"
       },
       {

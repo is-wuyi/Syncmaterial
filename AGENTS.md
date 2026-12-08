@@ -147,7 +147,8 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 - Foundation 扫描只读已加载区块的现有方块实体；不初始化待加载实体，不展开 loot；卸载不等于拆箱
 - 区域扫描批次架构、协议与验收见 `docs/rewrite/area-scanning.md`
 - `StagingAreaSelector` 使用 `isPressed()` 而非 `wasPressed()` 检测鼠标点击（避免被游戏输入系统消耗）
-- 协议 5 仓库视图按界面实例持有租约：名称弹窗／子编辑器的父链及准星选区的返回界面仍在使用原视图。会话在客户端 tick 释放不再位于返回路径的租约，不能把 `removed()` 一律视为退出，也不能把已替换界面的租约留到断线。区域行的左 Shift 删除使用原版 `InputConstants.isKeyDown`。
+- 协议 5 仓库视图按界面实例持有租约：名称弹窗／子编辑器的父链及准星选区的返回界面仍在使用原视图。选区 active 时，即使背包等其他界面暂时可见，精确 `returnScreen` 仍保留租约；当前可见界面与选区返回路径必须同时核对。会话在客户端 tick 释放不再位于任何有效返回路径的租约，不能把 `removed()` 一律视为退出，也不能把已替换界面的租约留到断线。区域行的左 Shift 删除使用原版 `InputConstants.isKeyDown`。
+- 协议 5 取货以 `WAREHOUSE` 的既有 `success` 区分可用与不可用完成边界；`success=false + COMPLETE` 表示撤销当前高亮，不表示已知空仓库。旧接收逻辑按空快照撤高亮，新逻辑保留材料页最近观测并等待新鲜快照；恢复使用同项目视图刷新，成功、关闭取货、换项目、换维度及断线取消旧重试，不新增线格式或协议枚举。
 - HUD 颜色使用 ARGB 格式（`0xFFFFFFFF` 完全不透明白色）
 - `ModNetworkHandler` 所有 C2S handler 都有输入验证
 - `SchematicFolderWatcher.scanOnce()` 用扫描准入防止并发重入；解析完成经 owner 的串行摄取事务提交，关闭／新意图后拒绝旧结果。

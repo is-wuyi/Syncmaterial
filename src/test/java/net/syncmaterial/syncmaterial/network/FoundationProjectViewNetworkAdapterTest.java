@@ -47,6 +47,7 @@ import net.syncmaterial.syncmaterial.server.runtime.TeamManagementService;
 import net.syncmaterial.syncmaterial.server.runtime.TeamRequestTracker;
 import net.syncmaterial.syncmaterial.core.TeamState;
 import net.syncmaterial.syncmaterial.server.storage.SqliteProjectStore;
+import net.syncmaterial.syncmaterial.server.storage.WarehouseContentsRead;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -121,6 +122,12 @@ class FoundationProjectViewNetworkAdapterTest {
         when(areas.isInventoryCurrent(anyString(), any())).thenReturn(true);
         when(store.areaInventoryView(PROJECT)).thenReturn(CompletableFuture.completedFuture(
                 new AreaInventoryView(Map.of(), Map.of(), List.of(), true, false, 4)));
+        when(store.warehouseContents(anyString(), anyString())).thenAnswer(invocation -> {
+            String project = invocation.getArgument(0);
+            String world = invocation.getArgument(1);
+            return store.warehouseContainers(project, world).thenCombine(
+                    store.areaInventoryView(project), WarehouseContentsRead::new);
+        });
         when(teams.state(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.of(
                 new TeamState(PROJECT, new PlayerIdentity(playerId, "Player"), List.of(), true))));
         when(store.areaCatalog()).thenReturn(CompletableFuture.completedFuture(
@@ -292,19 +299,20 @@ class FoundationProjectViewNetworkAdapterTest {
     }
 
     @Test
-    void staleWarehouseInventorySendsErrorInsteadOfComplete() {
+    void staleWarehouseInventorySendsUnsuccessfulComplete() {
         when(store.warehouseContainers(PROJECT, "minecraft:overworld"))
                 .thenReturn(CompletableFuture.completedFuture(List.of()));
         when(runtime.areas().isInventoryCurrent(anyString(), any())).thenReturn(false);
         receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN,
                 InterestKind.WAREHOUSE_CONTENTS.bit()));
         assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
-                && result.result() == ProjectViewS2CPacket.Result.ERROR),
-                "stale inventory must send an error, not COMPLETE");
-        assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
                 && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE
-                && "COMPLETE".equals(result.message())),
-                "stale inventory must not send warehouseComplete");
+                && !result.success() && "COMPLETE".equals(result.message())
+                && result.warehouse().isEmpty() && result.sequence() > 0),
+                "stale inventory is an unsuccessful typed completion, not a generic project error");
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE && result.success()),
+                "stale inventory must not claim a usable snapshot");
     }
 
     @Test
@@ -327,9 +335,9 @@ class FoundationProjectViewNetworkAdapterTest {
         receive(command(SCOPE, 100, 7, 4, ProjectViewAction.OPEN,
                 InterestKind.WAREHOUSE_CONTENTS.bit()));
         assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
-                && result.result() == ProjectViewS2CPacket.Result.ERROR));
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE && !result.success()));
         assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
-                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE));
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE && result.success()));
     }
 
     @Test
@@ -397,6 +405,30 @@ class FoundationProjectViewNetworkAdapterTest {
                 && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE));
         FoundationProjectViewNetworkAdapter.broadcast(server, runtime, PROJECT);
         verify(store, times(2)).warehouseContainers(PROJECT, "minecraft:overworld");
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void olderStaleFailureCannotWithdrawNewerRevision() {
+        CompletableFuture<List<net.syncmaterial.syncmaterial.core.ContainerObservation>> first =
+                new CompletableFuture<>();
+        CompletableFuture<List<net.syncmaterial.syncmaterial.core.ContainerObservation>> second =
+                new CompletableFuture<>();
+        when(store.warehouseContainers(PROJECT, "minecraft:overworld")).thenReturn(first, second);
+        when(runtime.areas().isInventoryCurrent(anyString(), any())).thenReturn(false, true);
+        receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN,
+                InterestKind.WAREHOUSE_CONTENTS.bit()));
+        when(runtime.readProgress(PROJECT)).thenReturn(
+                CompletableFuture.completedFuture(Optional.of(progressReadAtRevision(5))));
+        FoundationProjectViewNetworkAdapter.broadcast(server, runtime, PROJECT);
+        second.complete(List.of());
+        packets.clear();
+
+        first.complete(List.of());
+
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE),
+                "a superseded stale failure must not withdraw the newer delivery");
     }
 
     @SuppressWarnings("unchecked")

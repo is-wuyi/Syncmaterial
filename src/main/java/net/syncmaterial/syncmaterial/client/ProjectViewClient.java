@@ -31,6 +31,7 @@ public final class ProjectViewClient {
     private final ProjectInterestLeases leases = new ProjectInterestLeases();
     private final ProjectViewAssembler assembler = new ProjectViewAssembler();
     static final int OPERATION_TIMEOUT_TICKS = 200;
+    static final int WAREHOUSE_RETRY_INTERVAL_TICKS = 40;
 
     private final Map<Long, PendingRequest> pendingOpens = new HashMap<>();
     private final Map<Long, PendingOperation> pendingOperations = new HashMap<>();
@@ -45,6 +46,7 @@ public final class ProjectViewClient {
     private long nextViewId;
     private long nextViewGeneration;
     private long nextGlobalLeaseToken;
+    private volatile WarehouseRetry warehouseRetry;
     private boolean closed;
     private Consumer<ProjectViewS2CPacket> openedListener = packet -> {};
     private Consumer<ProjectViewS2CPacket> operationListener = packet -> {};
@@ -145,11 +147,12 @@ public final class ProjectViewClient {
         if (isClosed() || !protocol5.getAsBoolean()) return -1;
         ProjectViewScope scope = ProjectViewScope.project(projectId);
         PendingProjectSwitch pending = pendingProjectSwitch;
+        if (pending != null && pending.target.scope.equals(scope)) {
+            if (notifyOpened) pending.target.notifyOpened = true;
+            return pending.requestId;
+        }
+        clearWarehouseRetry();
         if (pending != null) {
-            if (pending.target.scope.equals(scope)) {
-                if (notifyOpened) pending.target.notifyOpened = true;
-                return pending.requestId;
-            }
             // A superseding request for another scope may be queued only after the server
             // has processed the old OPEN. Close the abandoned candidate explicitly.
             cancelPendingProjectSwitch(true);
@@ -397,7 +400,9 @@ public final class ProjectViewClient {
     }
 
     public void setPickup(String projectId, boolean active) {
-        if (controlsProject(projectId)) applyLease(leases.setPickup(projectId, project.generation, active));
+        if (!controlsProject(projectId) || leases.isPickupActive() == active) return;
+        clearWarehouseRetry();
+        applyLease(leases.setPickup(projectId, project.generation, active));
     }
 
     public void setOutlines(String projectId, boolean active) {
@@ -410,6 +415,7 @@ public final class ProjectViewClient {
 
     public void dimensionChanged(String projectId) {
         if (!controlsProject(projectId)) return;
+        clearWarehouseRetry();
         boolean gui = leases.isGuiOpen();
         boolean pickup = leases.isPickupActive();
         boolean outlines = leases.isOutlinesActive();
@@ -523,9 +529,7 @@ public final class ProjectViewClient {
         if (target == null || !target.matches(packet.scope(), packet.viewId(), packet.generation())) return;
         boolean changed = switch (packet.result()) {
             case CONFIG -> configuration(target, packet);
-            case WAREHOUSE -> target.store.warehouse(packet.scope(), packet.viewId(), packet.generation(),
-                    packet.sequence(), packet.warehouse(), packet.warehouse().isEmpty()
-                            && "COMPLETE".equals(packet.message()));
+            case WAREHOUSE -> warehouse(target, packet);
             case OPERATION -> operation(packet);
             case INVALIDATED -> target.store.invalidated(packet.scope(), packet.viewId(),
                     packet.generation(), packet.message());
@@ -592,6 +596,7 @@ public final class ProjectViewClient {
             return true;
         }
         if (packet.result() == ProjectViewS2CPacket.Result.ERROR) {
+            retryFailedWarehouseRefresh(packet.requestId());
             pendingOpens.remove(packet.requestId());
             pendingProjectSwitch = null;
             discardProjectCandidate(pending.target);
@@ -612,11 +617,12 @@ public final class ProjectViewClient {
         boolean pickup = leases.isPickupActive();
         boolean outlines = leases.isOutlinesActive();
         ViewState previous = project;
+        ViewState target = pending.target;
+        if (previous != null && !previous.scope.equals(target.scope)) clearWarehouseRetry();
         // The editor is a screen, not a transferable user mode: only a same-scope refresh
         // may keep it. A different project's editor must not gain this project's lease.
         boolean editor = leases.isEditorOpen()
                 && previous != null && previous.scope.equals(pending.target.scope);
-        ViewState target = pending.target;
         // A confirmed preview already owns its assembler generation so it can receive progress.
         if (!pending.preview && !assembler.openView(connection, connectionGeneration, target.scope,
                 target.viewId, target.generation)) {
@@ -652,6 +658,7 @@ public final class ProjectViewClient {
 
     private void clearUnconfirmedProject(ViewState view) {
         if (project != view) return;
+        clearWarehouseRetry();
         assembler.closeView(connection, connectionGeneration, view.viewId);
         view.store.clear();
         project = null;
@@ -668,6 +675,17 @@ public final class ProjectViewClient {
         discardProjectCandidate(pending.target);
     }
 
+    private boolean warehouse(ViewState target, ProjectViewS2CPacket packet) {
+        boolean complete = packet.warehouse().isEmpty() && "COMPLETE".equals(packet.message());
+        boolean changed = target.store.warehouse(packet.scope(), packet.viewId(), packet.generation(),
+                packet.sequence(), packet.warehouse(), complete, packet.success());
+        if (changed && complete) {
+            if (packet.success()) clearWarehouseRetry();
+            else scheduleWarehouseRetry(target);
+        }
+        return changed;
+    }
+
     private boolean configuration(ViewState target, ProjectViewS2CPacket packet) {
         boolean changed = target.store.configuration(packet.scope(), packet.viewId(), packet.generation(),
                 packet.sequence(), packet.configuration().orElseThrow().action(),
@@ -677,6 +695,7 @@ public final class ProjectViewClient {
     }
 
     private boolean error(ViewState target, ProjectViewS2CPacket packet) {
+        retryFailedWarehouseRefresh(packet.requestId());
         boolean changed = target.store.error(packet.scope(), packet.viewId(),
                 packet.generation(), packet.message());
         PendingRequest opened = pendingOpens.get(packet.requestId());
@@ -709,6 +728,7 @@ public final class ProjectViewClient {
         boolean changed = target.store.deleted(packet.scope(), packet.viewId(), packet.generation());
         assembler.closeView(connection, connectionGeneration, packet.viewId());
         if (target == project) {
+            clearWarehouseRetry();
             if (pendingProjectSwitch != null
                     && pendingProjectSwitch.target.scope.equals(packet.scope())) {
                 cancelPendingProjectSwitch(false);
@@ -740,9 +760,12 @@ public final class ProjectViewClient {
         for (var timeout : assembler.tick()) {
             ViewState target = view(timeout.viewId());
             if (target != null && target.store.error(target.scope, target.viewId,
-                    target.generation, "progress fragment timeout")) stateListener.accept(target.store);
+                    target.generation, "progress fragment timeout")) {
+                stateListener.accept(target.store);
+            }
         }
         expireOperations();
+        retryUnavailableWarehouse();
     }
 
     /**
@@ -750,6 +773,66 @@ public final class ProjectViewClient {
      * acknowledgement finds no pending entry, so it can neither complete a newer request nor
      * resurrect this one; nothing is retried here.
      */
+    private void scheduleWarehouseRetry(ViewState target) {
+        if (target != project || !target.confirmed || !leases.isPickupActive()) return;
+        String projectId = target.scope.projectId();
+        WarehouseRetry current = warehouseRetry;
+        if (current != null && projectId.equals(current.projectId())) {
+            if (current.requestId() > 0) {
+                warehouseRetry = new WarehouseRetry(projectId, 0,
+                        Math.max(1, Math.min(current.ticksRemaining(), WAREHOUSE_RETRY_INTERVAL_TICKS)));
+            }
+            return;
+        }
+        warehouseRetry = new WarehouseRetry(projectId, 0, WAREHOUSE_RETRY_INTERVAL_TICKS);
+    }
+
+    private void retryFailedWarehouseRefresh(long requestId) {
+        WarehouseRetry current = warehouseRetry;
+        if (requestId <= 0 || current == null || current.requestId() != requestId) return;
+        warehouseRetry = new WarehouseRetry(current.projectId(), 0, WAREHOUSE_RETRY_INTERVAL_TICKS);
+    }
+
+    private void retryUnavailableWarehouse() {
+        WarehouseRetry current = warehouseRetry;
+        if (current == null) return;
+        ViewState target = project;
+        if (target == null || !target.confirmed || !leases.isPickupActive()
+                || !current.projectId().equals(target.scope.projectId())) {
+            clearWarehouseRetry();
+            return;
+        }
+        int remaining = current.ticksRemaining() - 1;
+        if (current.requestId() > 0) {
+            if (remaining > 0) {
+                warehouseRetry = new WarehouseRetry(current.projectId(), current.requestId(), remaining);
+                return;
+            }
+            long expiredRequest = current.requestId();
+            if (pendingProjectSwitch != null && pendingProjectSwitch.requestId == expiredRequest) {
+                cancelPendingProjectSwitch(true);
+            }
+            pendingOpens.remove(expiredRequest);
+            warehouseRetry = new WarehouseRetry(current.projectId(), 0, WAREHOUSE_RETRY_INTERVAL_TICKS);
+            return;
+        }
+        if (remaining > 0) {
+            warehouseRetry = new WarehouseRetry(current.projectId(), 0, remaining);
+            return;
+        }
+        String projectId = current.projectId();
+        long requestId = refreshProject(projectId);
+        if (requestId <= 0) {
+            scheduleWarehouseRetry(target);
+            return;
+        }
+        warehouseRetry = new WarehouseRetry(projectId, requestId, OPERATION_TIMEOUT_TICKS);
+    }
+
+    private void clearWarehouseRetry() {
+        warehouseRetry = null;
+    }
+
     private void expireOperations() {
         List<OperationTimeout> expired = new ArrayList<>();
         Iterator<Map.Entry<Long, PendingOperation>> iterator = pendingOperations.entrySet().iterator();
@@ -799,6 +882,7 @@ public final class ProjectViewClient {
 
     /** Closes only the active view, used when its deletion must not discard a live preview. */
     public void closeActiveProject(boolean notifyServer) {
+        clearWarehouseRetry();
         ViewState previous = project;
         if (previous == null) return;
         if (notifyServer) send(previous, ProjectViewAction.CLOSE, 0, 0, 0, null, null, List.of());
@@ -820,6 +904,7 @@ public final class ProjectViewClient {
     }
 
     private void closeConnection() {
+        clearWarehouseRetry();
         if (!beginClose()) return;
         if (pendingProjectSwitch != null) {
             pendingProjectSwitch.target.store.clear();
@@ -1060,6 +1145,10 @@ public final class ProjectViewClient {
             owner = null;
             if (session != null) session.releaseGlobalLease(token);
         }
+    }
+
+    /** One atomically published pickup-recovery intent; requestId zero means delayed, not sent. */
+    private record WarehouseRetry(String projectId, long requestId, int ticksRemaining) {
     }
 
     private record PendingProjectSwitch(long requestId, ViewState target, boolean preview) {

@@ -1,6 +1,7 @@
 package net.syncmaterial.syncmaterial.client.session;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -289,6 +290,33 @@ class ClientProjectCoordinatorTest {
         org.junit.jupiter.api.Assertions.assertTrue(this.sent.stream()
                 .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
                 .anyMatch(packet -> packet.generation() > 1));
+    }
+
+    @Test
+    void unavailableWarehouseRetiresOnlyThatProjectsHighlight() {
+        this.session.handshake().response(5, "server", true);
+        this.session.projectView().openEditor("project");
+        acceptOnlyOpen("project");
+        var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project");
+        var token = this.session.projectView().viewToken(scope);
+        var observation = new net.syncmaterial.syncmaterial.core.ContainerObservation(
+                new net.syncmaterial.syncmaterial.core.ContainerKey("minecraft:overworld", 1, 64, 1),
+                java.util.Map.of("minecraft:stone", 16L), "");
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouse(scope,
+                        token.viewId(), token.generation(), 1, observation));
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouseComplete(scope,
+                        token.viewId(), token.generation(), 1));
+        assertEquals(1, this.session.rendering().projectWarehouseContainers("project").entries().size());
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouseUnavailable(scope,
+                        token.viewId(), token.generation(), 2));
+
+        assertNull(this.session.rendering().projectWarehouseContainers("project"));
+        assertEquals(1, this.session.projectView().projectStore().orElseThrow().warehouse().size(),
+                "最近观测仍保留，只有当前高亮被撤销");
     }
 
     @Test

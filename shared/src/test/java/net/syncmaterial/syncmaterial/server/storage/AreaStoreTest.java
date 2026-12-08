@@ -354,7 +354,7 @@ class AreaStoreTest {
     }
 
     @Test
-    void warehouseContainersUseOnlyReferencedWarehousesRequestedWorldAndExcludeStaged() throws Exception {
+    void warehouseContainersAndFreshnessShareOneCoherentReadProjection() throws Exception {
         project("p1");
         AreaDefinition warehouse = await(store.addArea(null, AreaKind.WAREHOUSE,
                 new AreaSpec("Warehouse", WORLD, new AreaBounds(0, 0, 0, 31, 15, 15))));
@@ -379,6 +379,10 @@ class AreaStoreTest {
 
         assertEquals(1, await(store.warehouseContainers("p1", NETHER)).size());
         assertTrue(await(store.warehouseContainers("p1", "minecraft:the_end")).isEmpty());
+        WarehouseContentsRead combined = await(store.warehouseContents("p1", WORLD));
+        assertEquals(containers, combined.containers());
+        assertEquals(snapshot("p1").inventory(), combined.inventory(),
+                "containers and freshness must come from the same SQLite read transaction");
         assertInstanceOf(StorageException.class, failureOf(
                 store.warehouseContainers("missing", WORLD)));
 

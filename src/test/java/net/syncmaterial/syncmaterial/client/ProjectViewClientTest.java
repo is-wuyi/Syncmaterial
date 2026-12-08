@@ -10,6 +10,8 @@ import net.minecraft.SharedConstants;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.Bootstrap;
 import net.syncmaterial.syncmaterial.core.CollaborationOutcome;
+import net.syncmaterial.syncmaterial.core.ContainerKey;
+import net.syncmaterial.syncmaterial.core.ContainerObservation;
 import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.network.ProjectProgressFragmenter;
 import net.syncmaterial.syncmaterial.core.ProjectProgressSnapshot;
@@ -484,6 +486,151 @@ class ProjectViewClientTest {
 
         assertEquals(0, opened.get());
         assertTrue(client.projectStore().isPresent());
+    }
+
+    @Test
+    void unavailableWarehouseRefreshesProjectAndStopsAfterFreshComplete() {
+        ProjectViewCommandC2SPacket initial = openProjectWithPickup();
+        unavailable(initial, 1);
+
+        for (int tick = 0; tick < ProjectViewClient.WAREHOUSE_RETRY_INTERVAL_TICKS - 1; tick++) {
+            client.tick();
+        }
+        assertEquals(1, countOpenCommands());
+        client.tick();
+
+        ProjectViewCommandC2SPacket refresh = lastCommand();
+        assertEquals(ProjectViewAction.OPEN, refresh.action());
+        assertEquals(PROJECT, refresh.scope());
+        assertTrue(refresh.generation() > initial.generation());
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, refresh.requestId(),
+                refresh.viewId(), refresh.generation(), UUID.randomUUID()));
+        ContainerObservation observation = new ContainerObservation(
+                new ContainerKey("minecraft:overworld", 1, 64, 1),
+                java.util.Map.of("minecraft:stone", 16L), "");
+        client.onPacket(connection, 1, ProjectViewPackets.warehouse(PROJECT, refresh.viewId(),
+                refresh.generation(), 2, observation));
+        client.onPacket(connection, 1, ProjectViewPackets.warehouseComplete(PROJECT,
+                refresh.viewId(), refresh.generation(), 2));
+
+        assertFalse(client.projectStore().orElseThrow().warehouseUnavailable());
+        assertEquals(List.of(observation), client.projectStore().orElseThrow().warehouse());
+        int afterRecovery = sent.size();
+        for (int tick = 0; tick < ProjectViewClient.OPERATION_TIMEOUT_TICKS * 2; tick++) client.tick();
+        assertEquals(afterRecovery, sent.size(), "fresh completion must stop all later retries");
+    }
+
+    @Test
+    void failedWarehouseRefreshRetriesAndDisablingPickupCancelsIt() {
+        ProjectViewCommandC2SPacket initial = openProjectWithPickup();
+        unavailable(initial, 1);
+        for (int tick = 0; tick < ProjectViewClient.WAREHOUSE_RETRY_INTERVAL_TICKS; tick++) {
+            client.tick();
+        }
+        ProjectViewCommandC2SPacket failed = lastCommand();
+        assertEquals(ProjectViewAction.OPEN, failed.action());
+        int beforeError = sent.size();
+        for (int tick = 0; tick < 10; tick++) client.tick();
+        assertEquals(beforeError, sent.size(), "an in-flight refresh must not be duplicated");
+
+        client.onPacket(connection, 1, ProjectViewPackets.error(PROJECT, failed.requestId(),
+                failed.viewId(), failed.generation(), ProjectViewAction.OPEN, "not ready"));
+        int afterError = sent.size();
+        for (int tick = 0; tick < ProjectViewClient.WAREHOUSE_RETRY_INTERVAL_TICKS - 1; tick++) {
+            client.tick();
+        }
+        assertEquals(afterError, sent.size());
+        client.tick();
+        assertEquals(ProjectViewAction.OPEN, lastCommand().action());
+        assertTrue(lastCommand().requestId() != failed.requestId());
+
+        client.setPickup("project", false);
+        int afterDisable = sent.size();
+        for (int tick = 0; tick < ProjectViewClient.OPERATION_TIMEOUT_TICKS * 2; tick++) client.tick();
+        assertEquals(afterDisable, sent.size(), "disabled pickup must cancel every pending retry");
+    }
+
+    @Test
+    void ordinaryGuiAndIdempotentCallsDoNotCancelWarehouseRetry() {
+        ProjectViewCommandC2SPacket initial = openProjectWithPickup();
+        unavailable(initial, 1);
+        client.setPickup("project", true);
+        client.openGui("project");
+        client.closeGui("project");
+        assertEquals(-1, client.refreshProject("other"));
+
+        for (int tick = 0; tick < ProjectViewClient.WAREHOUSE_RETRY_INTERVAL_TICKS; tick++) {
+            client.tick();
+        }
+        ProjectViewCommandC2SPacket refresh = lastCommand();
+        assertEquals(ProjectViewAction.OPEN, refresh.action());
+        assertEquals(refresh.requestId(), client.openProject("project", ProjectInterestLeases.BASE_MASK));
+        int afterDuplicate = sent.size();
+        for (int tick = 0; tick < 20; tick++) client.tick();
+        assertEquals(afterDuplicate, sent.size(), "joining the same pending refresh must not duplicate it");
+    }
+
+    @Test
+    void repeatedUnavailableDoesNotPostponeRetryAndDisconnectCancelsIt() {
+        ProjectViewCommandC2SPacket initial = openProjectWithPickup();
+        unavailable(initial, 1);
+        for (int tick = 0; tick < 20; tick++) client.tick();
+        client.onPacket(connection, 1, ProjectViewPackets.error(PROJECT, 0,
+                initial.viewId(), initial.generation(), ProjectViewAction.NONE, "unrelated read failure"));
+        unavailable(initial, 2);
+        for (int tick = 0; tick < 19; tick++) client.tick();
+        assertEquals(1, countOpenCommands(), "a repeated failure must not reset the delay");
+        client.tick();
+        assertEquals(2, countOpenCommands());
+
+        client.close();
+        int afterClose = sent.size();
+        for (int tick = 0; tick < ProjectViewClient.OPERATION_TIMEOUT_TICKS * 2; tick++) client.tick();
+        assertEquals(afterClose, sent.size(), "a disconnected client must never retry");
+    }
+
+    @Test
+    void unansweredWarehouseRefreshTimesOutAndStartsOneLaterAttempt() {
+        ProjectViewCommandC2SPacket initial = openProjectWithPickup();
+        unavailable(initial, 1);
+        for (int tick = 0; tick < ProjectViewClient.WAREHOUSE_RETRY_INTERVAL_TICKS; tick++) {
+            client.tick();
+        }
+        ProjectViewCommandC2SPacket timedOut = lastCommand();
+        for (int tick = 0; tick < ProjectViewClient.OPERATION_TIMEOUT_TICKS; tick++) client.tick();
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast).anyMatch(packet ->
+                packet.action() == ProjectViewAction.CLOSE && packet.viewId() == timedOut.viewId()
+                        && packet.generation() == timedOut.generation()),
+                "a timed-out refresh must close its abandoned candidate");
+
+        int beforeRetry = sent.size();
+        for (int tick = 0; tick < ProjectViewClient.WAREHOUSE_RETRY_INTERVAL_TICKS - 1; tick++) {
+            client.tick();
+        }
+        assertEquals(beforeRetry, sent.size());
+        client.tick();
+        assertEquals(ProjectViewAction.OPEN, lastCommand().action());
+        assertTrue(lastCommand().requestId() != timedOut.requestId());
+    }
+
+    private ProjectViewCommandC2SPacket openProjectWithPickup() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket open = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, open.requestId(),
+                open.viewId(), open.generation(), UUID.randomUUID()));
+        client.setPickup("project", true);
+        return open;
+    }
+
+    private void unavailable(ProjectViewCommandC2SPacket open, long sequence) {
+        client.onPacket(connection, 1, ProjectViewPackets.warehouseUnavailable(PROJECT,
+                open.viewId(), open.generation(), sequence));
+        assertTrue(client.projectStore().orElseThrow().warehouseUnavailable());
+    }
+
+    private long countOpenCommands() {
+        return sent.stream().map(ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action() == ProjectViewAction.OPEN).count();
     }
 
     @Test

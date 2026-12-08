@@ -29,6 +29,7 @@ public final class ClientProjectViewStore {
     private String warehouseWorld;
     private List<ContainerObservation> warehouse = List.of();
     private PendingWarehouse pendingWarehouse;
+    private boolean warehouseUnavailable;
     private boolean valid = true;
     private String lastError = "";
 
@@ -83,27 +84,33 @@ public final class ClientProjectViewStore {
 
     public synchronized boolean warehouse(ProjectViewScope scope, long viewId, long generation,
             long sequence, Optional<ContainerObservation> observation, boolean complete) {
+        return warehouse(scope, viewId, generation, sequence, observation, complete, true);
+    }
+
+    /** Applies one typed warehouse publication; unsuccessful COMPLETE withdraws pickup only. */
+    public synchronized boolean warehouse(ProjectViewScope scope, long viewId, long generation,
+            long sequence, Optional<ContainerObservation> observation, boolean complete, boolean available) {
         Objects.requireNonNull(observation, "observation");
         if (!matches(scope, viewId, generation) || scope.global() || sequence < 0) return false;
         if (complete) {
-            if (observation.isPresent() || sequence < warehouseSequence) return false;
+            if (observation.isPresent() || sequence <= warehouseSequence) return false;
             if (rejectedWarehouseSequence >= 0) {
                 // A sequence that overflowed must never be committed, even by its late
                 // COMPLETE. A strictly newer publication supersedes the rejection.
                 if (sequence <= rejectedWarehouseSequence) return false;
                 rejectedWarehouseSequence = -1;
             }
-            // The same sequence is one publication. Re-committing it as an empty snapshot
-            // would silently erase content that was already complete.
-            if (sequence == warehouseSequence) return false;
             if (pendingWarehouse != null && pendingWarehouse.sequence() > sequence) return false;
             List<ContainerObservation> completed = pendingWarehouse == null
                     || pendingWarehouse.sequence() < sequence ? List.of() : pendingWarehouse.observations();
-            warehouse = completed;
-            warehouseWorld = pendingWarehouse == null || pendingWarehouse.sequence() < sequence
+            String completedWorld = pendingWarehouse == null || pendingWarehouse.sequence() < sequence
                     ? "" : pendingWarehouse.world();
             warehouseSequence = sequence;
             pendingWarehouse = null;
+            warehouseUnavailable = !available;
+            if (!available) return true;
+            warehouse = completed;
+            warehouseWorld = completedWorld;
             return true;
         }
         if (observation.isEmpty() || sequence <= warehouseSequence) return false;
@@ -133,6 +140,7 @@ public final class ClientProjectViewStore {
         if (!matches(scope, viewId, generation)) return false;
         valid = false;
         pendingWarehouse = null;
+        warehouseUnavailable = true;
         lastError = message == null ? "" : message;
         return true;
     }
@@ -182,9 +190,14 @@ public final class ClientProjectViewStore {
         return pendingWarehouse == null ? 0 : pendingWarehouse.observations().size();
     }
 
-    /** Whether at least one complete warehouse snapshot was installed for this view. */
+    /** Whether a complete warehouse snapshot is currently usable for pickup. */
     public synchronized boolean hasWarehouseSnapshot() {
-        return warehouseSequence >= 0;
+        return warehouseSequence >= 0 && !warehouseUnavailable;
+    }
+
+    /** True when the last-known snapshot must not be used for current pickup highlighting. */
+    public synchronized boolean warehouseUnavailable() {
+        return warehouseUnavailable;
     }
 
     public synchronized boolean valid() {
@@ -206,6 +219,7 @@ public final class ClientProjectViewStore {
         warehouseWorld = "";
         warehouse = List.of();
         pendingWarehouse = null;
+        warehouseUnavailable = false;
         valid = true;
         lastError = "";
     }

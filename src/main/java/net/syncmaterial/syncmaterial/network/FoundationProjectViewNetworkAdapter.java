@@ -420,25 +420,23 @@ final class FoundationProjectViewNetworkAdapter {
         var token = delivery.beginWarehouseRevision(view, revision, initial);
         if (token == null) return;
         long sequence = runtime.nextPublicationSequence();
-        runtime.store().warehouseContainers(view.scope().projectId(), world)
-                .thenCombine(runtime.store().areaInventoryView(view.scope().projectId()),
-                        (observations, inventory) -> java.util.Map.entry(observations, inventory))
+        runtime.store().warehouseContents(view.scope().projectId(), world)
                 .whenComplete((result, error) -> FoundationNetworkAdapter.execute(server, runtime, () -> {
-            if (result != null) {
-                if (!runtime.areas().isInventoryCurrent(view.scope().projectId(), result.getValue())) {
-                    ServerPlayer stale = player(server, runtime, view);
-                    if (stale != null) {
-                        FoundationNetworkAdapter.send(stale, ProjectViewPackets.error(view.scope(), 0,
-                                view.viewId(), view.generation(), ProjectViewAction.NONE,
-                                "库存尚未完成扫描，暂不能确认可取数量"));
-                    }
-                    delivery.failWarehouseRevision(token);
-                    return;
+            // Fence before either outcome: an older stale/read failure must not withdraw a
+            // newer revision that has already started or completed on this same view.
+            if (!delivery.acceptWarehouseRevision(token)) return;
+            if (result != null && !runtime.areas().isInventoryCurrent(
+                    view.scope().projectId(), result.inventory())) {
+                ServerPlayer stale = player(server, runtime, view);
+                if (stale != null) {
+                    FoundationNetworkAdapter.send(stale, ProjectViewPackets.warehouseUnavailable(
+                            view.scope(), view.viewId(), view.generation(), sequence));
                 }
+                delivery.failWarehouseRevision(token);
+                return;
             }
             java.util.List<net.syncmaterial.syncmaterial.core.ContainerObservation> observations =
-                    result == null ? null : result.getKey();
-            if (!delivery.acceptWarehouseRevision(token)) return;
+                    result == null ? null : result.containers();
             ServerPlayer current = player(server, runtime, view);
             if (current == null || current.level() == null
                     || !world.equals(McCompat.dimensionId(current.level()))) {
@@ -447,8 +445,8 @@ final class FoundationProjectViewNetworkAdapter {
             }
             if (error != null) {
                 delivery.failWarehouseRevision(token);
-                FoundationNetworkAdapter.send(current, ProjectViewPackets.error(view.scope(), 0,
-                        view.viewId(), view.generation(), ProjectViewAction.NONE, "仓库内容读取失败"));
+                FoundationNetworkAdapter.send(current, ProjectViewPackets.warehouseUnavailable(
+                        view.scope(), view.viewId(), view.generation(), sequence));
                 return;
             }
             for (var observation : observations) {
