@@ -689,6 +689,17 @@ public final class SqliteProjectStore implements AutoCloseable {
         }
     }
 
+    /** One transaction reads the current area-inventory projection for pickup freshness. */
+    public CompletableFuture<AreaInventoryView> areaInventoryView(String projectId) {
+        try {
+            requireProjectId(projectId);
+            return readOnWriter("areaInventoryView", connection ->
+                    AreaReads.projectInventory(connection, projectId));
+        } catch (Throwable failure) {
+            return failedFuture(failure);
+        }
+    }
+
     /** Internal scanner-facing store; see {@link AreaScanStore} for the token and CAS contract. */
     public AreaScanStore areaScanStore() {
         return scanStore;

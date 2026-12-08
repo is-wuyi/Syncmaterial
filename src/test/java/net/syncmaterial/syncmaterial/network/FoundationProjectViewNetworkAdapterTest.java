@@ -115,6 +115,12 @@ class FoundationProjectViewNetworkAdapterTest {
         when(runtime.teamRequests()).thenReturn(new TeamRequestTracker());
         TeamManagementService teams = mock(TeamManagementService.class);
         when(runtime.teams()).thenReturn(teams);
+        net.syncmaterial.syncmaterial.server.area.AreaScanService areas =
+                mock(net.syncmaterial.syncmaterial.server.area.AreaScanService.class);
+        when(runtime.areas()).thenReturn(areas);
+        when(areas.isInventoryCurrent(anyString(), any())).thenReturn(true);
+        when(store.areaInventoryView(PROJECT)).thenReturn(CompletableFuture.completedFuture(
+                new AreaInventoryView(Map.of(), Map.of(), List.of(), true, false, 4)));
         when(teams.state(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.of(
                 new TeamState(PROJECT, new PlayerIdentity(playerId, "Player"), List.of(), true))));
         when(store.areaCatalog()).thenReturn(CompletableFuture.completedFuture(
@@ -283,6 +289,22 @@ class FoundationProjectViewNetworkAdapterTest {
                 List.of(new ProjectViewCommandC2SPacket.InventoryCount(1, 32L))));
         verify(collaboration, never()).join(anyString(), anyInt(), any(), anyMap());
         assertTrue(packets.isEmpty());
+    }
+
+    @Test
+    void staleWarehouseInventorySendsErrorInsteadOfComplete() {
+        when(store.warehouseContainers(PROJECT, "minecraft:overworld"))
+                .thenReturn(CompletableFuture.completedFuture(List.of()));
+        when(runtime.areas().isInventoryCurrent(anyString(), any())).thenReturn(false);
+        receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN,
+                InterestKind.WAREHOUSE_CONTENTS.bit()));
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.ERROR),
+                "stale inventory must send an error, not COMPLETE");
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE
+                && "COMPLETE".equals(result.message())),
+                "stale inventory must not send warehouseComplete");
     }
 
     @Test

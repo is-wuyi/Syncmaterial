@@ -421,7 +421,23 @@ final class FoundationProjectViewNetworkAdapter {
         if (token == null) return;
         long sequence = runtime.nextPublicationSequence();
         runtime.store().warehouseContainers(view.scope().projectId(), world)
-                .whenComplete((observations, error) -> FoundationNetworkAdapter.execute(server, runtime, () -> {
+                .thenCombine(runtime.store().areaInventoryView(view.scope().projectId()),
+                        (observations, inventory) -> java.util.Map.entry(observations, inventory))
+                .whenComplete((result, error) -> FoundationNetworkAdapter.execute(server, runtime, () -> {
+            if (result != null) {
+                if (!runtime.areas().isInventoryCurrent(view.scope().projectId(), result.getValue())) {
+                    ServerPlayer stale = player(server, runtime, view);
+                    if (stale != null) {
+                        FoundationNetworkAdapter.send(stale, ProjectViewPackets.error(view.scope(), 0,
+                                view.viewId(), view.generation(), ProjectViewAction.NONE,
+                                "库存尚未完成扫描，暂不能确认可取数量"));
+                    }
+                    delivery.failWarehouseRevision(token);
+                    return;
+                }
+            }
+            java.util.List<net.syncmaterial.syncmaterial.core.ContainerObservation> observations =
+                    result == null ? null : result.getKey();
             if (!delivery.acceptWarehouseRevision(token)) return;
             ServerPlayer current = player(server, runtime, view);
             if (current == null || current.level() == null

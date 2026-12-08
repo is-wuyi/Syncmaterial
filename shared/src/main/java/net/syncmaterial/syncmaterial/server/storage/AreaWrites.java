@@ -44,7 +44,7 @@ final class AreaWrites {
                 insert.setString(1, projectId);
             }
             insert.setString(2, kind.wireName());
-            insert.setString(3, spec.name());
+            insert.setString(3, uniqueName(connection, projectId, kind, spec.name()));
             insert.setString(4, spec.world());
             AreaBounds bounds = spec.bounds();
             insert.setInt(5, bounds.x1());
@@ -189,6 +189,30 @@ final class AreaWrites {
         }
         StoreState.bumpConfigAndInventory(connection);
         return true;
+    }
+
+    /** Legacy-style automatic numbering: 名称, 名称 (2), 名称 (3), … within the same scope/kind. */
+    private static String uniqueName(Connection connection, String projectId, AreaKind kind, String name)
+            throws SQLException {
+        if (!nameTaken(connection, projectId, kind, name)) return name;
+        for (int suffix = 2; ; suffix++) {
+            String candidate = name + " (" + suffix + ")";
+            if (!nameTaken(connection, projectId, kind, candidate)) return candidate;
+        }
+    }
+
+    private static boolean nameTaken(Connection connection, String projectId, AreaKind kind, String name)
+            throws SQLException {
+        String scope = projectId == null ? "project_id IS NULL" : "project_id = ?";
+        try (PreparedStatement select = connection.prepareStatement(
+                "SELECT 1 FROM areas WHERE " + scope + " AND kind = ? AND name = ? LIMIT 1")) {
+            if (projectId != null) select.setString(1, projectId);
+            select.setString(projectId == null ? 1 : 2, kind.wireName());
+            select.setString(projectId == null ? 2 : 3, name);
+            try (ResultSet resultSet = select.executeQuery()) {
+                return resultSet.next();
+            }
+        }
     }
 
     static void gcContainers(Connection connection) throws SQLException {

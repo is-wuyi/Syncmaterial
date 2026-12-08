@@ -113,14 +113,19 @@ class AreaStoreTest {
                 store.addArea("p1", AreaKind.WAREHOUSE, spec("ProjectWarehouse", 0, 0, 15, 15))));
         assertInstanceOf(StorageException.class, failureOf(
                 store.addArea("missing", AreaKind.STAGING_AREA, spec("Missing", 0, 0, 15, 15))));
-        assertInstanceOf(StorageException.class, failureOf(
-                store.addArea("p1", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15))));
 
+        // Duplicate names get legacy-style automatic numbering within the same scope/kind.
+        AreaDefinition dup = await(store.addArea("p1", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15)));
+        assertEquals("Staging (2)", dup.name());
+        AreaDefinition dup3 = await(store.addArea("p1", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15)));
+        assertEquals("Staging (3)", dup3.name());
+
+        // A different project can use the same base name without a suffix.
         assertTrue(await(store.addArea("p2", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15))).id() > 0);
         AreaDefinition warehouse = await(store.addArea(null, AreaKind.WAREHOUSE, spec("Staging", 0, 0, 15, 15)));
         assertTrue(warehouse.isGlobalWarehouse());
-        assertInstanceOf(StorageException.class, failureOf(
-                store.addArea(null, AreaKind.WAREHOUSE, spec("Staging", 0, 0, 15, 15))));
+        AreaDefinition warehouseDup = await(store.addArea(null, AreaKind.WAREHOUSE, spec("Staging", 0, 0, 15, 15)));
+        assertEquals("Staging (2)", warehouseDup.name());
     }
 
     @Test
