@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-08 |
-| 当前阶段 | 0.4.0-beta.7 导入与世界监听本地及验证CI验收通过；WP10前置功能对等审计尚未重新放行；WP10／WP11未开始 |
+| 当前阶段 | 0.4.0-beta.8 取货新鲜度与同名区域自动序号本地及验证CI验收通过；WP10前置功能对等审计尚未重新放行；WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
-| 最新实现提交 | [`9809dae`](https://github.com/is-wuyi/Syncmaterial/commit/9809dae19939feb9ffb1236685782f71c6ca31fc)：0.4.0-beta.7导入隔离与真实世界监听，[验证CI 47863297858](https://github.com/is-wuyi/Syncmaterial/actions/runs/47863297858)9项测试／汇总全成功；[主开发分支CI 47870323538](https://github.com/is-wuyi/Syncmaterial/actions/runs/47870323538)重跑后10项全部成功 |
+| 最新实现提交 | [`cff9e85`](https://github.com/is-wuyi/Syncmaterial/commit/cff9e855400d79733046be5bac7eff356c5aeb7d)：0.4.0-beta.8取货新鲜度与同名区域自动序号，[验证CI 47953138818](https://github.com/is-wuyi/Syncmaterial/actions/runs/47953138818)重跑后9项测试／汇总全成功，demo-pages按分支规则跳过 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.7本地完整验收及验证CI通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.8本地完整验收及验证CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | beta.8先修协议5取货新鲜度与同名区域自动编号；旧协议行为修复全部延后至稳定版后，GUI CRUD与断线重开证据另列，不自动进入WP10 |
-| 当前阻塞 | 本批无交付阻塞；beta.8与其余WP10证据另行制定范围，不授权WP10退场或默认后端切换 |
-| 发布状态 | 0.4.0-beta.7实现与完整回归已提交推送且验证CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 补Foundation真实GUI CRUD与断线重开证据；旧协议行为修复全部延后至稳定版后，不自动进入WP10 |
+| 当前阻塞 | 本批无交付阻塞；其余WP10证据另行制定范围，不授权WP10退场或默认后端切换 |
+| 发布状态 | 0.4.0-beta.8实现与完整回归已提交推送且验证CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -427,6 +427,16 @@
 - **定向与线上验收**：NixOS临时JDK21／25下shared、1.21.8平台定向测试和SpotBugs通过，112项Python合同测试通过。验证分支[CI 47621665773](https://github.com/is-wuyi/Syncmaterial/actions/runs/47621665773)的9项测试／汇总全绿，demo-pages按分支规则跳过；快进后[当前分支CI 47623318852](https://github.com/is-wuyi/Syncmaterial/actions/runs/47623318852)全部10项成功。`gh`已永久安装到Nix用户环境，Java／构建工具使用临时Nix环境，未改系统级开发配置。
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
+
+## 4R. beta.8取货新鲜度与同名区域自动序号（本地与验证CI验收通过）
+
+2026-12-08按4P审计启动本批，目标为协议5取货新鲜度与同名区域自动序号。版本仅为`0.4.0-beta.8`；协议5／最低兼容1／schema3／默认legacy不变，不导入、覆盖或删除旧库，不进入WP10。
+
+- **取货新鲜度**：`FoundationProjectViewNetworkAdapter.sendWarehouse`在回包前用`runtime.areas().isInventoryCurrent`检查库存投影；未知／过期时发送明确错误提示，不发`warehouseComplete`，避免客户端把过期容器当成当前可取。`SqliteProjectStore.areaInventoryView`在同一读事务读取库存视图。
+- **同名区域**：`AreaWrites.addArea`在同一事务内依次尝试`名称 (2)`、`名称 (3)`…，与legacy规则一致；备货区按项目作用域，仓库按全局作用域，schema 3与既有区域ID不变。
+- **已实现证据**：`AreaStoreTest`同名自动序号（含跨项目独立、全局仓库）通过；`FoundationProjectViewNetworkAdapterTest`新增过期库存发错误不发COMPLETE回归通过。三节点`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`退出0，严格守卫50／50通过，0警告／0缺证据／0失败；shared 547项，平台1006／1006／1003项，每节点服务端41＋19、客户端33＋15，缺依赖双后端全部通过；SpotBugs shared 0、平台各6且无新增；三个beta.8 jar版本、字节码、嵌套依赖通过。一次Fabric NetworkSynchronizer状态错误已按原配置重跑通过，不计为业务失败。
+- **提交与线上验收**：实现`cff9e85`已提交并推送`validation/beta8-pickup-area-names`。[验证CI 47953138818](https://github.com/is-wuyi/Syncmaterial/actions/runs/47953138818)首次shared因Maven 429未启动测试，重跑后9项全部成功，demo-pages按分支规则跳过。随后主工作区保留受保护未跟踪目录并快进，已推送`rewrite/backend-foundation`。
+- **验证边界**：真实GUI CRUD与断线重开证据另列；旧协议行为修复全部延后至稳定版后，不授权WP10退场或默认后端切换。
 
 ## 4Q. beta.7导入隔离与真实Syncmatica世界监听（本地与验证CI验收通过）
 
