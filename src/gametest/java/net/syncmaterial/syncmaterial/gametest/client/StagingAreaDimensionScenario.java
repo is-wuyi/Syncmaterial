@@ -190,9 +190,9 @@ public final class StagingAreaDimensionScenario {
      *
      * @param leftClick true 为左键（pos1），false 为右键（pos2）
      */
-    private static BlockPos setCornerByRealClick(ClientGameTestContext ctx,
-                                                 TestDedicatedServerContext server,
-                                                 boolean leftClick) {
+    public static BlockPos setCornerByRealClick(ClientGameTestContext ctx,
+                                                TestDedicatedServerContext server,
+                                                boolean leftClick) {
         BlockPos target = prepareAimingBlock(server, leftClick);
         ctx.computeOnClient(client -> {
             if (client.player == null) {

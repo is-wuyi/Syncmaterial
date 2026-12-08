@@ -1,6 +1,7 @@
 package net.syncmaterial.syncmaterial.client.session;
 
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,6 +35,7 @@ public final class ClientProjectCoordinator {
     private final ClientConnectionSession session;
     private final ProjectViewClient view;
     private final Map<Long, ConfigurationSubscription> configurations = new HashMap<>();
+    private final Map<GuiBase, ProjectViewClient.GlobalLease> warehouseLeases = new IdentityHashMap<>();
     private SyncMaterialList model;
     private GuiMaterialList materialScreen;
     private String requestedProject;
@@ -496,6 +498,7 @@ public final class ClientProjectCoordinator {
     /** Reconciles third-party setScreen calls as well as the mod's explicit transitions. */
     public void reconcileScreen(Screen visible) {
         if (this.closed) return;
+        this.reconcileWarehouseLeases(visible);
         if (this.autoPromoteProject != null && this.previewModel != null
                 && this.autoPromoteProject.equals(this.previewModel.getSchematicId())
                 && !this.autoPromoteProject.equals(activeProjectId()) && promotePreview()) {
@@ -814,6 +817,27 @@ public final class ClientProjectCoordinator {
         return subscription;
     }
 
+    /** Retain a screen's lease through child dialogs and through its own crosshair selection. */
+    public void trackWarehouseLease(GuiBase screen, ProjectViewClient.GlobalLease lease) {
+        if (this.closed) {
+            lease.close();
+            return;
+        }
+        var previous = this.warehouseLeases.put(screen, lease);
+        if (previous != null && previous != lease) previous.close();
+    }
+
+    private void reconcileWarehouseLeases(Screen visible) {
+        if (this.warehouseLeases.isEmpty()) return;
+        Screen current = visible != null ? visible : this.session.selector().selectionReturnScreen();
+        this.warehouseLeases.entrySet().removeIf(entry -> {
+            var lease = entry.getValue();
+            if (lease.isHeld() && isVisibleOrAncestor(entry.getKey(), current)) return false;
+            lease.close();
+            return true;
+        });
+    }
+
     private void reconcileConfigurationSubscriptions(Screen visible) {
         for (ConfigurationSubscription subscription : List.copyOf(this.configurations.values())) {
             if (!isVisibleOrAncestor(subscription, visible)) subscription.close();
@@ -830,7 +854,10 @@ public final class ClientProjectCoordinator {
                         && subscription.scope.projectId().equals(selection.projectId());
             }
         }
-        Screen owner = subscription.owner;
+        return isVisibleOrAncestor(subscription.owner, visible);
+    }
+
+    private static boolean isVisibleOrAncestor(GuiBase owner, Screen visible) {
         Screen cursor = visible;
         while (cursor instanceof GuiBase gui) {
             if (cursor == owner) return true;
@@ -879,6 +906,8 @@ public final class ClientProjectCoordinator {
         this.closed = true;
         TeamManagementClient.onMaterialListClosed(this.materialScreen);
         this.configurations.clear();
+        this.warehouseLeases.values().forEach(ProjectViewClient.GlobalLease::close);
+        this.warehouseLeases.clear();
         if (this.materialScreen != null) this.materialScreen.suspendBinding();
         this.materialScreen = null;
         if (this.previewScreen != null) this.previewScreen.suspendBinding();

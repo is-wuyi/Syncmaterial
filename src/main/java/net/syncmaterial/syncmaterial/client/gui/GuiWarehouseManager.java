@@ -17,7 +17,6 @@ import fi.dy.masa.malilib.util.StringUtils;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.gui.widgets.WidgetListWarehouses;
 import net.syncmaterial.syncmaterial.client.gui.widgets.WidgetWarehouseEntry;
-import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
@@ -41,8 +40,6 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
     private boolean warehouseListRequested;
     /** 已读取的全局视图代次；只有视图真正重开时才允许再读。 */
     private ProjectViewClient.ViewToken warehouseListView;
-    /** 本界面发起的准星选区转场（新建仓库）：removed() 时保留 global lease。 */
-    private boolean selectorTransition;
     private final EditorSaveTracker saveTracker = new EditorSaveTracker();
 
     public EditorSaveTracker.State getSaveState() {
@@ -88,7 +85,6 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
     public void initGui()
     {
         super.initGui();
-        this.selectorTransition = false;
         ensureWarehouseListRead(false);
         addTopButtons();
         // 被子界面遮挡期间错过的后台配置更新，在恢复时从最新权威 store 补齐，
@@ -144,13 +140,7 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
     /** Acquires this screen's global-view token, or retries an OPEN that previously failed. */
     void ensureGlobalLease()
     {
-        if (this.globalLease == null) {
-            this.globalLease = ProjectViewClient.current()
-                    .map(session -> session.acquireGlobalWarehouse(InterestKind.AREA_CONFIG.bit()))
-                    .orElse(null);
-        } else {
-            this.globalLease.retry();
-        }
+        this.globalLease = ProjectViewEditorSupport.ensureWarehouseLease(this, this.globalLease);
     }
 
     /** Releases only this screen's token; a warehouse editor child holds its own. */
@@ -167,19 +157,6 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
     {
         releaseGlobalLease();
         super.closeGui(showParent);
-    }
-
-    /**
-     * 直接 setScreen 退出的兜底释放；本界面发起的准星选区转场（新建仓库）
-     * 保留 lease，等确认/取消回到本界面时复用。
-     */
-    @Override
-    public void removed()
-    {
-        super.removed();
-        if (!this.selectorTransition) {
-            releaseGlobalLease();
-        }
     }
 
     /**
@@ -243,8 +220,6 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
 
             // 新建：还没有仓库 ID，但仍用仓库配色，避免确认后框的颜色突变。
             // 界面关闭时序由 StagingAreaSelector.onTick 兜底，此处直接启动。
-            // 本界面发起的选区转场保留 global lease，removed() 不误释放。
-            this.gui.selectorTransition = true;
             StagingAreaSelector.getInstance().start(this.gui, this.gui, null, null, null,
                     StagingAreaSelector.TargetType.WAREHOUSE, null, -1);
             return true;

@@ -1,9 +1,13 @@
 package net.syncmaterial.syncmaterial.client.gui;
 
 import java.util.Optional;
+import javax.annotation.Nullable;
+import fi.dy.masa.malilib.gui.GuiBase;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
+import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
 import net.syncmaterial.syncmaterial.client.TeamManagementClient;
+import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
@@ -46,6 +50,22 @@ public final class ProjectViewEditorSupport {
         ClientPlayNetworking.send(legacyPacket);
         tracker.unconfirmed(version);
         return 0;
+    }
+
+    /** Keeps a warehouse lease until its screen and its return path have both gone away. */
+    @Nullable
+    static ProjectViewClient.GlobalLease ensureWarehouseLease(GuiBase owner,
+            @Nullable ProjectViewClient.GlobalLease lease) {
+        if (lease != null && lease.isHeld()) {
+            lease.retry();
+            return lease;
+        }
+        var acquired = ProjectViewClient.current()
+                .map(view -> view.acquireGlobalWarehouse(InterestKind.AREA_CONFIG.bit()))
+                .orElse(null);
+        var coordinator = SyncMaterialClient.projectCoordinator();
+        if (acquired != null && coordinator != null) coordinator.trackWarehouseLease(owner, acquired);
+        return acquired;
     }
 
     /** One view the caller already read, used to avoid re-reading on a mere GUI resize. */

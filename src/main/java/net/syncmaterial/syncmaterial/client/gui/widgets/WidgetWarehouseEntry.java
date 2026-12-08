@@ -225,14 +225,14 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
         }
 
         private static boolean hasShiftDown() {
+            var window = net.minecraft.client.Minecraft.getInstance().getWindow();
             //? if >=26.2 {
-            long window = net.minecraft.client.Minecraft.getInstance().getWindow().handle();
+            return com.mojang.blaze3d.platform.InputConstants.isKeyDown(window,
+                    org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT);
             //?} else {
-            /*long window = net.minecraft.client.Minecraft.getInstance().getWindow().getWindow();
+            /*return com.mojang.blaze3d.platform.InputConstants.isKeyDown(window.getWindow(),
+                    org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT);
             *///?}
-            return org.lwjgl.glfw.GLFW.glfwGetKey(
-                window,
-                org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT) == org.lwjgl.glfw.GLFW.GLFW_PRESS;
         }
 
         public enum ButtonType

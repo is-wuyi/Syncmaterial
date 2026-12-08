@@ -393,6 +393,12 @@ public class StagingAreaSelector {
         }
     }
 
+    /** The screen retained by the current selection, if it still has a return path. */
+    @Nullable
+    public Screen selectionReturnScreen() {
+        return this.active ? this.returnScreen : null;
+    }
+
     /** MaLiLib keyboard entry; only an active selection consumes Enter/Escape. */
     public boolean onKeyInput(int keyCode, int scanCode, int modifiers, boolean pressed) {
         if (this.detached || !this.active || !pressed) return false;

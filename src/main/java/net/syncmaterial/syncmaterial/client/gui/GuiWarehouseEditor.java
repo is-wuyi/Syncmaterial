@@ -19,7 +19,6 @@ import fi.dy.masa.malilib.util.position.PositionUtils.CoordinateType;
 
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
-import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket.AreaData;
@@ -57,8 +56,6 @@ public class GuiWarehouseEditor extends GuiBase
     private final EditorSaveTracker saveTracker = new EditorSaveTracker();
     /** This editor is a global-view consumer independently of the manager that opened it. */
     private ProjectViewClient.GlobalLease globalLease;
-    /** 本编辑器发起的准星选区转场：removed() 时保留 global lease 与待发意图。 */
-    private boolean selectorTransition;
 
     public EditorSaveTracker.State getSaveState() {
         return saveTracker.state();
@@ -83,7 +80,6 @@ public class GuiWarehouseEditor extends GuiBase
     public void initGui()
     {
         super.initGui();
-        this.selectorTransition = false;
         ensureGlobalLease();
 
         int x = 12;
@@ -348,13 +344,7 @@ public class GuiWarehouseEditor extends GuiBase
 
     void ensureGlobalLease()
     {
-        if (this.globalLease == null) {
-            this.globalLease = ProjectViewClient.current()
-                    .map(session -> session.acquireGlobalWarehouse(InterestKind.AREA_CONFIG.bit()))
-                    .orElse(null);
-        } else {
-            this.globalLease.retry();
-        }
+        this.globalLease = ProjectViewEditorSupport.ensureWarehouseLease(this, this.globalLease);
     }
 
     void releaseGlobalLease()
@@ -376,19 +366,14 @@ public class GuiWarehouseEditor extends GuiBase
     }
 
     /**
-     * 关界面前把未发出的坐标改动补发，否则用户刚敲的值会被丢掉。
-     * 覆盖 Esc 与关闭按钮两条路径：前者走 malilib 的 closeGui，
-     * 后者走 vanilla 的 close，两者最终都会触发 removed。
-     * 直接 setScreen 退出也有兜底释放；本编辑器发起的准星选区转场保留 lease。
+     * 关闭或被遮挡前都补发已登记的坐标输入。会话在转场完成后才判断是否释放租约，
+     * 因此这里仍可按原来的视图围栏发送，不会在关闭屏幕时丢掉最后一次编辑。
      */
     @Override
     public void removed()
     {
         this.coordinateDebouncer.flushNow();
         super.removed();
-        if (!this.selectorTransition) {
-            releaseGlobalLease();
-        }
     }
 
     @Override
@@ -538,7 +523,6 @@ public class GuiWarehouseEditor extends GuiBase
                     // 视觉上就是在就地改它的框。
                     // 仓库属于其他维度（换维度后旧坐标）时不带旧 world 初始角点
                     BlockPos[] initial = this.parent.initialCornersForSelection();
-                    this.parent.selectorTransition = true;
                     StagingAreaSelector.getInstance().start(this.parent, this.parent,
                             this.parent.name, initial[0], initial[1],
                             StagingAreaSelector.TargetType.WAREHOUSE, null, this.parent.warehouseId);
