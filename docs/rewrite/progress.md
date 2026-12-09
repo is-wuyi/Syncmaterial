@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-09 |
-| 当前阶段 | 0.4.0-beta.11 跨维度取货与线框真实证据本地及验证CI通过，主开发分支集成与CI待完成；WP10放行边界仍待复核，WP10／WP11未开始 |
+| 当前阶段 | 0.4.0-beta.11 跨维度取货与线框真实证据本地、验证CI及主开发分支CI全部通过；WP10放行边界仍待复核，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
-| 最新实现提交 | [`fdfb5ad`](https://github.com/is-wuyi/Syncmaterial/commit/fdfb5ad)：0.4.0-beta.11跨维度取货与线框真实验收，[验证CI 48247406962](https://github.com/is-wuyi/Syncmaterial/actions/runs/48247406962)9项测试／汇总全成功，demo-pages按分支规则跳过 |
+| 最新实现提交 | [`fdfb5ad`](https://github.com/is-wuyi/Syncmaterial/commit/fdfb5ad)：0.4.0-beta.11跨维度取货与线框真实验收，[验证CI 48247406962](https://github.com/is-wuyi/Syncmaterial/actions/runs/48247406962)9项测试／汇总全成功；[主分支CI 48250504149](https://github.com/is-wuyi/Syncmaterial/actions/runs/48250504149)含离线演示全部10项成功 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.11本地完整验收及验证CI通过，主开发分支集成与CI待完成；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.11本地完整验收、验证CI及主开发分支CI全部通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 完成beta.11主开发分支CI与离线演示；随后处理订阅等待数量／TTL决策及WP9实际维护项 |
-| 当前阻塞 | beta.11主开发分支集成与CI待完成；不授权WP10退场或默认后端切换 |
-| 发布状态 | 0.4.0-beta.11本地完整验收及验证CI通过，主开发分支集成待完成；未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 确认订阅等待数量／TTL规则并处理WP9删除回收、广播放大等实际维护项；WP10另行整体复核 |
+| 当前阻塞 | 本批无交付阻塞；其余WP9／WP10工作另行制定范围，不授权WP10退场或默认后端切换 |
+| 发布状态 | 0.4.0-beta.11已提交、集成且完整CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -428,14 +428,14 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
-## 4U. beta.11跨维度取货与线框闭环（本地与验证CI通过，主分支集成待完成）
+## 4U. beta.11跨维度取货与线框闭环（本地与CI验收通过）
 
 本批补4P最后一项已登记的动态证据：同一Foundation项目在overworld与nether拥有不同备货区、仓库及容器，开启真实取货与线框后，以`ServerPlayer.teleportTo`实际换维度，验证旧投影失效、新视图代次、当前维度扫描／取货／线框恢复，以及旧世界事件不会污染新视图。不是只检查订阅数量或直接调用换维度方法。
 
 - **测试语义纠正**：`ProjectViewClient.setPickup`只控制`WAREHOUSE_CONTENTS`兴趣，不等于玩家实际开启取货模式。beta.10与beta.11真实场景均改用生产`GuiMaterialList.togglePickupMode()`，同时要求取货active、权威容器和渲染快照成立，避免“测试高亮”只测到后台投递。
 - **定向证据**：1.21.8先行Foundation客户端19／19实际START＋PASS；26.2当前候选Foundation客户端19／19及观察者单测通过。新`FoundationDimensionPickupClientGameTest`验证主世界16个石头→真实传送→下界32个石头及对应线框自动恢复，旧世界容器／线框不出现在当前维度；随后旧世界容器与chunk事件不能改变恢复后的视图代次或当前投影。快速过期撤销→恢复可能落在同一观察窗口，`ProjectViewClient`因此提供连接级、可注销的只读状态观察者，在生产协调器之后记录真实撤销，不替换网络receiver或依赖慢扫描；独立单测覆盖顺序与注销。编译期try资源警告已显式清理。
 - **最终本地验收**：2026-12-09最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，40分10秒退出0。严格守卫50／50通过，0警告／0缺证据／0失败；112项Python合同测试通过。shared 548项，平台1014／1014／1011项，每节点服务端41＋19、legacy客户端33＋Foundation客户端19，完整客户端共156项，缺依赖双后端全部通过；SpotBugs shared 0、平台各6且无新增。三个beta.11 jar版本、Java 65／65／69、shared／SQLite嵌套与测试隔离通过；新增跨维度类在三节点均实际START＋PASS。验证前后受控源码指纹一致：`88e4442e66b4919a7599ea5b90acdc0f4819be1fec2e027077303dcc06e8675d`。
-- **提交与线上验证**：实现`fdfb5ad`已提交并推送`validation/beta11-dimension-pickup`。[验证CI 48247406962](https://github.com/is-wuyi/Syncmaterial/actions/runs/48247406962)的preflight、shared、三节点platform/client与summary共9项全部成功，demo-pages按分支规则跳过。主开发分支集成与完整CI待完成。
+- **提交与线上验证**：实现`fdfb5ad`已提交并推送`validation/beta11-dimension-pickup`。[验证CI 48247406962](https://github.com/is-wuyi/Syncmaterial/actions/runs/48247406962)的preflight、shared、三节点platform/client与summary共9项全部成功，demo-pages按分支规则跳过。主工作区保留受保护未跟踪目录快进并推送`382a595`后，[主分支CI 48250504149](https://github.com/is-wuyi/Syncmaterial/actions/runs/48250504149)10项全部成功。完整[离线演示](https://is-wuyi.github.io/Syncmaterial/demos/48250504149/)为1.21.8 legacy 33／33 PASS，commit与mod版本正确；234.459秒原始／标注MP4和GIF均Range读取206，完整SHA-256与manifest匹配。范围不扩张为WP10放行、旧实现退场或默认后端切换。
 - **当前边界**：本批交付真实证据、可注销状态观察者与测试语义强化；验证CI与主开发分支集成尚待完成。协议5、最低兼容1、schema3、默认legacy不变，不进入WP10。
 
 ## 4T. beta.10协议5取货过期撤销与恢复（本地与CI验收通过）
