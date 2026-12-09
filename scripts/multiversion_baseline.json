@@ -471,7 +471,7 @@
   },
   "client_entries_expected": {
     "syncmaterial-test": 33,
-    "syncmaterial-foundation-test": 18,
+    "syncmaterial-foundation-test": 19,
     "syncmaterial-optional-test": 1
   },
   "test_mods": {
@@ -483,7 +483,7 @@
     "syncmaterial-foundation-test": {
       "resources": "src/foundationtest/resources/fabric.mod.json",
       "server_methods_min": 19,
-      "client_entries_min": 18
+      "client_entries_min": 19
     },
     "syncmaterial-optional-test": {
       "resources": "src/optionaltest/resources/fabric.mod.json",

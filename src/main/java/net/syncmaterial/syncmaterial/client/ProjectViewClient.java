@@ -52,6 +52,7 @@ public final class ProjectViewClient {
     private Consumer<ProjectViewS2CPacket> operationListener = packet -> {};
     private Consumer<OperationTimeout> operationTimeoutListener = timeout -> {};
     private Consumer<ClientProjectViewStore> stateListener = store -> {};
+    private final List<Consumer<ClientProjectViewStore>> stateObservers = new ArrayList<>();
     private Consumer<ProjectViewScope> deletionListener = scope -> {};
     private Consumer<String> activeProjectListener = projectId -> {};
     private Consumer<ProjectViewS2CPacket> previewOpenedListener = packet -> {};
@@ -107,6 +108,19 @@ public final class ProjectViewClient {
 
     public void setStateListener(Consumer<ClientProjectViewStore> listener) {
         stateListener = Objects.requireNonNull(listener, "listener");
+    }
+
+    /** Connection-scoped read-only observer, called after the primary coordinator; close to unregister. */
+    public AutoCloseable addStateObserver(Consumer<ClientProjectViewStore> observer) {
+        stateObservers.add(Objects.requireNonNull(observer, "observer"));
+        return () -> stateObservers.remove(observer);
+    }
+
+    private void publishState(ClientProjectViewStore store) {
+        stateListener.accept(store);
+        for (Consumer<ClientProjectViewStore> observer : List.copyOf(stateObservers)) {
+            observer.accept(store);
+        }
     }
 
     public void setDeletionListener(Consumer<ProjectViewScope> listener) {
@@ -523,7 +537,7 @@ public final class ProjectViewClient {
         if (packet.result() == ProjectViewS2CPacket.Result.PROGRESS_PART) {
             ProjectViewAssembler.Outcome result = assembler.accept(connection, connectionGeneration, packet);
             if (result instanceof ProjectViewAssembler.Complete complete && target != null
-                    && target.store.install(complete.view())) stateListener.accept(target.store);
+                    && target.store.install(complete.view())) publishState(target.store);
             return;
         }
         if (target == null || !target.matches(packet.scope(), packet.viewId(), packet.generation())) return;
@@ -537,7 +551,7 @@ public final class ProjectViewClient {
             case DELETED -> delete(target, packet);
             default -> false;
         };
-        if (changed) stateListener.accept(target.store);
+        if (changed) publishState(target.store);
     }
 
     private boolean handlePreview(ProjectViewS2CPacket packet) {
@@ -761,7 +775,7 @@ public final class ProjectViewClient {
             ViewState target = view(timeout.viewId());
             if (target != null && target.store.error(target.scope, target.viewId,
                     target.generation, "progress fragment timeout")) {
-                stateListener.accept(target.store);
+                publishState(target.store);
             }
         }
         expireOperations();
@@ -926,6 +940,7 @@ public final class ProjectViewClient {
         setGlobalServerMask(0);
         pendingOpens.clear();
         pendingOperations.clear();
+        stateObservers.clear();
     }
 
     private void applyLease(ProjectInterestLeases.Change change) {

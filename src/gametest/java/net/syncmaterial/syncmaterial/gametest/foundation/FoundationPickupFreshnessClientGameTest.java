@@ -2,7 +2,9 @@ package net.syncmaterial.syncmaterial.gametest.foundation;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -39,6 +41,7 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
         String projectId = "foundation-pickup-freshness-" + UUID.randomUUID();
         try (var server = context.worldBuilder().createServer();
              var connection = server.connect()) {
+            Objects.requireNonNull(connection, "pickup freshness client connection");
             try {
                 waitFor(context, () -> context.computeOnClient(client ->
                         ClientProtocolState.isUsable()), "protocol handshake before project request");
@@ -67,8 +70,12 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                     FoundationAreaEvents.containerChanged(level, fixture.container());
                     return null;
                 });
-                context.runOnClient(client -> ProjectViewClient.current().orElseThrow()
-                        .setPickup(projectId, true));
+                context.runOnClient(client -> {
+                    GuiMaterialList gui = (GuiMaterialList) ClientScreenAccess.currentScreen(client);
+                    if (!gui.togglePickupMode()) {
+                        throw new AssertionError("Unable to enable the real pickup mode");
+                    }
+                });
                 waitFor(context, () -> context.computeOnClient(client ->
                         ProjectViewClient.current().flatMap(ProjectViewClient::projectStore)
                                 .map(store -> store.warehouseUnavailable()
@@ -78,30 +85,32 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                         "automatic retry after scanner recovery without another user action");
 
                 // A later dirty interval must remove the previous highlighter immediately,
-                // not retain it until a newer COMPLETE arrives.
-                server.computeOnServer(instance -> {
-                    var level = instance.getPlayerList().getPlayers().get(0).level();
-                    ((Container) level.getBlockEntity(fixture.container())).setItem(0,
-                            new ItemStack(Items.STONE, 32));
-                    FoundationAreaEvents.containerChanged(level, fixture.container());
-                    return null;
-                });
-                waitFor(context, () -> context.computeOnClient(client -> {
-                    if (!StagingAreaRenderer.getInstance().getWarehouseContainers().isEmpty()) {
-                        return false;
-                    }
-                    if (!(ClientScreenAccess.currentScreen(client) instanceof GuiMaterialList gui)) {
-                        return false;
-                    }
-                    return gui.getMaterialList().getMaterialsAll().stream().anyMatch(entry ->
-                            entry.getWarehouseCount() == 24)
-                            && !gui.getFreshnessWarnings().isEmpty();
-                }), "withdraw stale highlight while retaining last-known material observation");
-                waitFor(context, () -> hasContainerCount(projectId, 32),
-                        "fresh highlighter after a later scan");
+                // not retain it until a newer COMPLETE arrives. Observe the actual failed
+                // completion instead of assuming a slow scanner leaves a polling window.
+                try (WithdrawalObserver withdrew = observeWithdrawal(projectId)) {
+                    server.computeOnServer(instance -> {
+                        var level = instance.getPlayerList().getPlayers().get(0).level();
+                        ((Container) level.getBlockEntity(fixture.container())).setItem(0,
+                                new ItemStack(Items.STONE, 32));
+                        FoundationAreaEvents.containerChanged(level, fixture.container());
+                        return null;
+                    });
+                    waitFor(context, () -> context.computeOnClient(client -> {
+                        if (!withdrew.isWithdrawn()) return false;
+                        if (!(ClientScreenAccess.currentScreen(client) instanceof GuiMaterialList gui)) {
+                            return false;
+                        }
+                        return gui.getMaterialList().getMaterialsAll().stream().anyMatch(entry ->
+                                entry.getWarehouseCount() == 24)
+                                && !gui.getFreshnessWarnings().isEmpty();
+                    }), "withdraw stale highlight while retaining last-known material observation");
+                    waitFor(context, () -> hasContainerCount(projectId, 32),
+                            "fresh highlighter after a later scan");
+                }
             } finally {
                 context.runOnClient(client -> {
                     ProjectViewClient.current().ifPresent(view -> view.setPickup(projectId, false));
+                    net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().setActive(false);
                     InventoryWatcher.clearContext();
                 });
                 server.computeOnServer(instance -> {
@@ -136,7 +145,39 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
         });
     }
 
+    /** Observes the real post-coordinator withdrawal without replacing any production listener. */
+    private static WithdrawalObserver observeWithdrawal(String projectId) {
+        AtomicBoolean withdrew = new AtomicBoolean();
+        AutoCloseable registration = ProjectViewClient.current().orElseThrow().addStateObserver(store -> {
+            if (store.scope() != null && projectId.equals(store.scope().projectId())
+                    && store.warehouseUnavailable()
+                    && StagingAreaRenderer.getInstance().getWarehouseContainers().isEmpty()) {
+                withdrew.set(true);
+            }
+        });
+        return new WithdrawalObserver(withdrew, registration);
+    }
+
+    private record WithdrawalObserver(AtomicBoolean withdrew, AutoCloseable registration)
+            implements AutoCloseable {
+        private boolean isWithdrawn() {
+            return withdrew.get();
+        }
+
+        @Override
+        public void close() {
+            try {
+                registration.close();
+            } catch (Exception failure) {
+                throw new AssertionError("Unable to unregister pickup state observer", failure);
+            }
+        }
+    }
+
     private static boolean hasContainerCount(String projectId, long count) {
+        if (!net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive()) {
+            return false;
+        }
         return ProjectViewClient.current().flatMap(ProjectViewClient::projectStore)
                 .map(store -> store.scope() != null && projectId.equals(store.scope().projectId())
                         && !store.warehouseUnavailable() && store.hasWarehouseSnapshot()

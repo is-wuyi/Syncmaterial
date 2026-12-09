@@ -489,6 +489,22 @@ class ProjectViewClientTest {
     }
 
     @Test
+    void stateObserverRunsAfterPrimaryAndCanBeUnregistered() throws Exception {
+        ProjectViewCommandC2SPacket initial = openProjectWithPickup();
+        List<String> calls = new ArrayList<>();
+        client.setStateListener(store -> calls.add("primary"));
+        AutoCloseable registration = client.addStateObserver(store -> calls.add("observer"));
+
+        unavailable(initial, 1);
+        assertEquals(List.of("primary", "observer"), calls);
+
+        registration.close();
+        unavailable(initial, 2);
+        assertEquals(List.of("primary", "observer", "primary"), calls,
+                "a closed observer must not receive later connection states");
+    }
+
+    @Test
     void unavailableWarehouseRefreshesProjectAndStopsAfterFreshComplete() {
         ProjectViewCommandC2SPacket initial = openProjectWithPickup();
         unavailable(initial, 1);
