@@ -481,7 +481,7 @@ public class ModNetworkHandler {
         }
     }
 
-    static void handleMaterialStatsRequest(LegacyServerContext owner, MaterialStatsRequestC2SPacket payload,
+    public static void handleMaterialStatsRequest(LegacyServerContext owner, MaterialStatsRequestC2SPacket payload,
                                            ServerPlayer player, MinecraftServer server) {
         if (!LegacyNetworkDispatch.accepts(owner, player, server)) return;
 
@@ -576,6 +576,28 @@ public class ModNetworkHandler {
 
         String schematicId = payload.schematicId();
         SyncMaterial.LOGGER.debug("收到玩家 {} 的原理图 {} 协作状态查询请求", player.getName().getString(), schematicId);
+        var presence = owner.queryService().schematicPresence(schematicId);
+        if (presence.isEmpty()) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.literal("原理图信息读取失败，请稍后重试"));
+            return;
+        }
+        if (!presence.get()) {
+            var admission = owner.subscriptions().awaitMaterials(player, schematicId);
+            if (admission == net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions
+                    .Admission.LIMIT_REACHED) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "等待导入的原理图已达到 8 份上限，请先关闭不再需要的等待项"));
+                sendWarehouseAreasTo(owner, player);
+                return;
+            }
+            if (admission == net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions.Admission.NEW) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "原理图尚未导入，将等待 30 秒；重复查询会刷新等待时间"));
+            }
+            sendWarehouseAreasTo(owner, player);
+            return;
+        }
+        owner.subscriptions().materialReady(player, schematicId);
         owner.subscriptions().subscribeMaterials(player, schematicId);
         var collaboration = owner.collaboration();
         if (collaboration == null) return;
@@ -587,10 +609,38 @@ public class ModNetworkHandler {
         sendWarehouseAreasTo(owner, player);
     }
 
+    /** Delivers real material data to waiters after an accepted ingest publication. */
+    public static void deliverPendingMaterial(LegacyServerContext owner, String schematicId) {
+        for (var player : owner.subscriptions().pendingMaterialPlayers(schematicId)) {
+            owner.subscriptions().subscribeMaterials(player, schematicId);
+            owner.subscriptions().materialReady(player, schematicId);
+            handleMaterialStatsRequest(owner, new MaterialStatsRequestC2SPacket(schematicId), player, owner.server());
+        }
+    }
+
+    /** Removes expired waits and notifies only players still connected to this context. */
+    public static void expireMaterialWaits(LegacyServerContext owner) {
+        for (var expiry : owner.subscriptions().expireMaterials()) {
+            var presence = owner.queryService().schematicPresence(expiry.projectId());
+            if (presence.isPresent() && presence.get()) {
+                deliverPendingMaterial(owner, expiry.projectId());
+                continue;
+            }
+            owner.subscriptions().closeMaterialWait(expiry.owner(), expiry.projectId());
+            if (owner.server().getPlayerList().getPlayers().contains(expiry.owner())) {
+                expiry.owner().sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        presence.isEmpty() ? "原理图 " + expiry.projectId() + " 读取失败，已取消等待"
+                                : "原理图 " + expiry.projectId() + " 等待导入已超过 30 秒，已取消等待"));
+                sendWarehouseAreasTo(owner, expiry.owner());
+            }
+        }
+    }
+
     static void handleMaterialListClose(LegacyServerContext owner, MaterialListCloseC2SPacket payload,
                                         ServerPlayer player) {
         if (!LegacyNetworkDispatch.accepts(owner, player)) return;
 
+        owner.subscriptions().closeMaterialWait(player, payload.schematicId());
         owner.subscriptions().unsubscribeMaterials(player, payload.schematicId());
         sendWarehouseAreasTo(owner, player);
     }

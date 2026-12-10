@@ -30,6 +30,9 @@ import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
 public final class FoundationNetworkAdapter {
     private static final Map<ServerRuntime, FoundationDeliveryTracker> DELIVERIES = new ConcurrentHashMap<>();
+    private static final Map<ServerRuntime, Set<SnapshotRetry>> SNAPSHOT_RETRIES = new ConcurrentHashMap<>();
+
+    private record SnapshotRetry(FoundationDeliveryTracker.ProjectToken token) {}
 
     private FoundationNetworkAdapter() {}
 
@@ -67,6 +70,7 @@ public final class FoundationNetworkAdapter {
                     List<MaterialEntry> materials = materialEntries(project);
                     List<CollaborationStatusS2CPacket> statuses = statuses(runtime, data);
                     runtime.subscribe(token.playerId(), project.id());
+                    delivery(runtime).materialReady(token.playerId(), connection, project.id());
                     send(current, new MaterialStatsResponseS2CPacket(project.id(), project.name(), materials,
                             isOwner, mainOwner, data.team().owner().name(), data.team().deputyNames(), data.team().allowSelfClaim()));
                     FoundationTeamNetworkAdapter.sendInitialTeam(runtime, current, data.team(), data.teamSequence());
@@ -92,7 +96,6 @@ public final class FoundationNetworkAdapter {
             if (!allowed(context.player(), request.schematicId())) return;
             ServerRuntime runtime = ServerRuntimeRegistry.get(context.server());
             if (runtime == null) return;
-            runtime.subscribe(context.player().getUUID(), request.schematicId());
             sendSnapshot(context.server(), runtime, request.schematicId(), context.player());
         });
 
@@ -245,8 +248,16 @@ public final class FoundationNetworkAdapter {
         Set<UUID> subscribers = runtime.subscribers(projectId);
         Set<FoundationDeliveryTracker.WarehouseSubscription> warehouseSubscriptions =
                 tracker.warehouseSubscriptions(projectId);
-        if (subscribers.isEmpty() && warehouseSubscriptions.isEmpty()) return;
+        var pending = tracker.pendingMaterialPlayers(projectId);
+        if (subscribers.isEmpty() && warehouseSubscriptions.isEmpty() && pending.isEmpty()) return;
         Map<UUID, FoundationDeliveryTracker.ProjectToken> tokens = new HashMap<>();
+        Map<FoundationDeliveryTracker.MaterialWaiter, FoundationDeliveryTracker.ProjectToken> pendingTokens =
+                new HashMap<>();
+        for (var waiter : pending) {
+            if (waiter.connection() == runtime.connection(waiter.playerId()) && waiter.connection() > 0) {
+                pendingTokens.put(waiter, tracker.beginProject(waiter.playerId(), waiter.connection(), projectId, false));
+            }
+        }
         Set<UUID> offlineAtCapture = new HashSet<>();
         for (UUID playerId : subscribers) {
             long connection = runtime.connection(playerId);
@@ -260,13 +271,13 @@ public final class FoundationNetworkAdapter {
             boolean deleted = error == null && data != null && data.isEmpty();
             for (var token : tokens.values()) {
                 ServerPlayer player = currentPlayer(server, runtime, token.playerId(), token.connection());
-                if (player == null || !runtime.subscribers(projectId).contains(token.playerId())
-                        || !tracker.acceptProject(token)) continue;
+                if (player == null || !runtime.subscribers(projectId).contains(token.playerId())) continue;
                 if (error != null) {
-                    failed(player, error);
+                    if (tracker.acceptPendingProject(token)) failed(player, error);
                     continue;
                 }
                 if (deleted) {
+                    if (!tracker.acceptPendingProject(token)) continue;
                     send(player, new StagingAreaConfigResponseS2CPacket("SCHEMATIC_DELETED", projectId, "", true, "", List.of()));
                     tracker.forgetProject(token.playerId(), token.connection(), projectId);
                     runtime.unsubscribe(token.playerId(), projectId);
@@ -274,11 +285,32 @@ public final class FoundationNetworkAdapter {
                     FoundationAreaNetworkAdapter.refreshWarehouseAreas(server, runtime, player);
                     continue;
                 }
+                if (tracker.isOpeningFenceBlocked(token)) {
+                    runtime.requestBroadcast(projectId);
+                    continue;
+                }
+                if (!tracker.acceptProject(token)) continue;
                 try {
                     deliverUpdate(runtime, player, data.get(), token);
                     if (tracker.hasWarehouseSubscription(token.playerId(), token.connection(), projectId)) {
                         FoundationAreaNetworkAdapter.sendWarehouseContainers(server, runtime, player);
                     }
+                } catch (IllegalArgumentException | StaleMaterialSnapshotException limit) {
+                    failed(player, limit);
+                }
+            }
+            for (var token : pendingTokens.values()) {
+                ServerPlayer player = currentPlayer(server, runtime, token.playerId(), token.connection());
+                if (player == null || error != null || data.isEmpty()
+                        || !tracker.isMaterialPending(token.playerId(), token.connection(), projectId)) continue;
+                if (tracker.isOpeningFenceBlocked(token)) {
+                    runtime.requestBroadcast(projectId);
+                    continue;
+                }
+                if (!tracker.acceptProject(token)) continue;
+                runtime.subscribe(token.playerId(), projectId);
+                try {
+                    deliverUpdate(runtime, player, data.get(), token);
                 } catch (IllegalArgumentException | StaleMaterialSnapshotException limit) {
                     failed(player, limit);
                 }
@@ -304,6 +336,7 @@ public final class FoundationNetworkAdapter {
     private static void deliverUpdate(ServerRuntime runtime, ServerPlayer player, ProjectData data,
                                       FoundationDeliveryTracker.ProjectToken token) {
         ProjectSnapshot project = data.project();
+        delivery(runtime).materialReady(player.getUUID(), token.connection(), project.id());
         if (!runtime.isMaterialSnapshotCurrent(project)) throw new StaleMaterialSnapshotException();
         List<MaterialEntry> entries = materialEntries(project);
         var revision = runtime.catalogs().changed(token.playerId(), token.connection(), project);
@@ -319,21 +352,82 @@ public final class FoundationNetworkAdapter {
         if (current.isPresent()) sendInventory(runtime, player, data, current.getAsLong(), token.sequence());
     }
 
+    private static void retrySnapshotLater(ServerRuntime runtime,
+            FoundationDeliveryTracker.ProjectToken token) {
+        SNAPSHOT_RETRIES.computeIfAbsent(runtime, ignored -> ConcurrentHashMap.newKeySet())
+                .add(new SnapshotRetry(token));
+    }
+
+    private static void retrySnapshots(MinecraftServer server, ServerRuntime runtime) {
+        Set<SnapshotRetry> retries = SNAPSHOT_RETRIES.get(runtime);
+        if (retries == null) return;
+        for (SnapshotRetry retry : Set.copyOf(retries)) {
+            var token = retry.token();
+            if (token.connection() != runtime.connection(token.playerId())) {
+                retries.remove(retry);
+                continue;
+            }
+            if (delivery(runtime).isOpeningFenceBlocked(token)) continue;
+            ServerPlayer player = currentPlayer(server, runtime, token.playerId(), token.connection());
+            if (player == null) {
+                retries.remove(retry);
+                continue;
+            }
+            retries.remove(retry);
+            sendSnapshot(server, runtime, token.projectId(), player, token);
+        }
+    }
+
     private static void sendSnapshot(MinecraftServer server, ServerRuntime runtime, String projectId, ServerPlayer player) {
         long connection = runtime.connection(player.getUUID());
         if (connection == 0) return;
-        var token = delivery(runtime).beginProject(player.getUUID(), connection, projectId, false);
+        sendSnapshot(server, runtime, projectId, player,
+                delivery(runtime).beginProject(player.getUUID(), connection, projectId, false));
+    }
+
+    private static void sendSnapshot(MinecraftServer server, ServerRuntime runtime, String projectId,
+            ServerPlayer player, FoundationDeliveryTracker.ProjectToken token) {
+        long connection = token.connection();
         read(runtime, projectId).whenComplete((data, error) -> execute(server, runtime, () -> {
             ServerPlayer current = currentPlayer(server, runtime, token.playerId(), connection);
-            if (current == null || !runtime.subscribers(projectId).contains(token.playerId())
-                    || !delivery(runtime).acceptProject(token)) return;
-            if (error != null) failed(current, error);
-            else if (data.isPresent()) {
+            if (current == null) return;
+            if (error != null) {
+                if (delivery(runtime).acceptPendingProject(token)) failed(current, error);
+                return;
+            }
+            if (data.isPresent()) {
+                if (delivery(runtime).isOpeningFenceBlocked(token)) {
+                    retrySnapshotLater(runtime, token);
+                    return;
+                }
+                if (!delivery(runtime).acceptProject(token)) return;
+                runtime.subscribe(token.playerId(), projectId);
                 try {
                     deliverUpdate(runtime, current, data.get(), token);
                 } catch (IllegalArgumentException | StaleMaterialSnapshotException limit) {
                     failed(current, limit);
                 }
+                return;
+            }
+            var admission = delivery(runtime).awaitMaterials(token.playerId(), connection, projectId, System.nanoTime());
+            if (admission == net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions
+                    .Admission.LIMIT_REACHED) {
+                delivery(runtime).forgetProject(token.playerId(), connection, projectId);
+                current.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "等待导入的原理图已达到 8 份上限，请先关闭不再需要的等待项"));
+                return;
+            }
+            if (!delivery(runtime).acceptPendingProject(token)) {
+                if (admission == net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions
+                        .Admission.NEW) {
+                    delivery(runtime).cancelMaterialWait(new FoundationDeliveryTracker.MaterialWaiter(
+                            token.playerId(), connection), projectId);
+                }
+                return;
+            }
+            if (admission == net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions.Admission.NEW) {
+                current.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "原理图尚未导入，将等待 30 秒；重复查询会刷新等待时间"));
             }
         }));
     }
@@ -351,13 +445,60 @@ public final class FoundationNetworkAdapter {
         }
     }
 
+    /** Re-checks expired waits before delivering or timing them out, never treating absence as deletion. */
+    public static void tick(MinecraftServer server, ServerRuntime runtime) {
+        if (runtime == null || !runtime.isOpen()) return;
+        retrySnapshots(server, runtime);
+        if (!delivery(runtime).materialExpiryTick()) return;
+        for (var expiry : delivery(runtime).expireMaterials(System.nanoTime())) {
+            var waiter = expiry.owner();
+            String projectId = expiry.projectId();
+            if (waiter.connection() != runtime.connection(waiter.playerId())) {
+                delivery(runtime).cancelMaterialWait(waiter, projectId);
+                continue;
+            }
+            var token = delivery(runtime).beginProject(waiter.playerId(), waiter.connection(), projectId, false);
+            read(runtime, projectId).whenComplete((data, error) -> execute(server, runtime, () -> {
+                ServerPlayer current = currentPlayer(server, runtime, waiter.playerId(), waiter.connection());
+                if (current == null || !delivery(runtime).isMaterialPending(
+                        waiter.playerId(), waiter.connection(), projectId)) return;
+                if (error != null) {
+                    if (delivery(runtime).acceptPendingProject(token)) {
+                        failed(current, error);
+                        delivery(runtime).forgetProject(waiter.playerId(), waiter.connection(), projectId);
+                    }
+                    return;
+                }
+                if (data.isPresent()) {
+                    if (!delivery(runtime).acceptProject(token)) return;
+                    runtime.subscribe(waiter.playerId(), projectId);
+                    try {
+                        deliverUpdate(runtime, current, data.get(), token);
+                    } catch (IllegalArgumentException | StaleMaterialSnapshotException limit) {
+                        failed(current, limit);
+                    }
+                    return;
+                }
+                if (!delivery(runtime).acceptPendingProject(token)) return;
+                delivery(runtime).forgetProject(waiter.playerId(), waiter.connection(), projectId);
+                current.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "原理图 " + projectId + " 等待导入已超过 30 秒，已取消等待"));
+                FoundationAreaNetworkAdapter.refreshWarehouseAreas(server, runtime, current);
+                FoundationAreaNetworkAdapter.sendWarehouseContainers(server, runtime, current);
+            }));
+        }
+    }
+
     /** Explicit runtime close hook; delivery state must not depend on garbage collection. */
     public static void close(ServerRuntime runtime) {
-        if (runtime != null) DELIVERIES.remove(runtime);
+        if (runtime != null) {
+            DELIVERIES.remove(runtime);
+            SNAPSHOT_RETRIES.remove(runtime);
+        }
     }
 
     public static void onPlayerDisconnect(ServerRuntime runtime, UUID playerId) {
-        delivery(runtime).disconnected(playerId);
+        delivery(runtime).disconnected(playerId, runtime.connection(playerId));
     }
 
     static synchronized FoundationDeliveryTracker delivery(ServerRuntime runtime) {

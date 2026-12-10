@@ -135,6 +135,32 @@ class FoundationDeliveryTrackerTest {
     }
 
     @Test
+    void canceledOpeningReleasesFenceWithoutDeliveringItself() {
+        var opening = tracker.beginProject(player, 1, PROJECT, true);
+        tracker.forgetProject(player, 1, PROJECT);
+
+        assertFalse(tracker.acceptProject(opening), "canceled opening must not deliver its own stale data");
+        assertTrue(tracker.acceptProject(tracker.beginProject(player, 1, "later", false)),
+                "closing an opening must release later project delivery");
+    }
+
+    @Test
+    void projectFencesExpireWithoutRejectingNewProjects() {
+        var expired = tracker.beginProject(player, 1, "expired", false, 0L);
+        assertFalse(tracker.acceptProject(expired));
+        for (int index = 0; index < 17; index++) {
+            var token = tracker.beginProject(player, 1, "project-" + index, false, Long.MAX_VALUE);
+            assertTrue(tracker.acceptProject(token), "project count must not impose a permanent limit");
+        }
+        assertEquals(17, tracker.projectFenceCount(player));
+
+        tracker.expireProjectFences(player, Long.MAX_VALUE);
+
+        assertEquals(0, tracker.projectFenceCount(player));
+        assertTrue(tracker.acceptProject(tracker.beginProject(player, 1, "fresh", false, Long.MAX_VALUE)));
+    }
+
+    @Test
     void warehouseRevisionSkipsDeliveredAndPendingDuplicates() {
         var first = tracker.beginWarehouseRevision(view(1, 1, 1), 5, false);
         assertNotNull(first);

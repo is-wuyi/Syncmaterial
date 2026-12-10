@@ -8,17 +8,17 @@
 
 | 项目 | 状态 |
 |---|---|
-| 最近核对日期 | 2026-12-09 |
-| 当前阶段 | 0.4.0-beta.11 跨维度取货与线框真实证据本地、验证CI及主开发分支CI全部通过；WP10放行边界仍待复核，WP10／WP11未开始 |
+| 最近核对日期 | 2026-12-10 |
+| 当前阶段 | 0.4.0-beta.12 缺失原理图等待资源边界本地三节点完整验收通过，验证CI待完成；WP10放行边界仍待复核，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
 | 最新实现提交 | [`fdfb5ad`](https://github.com/is-wuyi/Syncmaterial/commit/fdfb5ad)：0.4.0-beta.11跨维度取货与线框真实验收，[验证CI 48247406962](https://github.com/is-wuyi/Syncmaterial/actions/runs/48247406962)9项测试／汇总全成功；[主分支CI 48250504149](https://github.com/is-wuyi/Syncmaterial/actions/runs/48250504149)含离线演示全部10项成功 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.11本地完整验收、验证CI及主开发分支CI全部通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.12本地三节点完整验收通过，验证CI待完成；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 确认订阅等待数量／TTL规则并处理WP9删除回收、广播放大等实际维护项；WP10另行整体复核 |
-| 当前阻塞 | 本批无交付阻塞；其余WP9／WP10工作另行制定范围，不授权WP10退场或默认后端切换 |
-| 发布状态 | 0.4.0-beta.11已提交、集成且完整CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 完成beta.12验证CI与受控集成；随后处理WP9删除回收、广播放大等实际维护项 |
+| 当前阻塞 | beta.12验证CI与集成待完成；不授权WP10退场或默认后端切换 |
+| 发布状态 | 0.4.0-beta.12本地完整验收通过，待提交及线上验收；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -428,6 +428,17 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
+## 4V. beta.12缺失原理图等待资源边界（本地完整验收通过，验证CI待完成）
+
+2026-12-10用户确认：服务器尚无材料记录的原理图ID，每个连接最多等待8份、30秒，重复有效查询刷新等待；已有材料记录不占额度。等待出现即转为正常订阅，超时、超限、主动关闭和断线均清理。冻结包结构与协议5不变。
+
+- **统一状态机**：shared`PendingProjectSubscriptions`负责去重、8份上限、30秒TTL和到期预览。等待者不进入正常材料订阅集合；两后端导入时定向唤醒并发送真实材料数据，读取失败与不存在分开，不把缺失当成`SCHEMATIC_DELETED`。到期先复查，已出现则交付，仍缺失才取消。
+- **连接与opening围栏**：Foundation等待记录同时包含UUID与connection，断开、替换和到期按代次隔离。被打断的opening本身仍不交付，但精确latest opening会推进`acceptedOpening`，避免后续项目永久阻塞；等待／取消使用独立pending fence，不被其他opening静默吞掉。
+- **资源与误删边界**：fence与token使用60秒有效期，过期自动清理，不设置永久项目数量上限，不淘汰其他在途项目。被opening阻塞的查询保存原始`ProjectToken`，解除后按原代次重试，close/delete后旧token失效，不能复活订阅；广播在解除后重试，删除通知走pending fence。等待超时／超限不再调用`runtime.unsubscribe`或删除legacy正常订阅；legacy同样只在导入转正时加入正常订阅。
+- **真实回归**：shared覆盖8份、刷新、TTL、到期、关闭与删除隔离；Foundation覆盖等待者断线不触发删除、opening打断后恢复、在途opening下缺失查询、缺失读在途关闭、pending-only广播唤醒、opening完成后查询重试、close后重试不得复活、较旧重试不得取消较新等待、删除不被无关opening阻塞、旧连接到期隔离、60秒fence过期清理且无永久数量上限；legacy覆盖正常订阅保留、真实超时消息、存在性复查与导入后`MaterialStatsResponse`。定向测试与SpotBugs检查通过。
+- **最终本地验收**：2026-12-10最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，40分整退出0。严格守卫50／50通过，0警告／0缺证据／0失败；112项Python合同测试通过。shared 551项，平台1037／1037／1034项，每节点服务端41＋19、legacy客户端33＋Foundation客户端19，完整客户端共156项，缺依赖双后端全部通过；SpotBugs shared 0、平台各6且无新增。三个beta.12 jar版本、Java 65／65／69、shared／SQLite嵌套与测试隔离通过；验证前后受控源码指纹一致：`b5ef067192faa17773b2d866d3d598120746c9cbb0ba08771747d164bcbc40b0`。
+- **边界**：等待仅针对旧`QueryMaterialStatus`缺失原理图路径，协议5视图已有独立8 scope上限；不扩展旧协议兼容工作，不进入WP10，不切默认后端。验证CI与主开发分支集成尚待完成。
+
 ## 4U. beta.11跨维度取货与线框闭环（本地与CI验收通过）
 
 本批补4P最后一项已登记的动态证据：同一Foundation项目在overworld与nether拥有不同备货区、仓库及容器，开启真实取货与线框后，以`ServerPlayer.teleportTo`实际换维度，验证旧投影失效、新视图代次、当前维度扫描／取货／线框恢复，以及旧世界事件不会污染新视图。不是只检查订阅数量或直接调用换维度方法。
@@ -542,7 +553,7 @@ beta.9交付后复核beta.8的取货新鲜度边界：服务端虽拒绝将未�
 - beta.8已交付同名自动序号与服务端取货新鲜度检查；beta.9已交付真实仓库／备货区GUI CRUD、真断线与同存档重开，beta.10又修复选区中临时打开其他界面的租约释放问题。
 - beta.10已交付取货失败完成边界、最近观测与高亮分离、单事务容器／新鲜度读取、受控恢复及跨线程安全状态；本地与验证／主分支CI通过。旧接收逻辑对失败完成边界按空快照撤高亮，未新增协议枚举、字段或版本号。
 - beta.11三节点真实场景已补协议5跨维度取货／线框重订阅与旧世界事件隔离，每节点Foundation客户端19／19通过。至此4P登记的动态证据已按各自范围完成，WP10仍需整体复核，不能写成已放行。
-- `QueryMaterialStatus`等待导入的订阅数量／TTL仍是独立资源决策；删除容器回收与广播放大属于WP9维护项。旧协议历史行为仍按用户定案留到稳定版后的兼容批次，不混入当前清单。
+- `QueryMaterialStatus`等待导入已由用户定案为每连接8份／30秒，beta.12本地三节点完整验收通过，线上验收另行记录；删除容器回收与广播放大属于WP9维护项。旧协议历史行为仍按用户定案留到稳定版后的兼容批次，不混入当前清单。
 
 ## 5. 已确认决策
 

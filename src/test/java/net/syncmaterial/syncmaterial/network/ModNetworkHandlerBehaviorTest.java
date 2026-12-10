@@ -60,6 +60,7 @@ class ModNetworkHandlerBehaviorTest {
         cm = support.collaboration;
         manager = support.staging;
         when(cm.getAllMaterialIds(anyString())).thenReturn(List.of(1, 2, 3, 42));
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.of(true));
         support.handshake();
 
         networkingMock = mockStatic(ServerPlayNetworking.class);
@@ -505,6 +506,96 @@ class ModNetworkHandlerBehaviorTest {
         networkingMock.verify(() -> ServerPlayNetworking.send(eq(player), captor.capture()));
         assertEquals(2, captor.getValue().warehouses().size(), "全部仓库都要下发");
         assertEquals(List.of(3), captor.getValue().referencedIds());
+    }
+
+    @Test
+    void missingProjectQueryIsCappedAtEightAndRefreshesExistingWait() {
+        owner.subscriptions().subscribeMaterials(player, "existing-normal");
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.of(false));
+        for (int index = 0; index < 8; index++) {
+            ModNetworkHandler.handleQueryMaterialStatus(owner,
+                    new QueryMaterialStatusC2SPacket("missing-" + index), player);
+        }
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-0"), player);
+        assertEquals(8, owner.subscriptions().pendingMaterialCount(player));
+
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-overflow"), player);
+
+        assertEquals(8, owner.subscriptions().pendingMaterialCount(player));
+        assertTrue(owner.subscriptions().materialSubscribers("existing-normal").contains(player));
+        verify(player).sendSystemMessage(argThat(message -> message.getString().contains("8 份上限")));
+    }
+
+    @Test
+    void missingProjectWaitTimesOutWithRealMessageAndCleanup() {
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.of(false));
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-timeout"), player);
+        owner.subscriptions().awaitMaterials(player, "missing-timeout", Long.MIN_VALUE);
+
+        ModNetworkHandler.expireMaterialWaits(owner);
+
+        assertEquals(0, owner.subscriptions().pendingMaterialCount(player));
+        assertTrue(owner.subscriptions().materialSubscribers("missing-timeout").isEmpty());
+        verify(player).sendSystemMessage(argThat(message -> message.getString().contains("超过 30 秒")));
+    }
+
+    @Test
+    void expiredWaitRechecksPresenceAndDeliversInsteadOfTimingOut() {
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.of(false));
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-recheck"), player);
+        owner.subscriptions().awaitMaterials(player, "missing-recheck", Long.MIN_VALUE);
+        when(queryService.schematicPresence("missing-recheck")).thenReturn(Optional.of(true));
+
+        ModNetworkHandler.expireMaterialWaits(owner);
+
+        assertEquals(0, owner.subscriptions().pendingMaterialCount(player));
+        assertEquals("missing-recheck", lastPacketOfType(MaterialStatsResponseS2CPacket.class).schematicId());
+        verify(player, never()).sendSystemMessage(argThat(message -> message.getString().contains("超过 30 秒")));
+    }
+
+    @Test
+    void missingProjectCloseAndDisconnectBothCancelWait() {
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.of(false));
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-close"), player);
+        ModNetworkHandler.handleMaterialListClose(owner,
+                new MaterialListCloseC2SPacket("missing-close"), player);
+        assertEquals(0, owner.subscriptions().pendingMaterialCount(player));
+
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-disconnect"), player);
+        ModNetworkHandler.onPlayerDisconnect(player);
+        assertEquals(0, owner.subscriptions().pendingMaterialCount(player));
+    }
+
+    @Test
+    void presenceReadFailureDoesNotCreateWait() {
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.empty());
+
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-read-error"), player);
+
+        assertEquals(0, owner.subscriptions().pendingMaterialCount(player));
+        assertTrue(owner.subscriptions().materialSubscribers("missing-read-error").isEmpty());
+        verify(player).sendSystemMessage(argThat(message -> message.getString().contains("读取失败")));
+    }
+
+    @Test
+    void materialImportPromotesWaitEvenBeforeAnyMaterialStatusExists() {
+        when(queryService.schematicPresence(anyString())).thenReturn(Optional.of(false));
+        ModNetworkHandler.handleQueryMaterialStatus(owner,
+                new QueryMaterialStatusC2SPacket("missing-import"), player);
+        when(queryService.schematicExists("missing-import")).thenReturn(true);
+
+        ModNetworkHandler.deliverPendingMaterial(owner, "missing-import");
+
+        assertEquals(0, owner.subscriptions().pendingMaterialCount(player));
+        assertEquals("missing-import", lastPacketOfType(MaterialStatsResponseS2CPacket.class).schematicId());
+        verify(queryService).getMaterials("missing-import");
     }
 
     @Test

@@ -113,6 +113,7 @@ public class SyncMaterial implements ModInitializer {
             var runtime = net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry.get(server);
             if (runtime != null) {
                 runtime.tick();
+                net.syncmaterial.syncmaterial.network.FoundationNetworkAdapter.tick(server, runtime);
                 net.syncmaterial.syncmaterial.network.FoundationTeamNetworkAdapter.tick(server, runtime);
             }
         });

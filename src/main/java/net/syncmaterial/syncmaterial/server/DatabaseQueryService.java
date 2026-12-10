@@ -6,6 +6,7 @@ import net.syncmaterial.syncmaterial.SyncMaterial;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 数据库查询服务
@@ -67,14 +68,19 @@ public class DatabaseQueryService {
      * 检查原理图是否存在于数据库中
      */
     public boolean schematicExists(String schematicId) {
+        return schematicPresence(schematicId).orElse(false);
+    }
+
+    /** Empty means the existence check failed and must not create a missing-project wait. */
+    public Optional<Boolean> schematicPresence(String schematicId) {
         try (var qr = database.executeQuery(
                 "SELECT COUNT(*) as count FROM schematics WHERE id = ?",
                 schematicId
         )) {
-            return qr.next() && qr.getInt("count") > 0;
+            return Optional.of(qr.next() && qr.getInt("count") > 0);
         } catch (SQLException e) {
             SyncMaterial.LOGGER.error("检查原理图存在性失败: {}", schematicId, e);
-            return false;
+            return Optional.empty();
         }
     }
 

@@ -2,13 +2,16 @@ package net.syncmaterial.syncmaterial.server.legacy;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.server.level.ServerPlayer;
+import net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions;
 
 public final class LegacySubscriptions implements AutoCloseable {
     private boolean closed;
+    private final PendingProjectSubscriptions<ServerPlayer> pendingMaterials = new PendingProjectSubscriptions<>();
     private final Map<String, Set<ServerPlayer>> materialLists = new ConcurrentHashMap<>();
     private final Map<ServerPlayer, Map<String, Set<Integer>>> warehouses = new ConcurrentHashMap<>();
 
@@ -22,6 +25,36 @@ public final class LegacySubscriptions implements AutoCloseable {
         if (players == null) return;
         players.remove(player);
         if (players.isEmpty()) materialLists.remove(schematicId, players);
+    }
+
+    public synchronized PendingProjectSubscriptions.Admission awaitMaterials(ServerPlayer player, String schematicId) {
+        return awaitMaterials(player, schematicId, System.nanoTime());
+    }
+
+    public synchronized PendingProjectSubscriptions.Admission awaitMaterials(
+            ServerPlayer player, String schematicId, long nowNanos) {
+        if (closed) return PendingProjectSubscriptions.Admission.LIMIT_REACHED;
+        return pendingMaterials.await(player, schematicId, nowNanos);
+    }
+
+    public synchronized void materialReady(ServerPlayer player, String schematicId) {
+        pendingMaterials.ready(player, schematicId);
+    }
+
+    public synchronized void closeMaterialWait(ServerPlayer player, String schematicId) {
+        pendingMaterials.close(player, schematicId);
+    }
+
+    public synchronized List<PendingProjectSubscriptions.Expiry<ServerPlayer>> expireMaterials() {
+        return pendingMaterials.expired(System.nanoTime());
+    }
+
+    public synchronized int pendingMaterialCount(ServerPlayer player) {
+        return pendingMaterials.pendingCount(player);
+    }
+
+    public synchronized List<ServerPlayer> pendingMaterialPlayers(String schematicId) {
+        return pendingMaterials.owners(schematicId);
     }
 
     public synchronized Set<ServerPlayer> materialSubscribers(String schematicId) {
@@ -78,6 +111,7 @@ public final class LegacySubscriptions implements AutoCloseable {
     }
 
     public synchronized void forgetPlayer(ServerPlayer player) {
+        pendingMaterials.disconnect(player);
         materialLists.forEach((id, players) -> {
             players.remove(player);
             if (players.isEmpty()) materialLists.remove(id, players);
@@ -86,6 +120,7 @@ public final class LegacySubscriptions implements AutoCloseable {
     }
 
     public synchronized void forgetProject(String schematicId) {
+        pendingMaterials.removeProject(schematicId);
         materialLists.remove(schematicId);
         warehouses.forEach((player, projects) -> {
             projects.remove(schematicId);
@@ -94,6 +129,7 @@ public final class LegacySubscriptions implements AutoCloseable {
     }
 
     public synchronized void clear() {
+        pendingMaterials.clear();
         materialLists.clear();
         warehouses.clear();
     }

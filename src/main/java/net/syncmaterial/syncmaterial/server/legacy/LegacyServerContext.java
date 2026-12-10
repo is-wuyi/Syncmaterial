@@ -19,6 +19,7 @@ import net.syncmaterial.syncmaterial.engine.LitematicaParser;
 import net.syncmaterial.syncmaterial.engine.impl.DefaultLitematicaParser;
 import net.syncmaterial.syncmaterial.engine.internal.ParsingThreadPool;
 import net.syncmaterial.syncmaterial.network.LegacyProjectViewNetworkAdapter;
+import net.syncmaterial.syncmaterial.network.MaterialStatsRequestC2SPacket;
 import net.syncmaterial.syncmaterial.network.LegacyWarehouseNetworkAdapter;
 import net.syncmaterial.syncmaterial.network.ModNetworkHandler;
 import net.syncmaterial.syncmaterial.network.Phase4Handler;
@@ -338,6 +339,7 @@ public final class LegacyServerContext implements AutoCloseable {
             if (!isCurrent()) return;
             if (discovery != null) discovery.tick();
             ticks.tick();
+            ModNetworkHandler.expireMaterialWaits(this);
             try {
                 for (String projectId : onlineInventories.expire()) {
                     projectViews.markDirty(projectId);
@@ -394,6 +396,7 @@ public final class LegacyServerContext implements AutoCloseable {
             if (!currentIntent.getAsBoolean()) return;
             for (var warehouse : staging.getWarehousesForSchematic(schematicId)) staging.rescanWarehouseAndMarkChunks(warehouse.id());
             ingest.publishIfCurrent(currentIntent, () -> {
+                ModNetworkHandler.deliverPendingMaterial(this, schematicId);
                 Phase4Handler.broadcastAllMaterialStatus(this, schematicId);
                 staging.broadcastUpdate(schematicId);
                 warehouseProjection.publishContainers();

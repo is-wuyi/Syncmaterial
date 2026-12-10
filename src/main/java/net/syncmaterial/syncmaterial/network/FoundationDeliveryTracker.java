@@ -2,36 +2,83 @@ package net.syncmaterial.syncmaterial.network;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongSupplier;
+import net.syncmaterial.syncmaterial.server.runtime.PendingProjectSubscriptions;
 import net.syncmaterial.syncmaterial.server.runtime.ProjectViewTracker;
 
 /** Connection-scoped delivery fences for asynchronous Foundation snapshots. */
 final class FoundationDeliveryTracker {
+    private static final long PROJECT_FENCE_TTL_NANOS = 60_000_000_000L;
+
     private final Map<UUID, PlayerDelivery> players = new HashMap<>();
+    private final LongSupplier clock = System::nanoTime;
+    private final PendingProjectSubscriptions<MaterialWaiter> pendingMaterials = new PendingProjectSubscriptions<>();
     private long sequence;
+    private int materialTicks;
 
     synchronized ProjectToken beginProject(UUID playerId, long connection, String projectId, boolean opening) {
+        return beginProject(playerId, connection, projectId, opening,
+                clock.getAsLong() + PROJECT_FENCE_TTL_NANOS);
+    }
+
+    synchronized ProjectToken beginProject(UUID playerId, long connection, String projectId,
+            boolean opening, long expiresAtNanos) {
         PlayerDelivery player = player(playerId, connection);
         if (player == null) throw new IllegalArgumentException("Player connection is no longer active");
         long next = Math.incrementExact(sequence);
         sequence = next;
         if (opening) player.latestOpening = next;
-        return new ProjectToken(playerId, connection, projectId, next, opening);
+        return new ProjectToken(playerId, connection, projectId, next, opening, expiresAtNanos);
     }
 
     synchronized boolean acceptProject(ProjectToken token) {
+        return acceptProject(token, true);
+    }
+
+    /** Wait/cancel bookkeeping does not deliver content and need not wait for an opening. */
+    synchronized boolean acceptPendingProject(ProjectToken token) {
+        return acceptProject(token, false);
+    }
+
+    synchronized boolean isOpeningFenceBlocked(ProjectToken token) {
+        return isOpeningFenceBlocked(token.playerId(), token.connection());
+    }
+
+    synchronized boolean isOpeningFenceBlocked(UUID playerId, long connection) {
+        PlayerDelivery player = players.get(playerId);
+        return player != null && player.connection == connection
+                && player.latestOpening > player.acceptedOpening;
+    }
+
+    private boolean acceptProject(ProjectToken token, boolean respectOpeningFence) {
         PlayerDelivery player = players.get(token.playerId());
         if (player == null || player.connection != token.connection()
                 || token.opening() && player.latestOpening != token.sequence()
-                || !token.opening() && player.latestOpening > player.acceptedOpening) return false;
-        long previous = player.projects.getOrDefault(token.projectId(), 0L);
-        if (token.sequence() <= previous) return false;
-        player.projects.put(token.projectId(), token.sequence());
+                || respectOpeningFence && !token.opening()
+                && player.latestOpening > player.acceptedOpening) return false;
+        // A canceled opening itself remains undeliverable, but it must not deadlock every
+        // later project. Only the exact latest opening may advance this barrier.
         if (token.opening()) player.acceptedOpening = token.sequence();
+        return recordProjectSequence(player, token.projectId(), token.sequence(), token.expiresAtNanos());
+    }
+
+    private boolean recordProjectSequence(PlayerDelivery player, String projectId, long value,
+            long expiresAtNanos) {
+        expireProjectFences(player, clock.getAsLong());
+        ProjectFence previous = player.projects.get(projectId);
+        if (expiresAtNanos <= clock.getAsLong()) return false;
+        if (previous != null && value <= previous.sequence()) return false;
+        player.projects.put(projectId, new ProjectFence(value, expiresAtNanos));
         return true;
+    }
+
+    private void expireProjectFences(PlayerDelivery player, long nowNanos) {
+        player.projects.values().removeIf(fence -> fence.expiresAtNanos() <= nowNanos);
     }
 
     synchronized boolean acceptConfiguration(UUID playerId, long connection, String scope, long revision) {
@@ -147,12 +194,57 @@ final class FoundationDeliveryTracker {
         return true;
     }
 
+    synchronized PendingProjectSubscriptions.Admission awaitMaterials(
+            UUID playerId, long connection, String projectId, long nowNanos) {
+        return pendingMaterials.await(new MaterialWaiter(playerId, connection), projectId, nowNanos);
+    }
+
+    synchronized void materialReady(UUID playerId, long connection, String projectId) {
+        pendingMaterials.ready(new MaterialWaiter(playerId, connection), projectId);
+    }
+
+    synchronized List<MaterialWaiter> pendingMaterialPlayers(String projectId) {
+        return pendingMaterials.owners(projectId);
+    }
+
+    synchronized boolean isMaterialPending(UUID playerId, long connection, String projectId) {
+        return pendingMaterials.isPending(new MaterialWaiter(playerId, connection), projectId);
+    }
+
+    synchronized void cancelMaterialWait(MaterialWaiter owner, String projectId) {
+        pendingMaterials.close(owner, projectId);
+    }
+
+    synchronized List<PendingProjectSubscriptions.Expiry<MaterialWaiter>> expireMaterials(long nowNanos) {
+        return pendingMaterials.expired(nowNanos);
+    }
+
+    synchronized int pendingMaterialCount(UUID playerId) {
+        return pendingMaterials.pendingCount(owner -> owner.playerId().equals(playerId));
+    }
+
+    synchronized int projectFenceCount(UUID playerId) {
+        PlayerDelivery player = players.get(playerId);
+        return player == null ? 0 : player.projects.size();
+    }
+
+    synchronized void expireProjectFences(UUID playerId, long nowNanos) {
+        PlayerDelivery player = players.get(playerId);
+        if (player != null) expireProjectFences(player, nowNanos);
+    }
+
+    synchronized boolean materialExpiryTick() {
+        return ++materialTicks % 20 == 0;
+    }
+
     synchronized void forgetProject(UUID playerId, long connection, String projectId) {
         PlayerDelivery player = players.get(playerId);
         if (player == null || player.connection != connection) return;
+        pendingMaterials.close(new MaterialWaiter(playerId, connection), projectId);
         long invalidated = Math.incrementExact(sequence);
         sequence = invalidated;
-        player.projects.put(projectId, invalidated);
+        recordProjectSequence(player, projectId, invalidated,
+                clock.getAsLong() + PROJECT_FENCE_TTL_NANOS);
         player.configurations.remove("S:LIST:" + projectId);
         player.configurations.remove("S:LIST_WAREHOUSE_REFS:" + projectId);
         player.warehouseRevisions.remove(projectId);
@@ -162,7 +254,15 @@ final class FoundationDeliveryTracker {
     }
 
     synchronized void disconnected(UUID playerId) {
+        pendingMaterials.disconnectIf(owner -> owner.playerId().equals(playerId));
         players.remove(playerId);
+    }
+
+    synchronized void disconnected(UUID playerId, long connection) {
+        pendingMaterials.disconnectIf(owner -> owner.playerId().equals(playerId)
+                && owner.connection() == connection);
+        players.computeIfPresent(playerId, (ignored, player) ->
+                player.connection == connection ? null : player);
     }
 
     private WarehouseRevision pendingRevision(WarehouseRevisionToken token) {
@@ -181,13 +281,18 @@ final class FoundationDeliveryTracker {
         PlayerDelivery player = players.get(playerId);
         if (player != null && connection < player.connection) return null;
         if (player == null || player.connection != connection) {
+            pendingMaterials.disconnectIf(owner -> owner.playerId().equals(playerId)
+                    && owner.connection() != connection);
             player = new PlayerDelivery(connection);
             players.put(playerId, player);
         }
         return player;
     }
 
-    record ProjectToken(UUID playerId, long connection, String projectId, long sequence, boolean opening) {}
+    record ProjectFence(long sequence, long expiresAtNanos) {}
+    record MaterialWaiter(UUID playerId, long connection) {}
+    record ProjectToken(UUID playerId, long connection, String projectId, long sequence, boolean opening,
+            long expiresAtNanos) {}
     record WarehouseSubscription(UUID playerId, long connection, long generation) {}
     record WarehouseToken(UUID playerId, long connection, long generation, Set<String> projects, String world) {}
     record WarehouseRevisionToken(UUID playerId, long connection, String projectId, long viewId,
@@ -213,7 +318,7 @@ final class FoundationDeliveryTracker {
 
     private static final class PlayerDelivery {
         private final long connection;
-        private final Map<String, Long> projects = new HashMap<>();
+        private final Map<String, ProjectFence> projects = new HashMap<>();
         private final Map<String, Long> configurations = new HashMap<>();
         private final Set<String> warehouses = new HashSet<>();
         private final Map<String, WarehouseRevision> warehouseRevisions = new HashMap<>();

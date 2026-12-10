@@ -824,6 +824,201 @@ class FoundationNetworkAdapterTest {
     }
 
     @Test
+    void missingProjectQueryIsCappedAtEightAndRefreshesExistingWait() {
+        when(runtime.readProgress(anyString())).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        for (int index = 0; index < 8; index++) {
+            receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket("missing-" + index));
+        }
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket("missing-0"));
+        assertEquals(8, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket("missing-overflow"));
+
+        assertEquals(8, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(player).sendSystemMessage(argThat(message -> message.getString().contains("8 份上限")));
+        verify(runtime, never()).unsubscribe(eq(playerId), anyString());
+    }
+
+    @Test
+    void missingProjectWaitTimesOutWithRealMessageAndCleanup() {
+        when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(playerId, 1L, PROJECT, Long.MIN_VALUE);
+
+        for (int tick = 0; tick < 20; tick++) FoundationNetworkAdapter.tick(server, runtime);
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(runtime, never()).unsubscribe(playerId, PROJECT);
+        verify(player).sendSystemMessage(argThat(message -> message.getString().contains("超过 30 秒")));
+    }
+
+    @Test
+    void missingQueryCanRegisterWhileOpeningIsInFlight() {
+        FoundationNetworkAdapter.delivery(runtime).beginProject(playerId, 1L, "opening", true);
+        when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+
+        assertEquals(1, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+    }
+
+    @Test
+    void broadcastPromotesPendingWaitWithoutTreatingAbsenceAsDeletion() {
+        when(runtime.subscribers(PROJECT)).thenReturn(Set.of());
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(playerId, 1L, PROJECT, Long.MIN_VALUE);
+        snapshot("Original", "hash", 1, 64);
+
+        FoundationNetworkAdapter.broadcast(server, PROJECT);
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(runtime, atLeastOnce()).subscribe(playerId, PROJECT);
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.action().equals("SCHEMATIC_DELETED")));
+    }
+
+    @Test
+    void closingMissingQueryCancelsItsInFlightWait() {
+        var pending = new CompletableFuture<Optional<ProjectProgressRead>>();
+        when(runtime.readProgress(PROJECT)).thenReturn(pending);
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        receive(MaterialListCloseC2SPacket.ID, new MaterialListCloseC2SPacket(PROJECT));
+
+        pending.complete(Optional.empty());
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+    }
+
+    @Test
+    void disconnectingOneWaiterDoesNotDeleteAnotherWaitersProject() {
+        String project = "missing-two-waiters";
+        when(runtime.readProgress(project)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        UUID other = UUID.randomUUID();
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(playerId, 1L, project, 0L);
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(other, 2L, project, 0L);
+
+        FoundationNetworkAdapter.onPlayerDisconnect(runtime, playerId);
+        FoundationNetworkAdapter.broadcast(server, project);
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        assertEquals(1, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(other));
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.action().equals("SCHEMATIC_DELETED")));
+    }
+
+    @Test
+    void expiredWaitRechecksAfterOpeningFenceAndDeliversInsteadOfTimingOut() {
+        var opening = FoundationNetworkAdapter.delivery(runtime).beginProject(playerId, 1L, "opening", true);
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(playerId, 1L, PROJECT, Long.MIN_VALUE);
+        for (int tick = 0; tick < 20; tick++) FoundationNetworkAdapter.tick(server, runtime);
+        assertEquals(1, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+
+        FoundationNetworkAdapter.delivery(runtime).acceptProject(opening);
+        for (int tick = 0; tick < 20; tick++) FoundationNetworkAdapter.tick(server, runtime);
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(player, never()).sendSystemMessage(argThat(message -> message.getString().contains("超过 30 秒")));
+    }
+
+    @Test
+    void oldConnectionExpiryCannotAffectReplacementConnection() {
+        when(runtime.connection(playerId)).thenReturn(2L);
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(playerId, 1L, PROJECT, Long.MIN_VALUE);
+        FoundationNetworkAdapter.delivery(runtime).awaitMaterials(playerId, 2L, PROJECT, System.nanoTime());
+
+        for (int tick = 0; tick < 20; tick++) FoundationNetworkAdapter.tick(server, runtime);
+
+        assertEquals(1, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(player, never()).sendSystemMessage(argThat(message -> message.getString().contains("超过 30 秒")));
+    }
+
+    @Test
+    void missingProjectCloseAndDisconnectBothCancelWait() {
+        when(runtime.readProgress(anyString())).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket("missing-close"));
+        receive(MaterialListCloseC2SPacket.ID, new MaterialListCloseC2SPacket("missing-close"));
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket("missing-disconnect"));
+        FoundationNetworkAdapter.onPlayerDisconnect(runtime, playerId);
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+    }
+
+    @Test
+    void materialReadFailureDoesNotCreateWait() {
+        when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.failedFuture(
+                new IllegalStateException("read failed")));
+
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(runtime, never()).subscribe(playerId, PROJECT);
+    }
+
+    @Test
+    void materialImportPromotesWaitIntoNormalSubscription() {
+        when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        assertEquals(1, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        snapshot("Original", "hash", 1, 64);
+
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(runtime, atLeastOnce()).subscribe(playerId, PROJECT);
+    }
+
+    @Test
+    void presentQueryRetriesAfterOpeningCompletes() {
+        var opening = FoundationNetworkAdapter.delivery(runtime).beginProject(playerId, 1L, "opening", true);
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        assertTrue(packets.stream().noneMatch(MaterialCatalogUpdateS2CPacket.class::isInstance));
+
+        FoundationNetworkAdapter.delivery(runtime).acceptProject(opening);
+        FoundationNetworkAdapter.tick(server, runtime);
+
+        assertTrue(packets.stream().anyMatch(MaterialCatalogUpdateS2CPacket.class::isInstance));
+    }
+
+    @Test
+    void olderRetryCannotCancelNewerWait() {
+        var opening = FoundationNetworkAdapter.delivery(runtime).beginProject(playerId, 1L, "opening", true);
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        FoundationNetworkAdapter.delivery(runtime).acceptProject(opening);
+
+        FoundationNetworkAdapter.tick(server, runtime);
+
+        assertEquals(1, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+    }
+
+    @Test
+    void presentQueryRetryDoesNotReviveClosedProject() {
+        var opening = FoundationNetworkAdapter.delivery(runtime).beginProject(playerId, 1L, "opening", true);
+        receive(QueryMaterialStatusC2SPacket.ID, new QueryMaterialStatusC2SPacket(PROJECT));
+        receive(MaterialListCloseC2SPacket.ID, new MaterialListCloseC2SPacket(PROJECT));
+        FoundationNetworkAdapter.delivery(runtime).acceptProject(opening);
+
+        FoundationNetworkAdapter.tick(server, runtime);
+
+        assertTrue(packets.stream().noneMatch(MaterialCatalogUpdateS2CPacket.class::isInstance));
+        assertEquals(0, FoundationNetworkAdapter.delivery(runtime).pendingMaterialCount(playerId));
+        verify(runtime, never()).subscribe(playerId, PROJECT);
+    }
+
+    @Test
+    void deletionDoesNotWaitForAnUnrelatedOpening() {
+        FoundationNetworkAdapter.delivery(runtime).beginProject(playerId, 1L, "opening", true);
+        when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+
+        FoundationNetworkAdapter.broadcast(server, PROJECT);
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.action().equals("SCHEMATIC_DELETED")));
+        verify(runtime).unsubscribe(playerId, PROJECT);
+    }
+
+    @Test
     void deletingProjectClearsSubscriptionAndCatalogBaseline() {
         requestMaterials();
         when(runtime.readProgress(PROJECT)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
