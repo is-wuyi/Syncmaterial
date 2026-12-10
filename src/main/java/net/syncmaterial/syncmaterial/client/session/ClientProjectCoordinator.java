@@ -201,11 +201,10 @@ public final class ClientProjectCoordinator {
             boolean allowSelfClaim) {
         if (!this.session.isOpen() || this.closed) return;
         SyncMaterialList previous = this.model;
-        if (previous != null && !previous.getSchematicId().equals(projectId)) {
+        boolean replacing = previous != null && !previous.getSchematicId().equals(projectId);
+        if (replacing) {
             if (supportsViews()) this.view.closeProject(true);
-            else this.session.sendPacket(
-                    new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(
-                            previous.getSchematicId()));
+            else retireLegacyProject(previous.getSchematicId());
         }
         SyncMaterialList next = model(projectId, name);
         next.setIsOwner(owner || mainOwner);
@@ -218,6 +217,7 @@ public final class ClientProjectCoordinator {
         this.requestedProject = projectId;
         showMaterialScreen();
         syncInventory();
+        if (replacing && !supportsViews() && this.session.pickup().isActive()) restoreLegacyPickup(projectId);
     }
 
     private void projectAccepted(String projectId) {
@@ -236,8 +236,11 @@ public final class ClientProjectCoordinator {
         this.session.pickup().clear();
         if (adoptPreview) {
             adoptPreview(projectId, pickup);
-        } else if (projectId.equals(this.requestedProject)) {
-            model(projectId, projectId);
+        } else {
+            if (projectId.equals(this.requestedProject)) model(projectId, projectId);
+            // Direct editor/project switches do not transfer the material GUI, but the
+            // background pickup preference must match the lease restored by ProjectViewClient.
+            this.session.pickup().setActive(pickup);
         }
     }
 
@@ -285,13 +288,7 @@ public final class ClientProjectCoordinator {
         }
         String previous = activeProjectId();
         boolean pickup = this.session.pickup().isActive();
-        if (previous != null && !previous.equals(projectId)) {
-            this.session.sendPacket(
-                    new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(previous));
-            this.session.sendPacket(
-                    new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
-                            previous, false));
-        }
+        if (previous != null && !previous.equals(projectId)) retireLegacyProject(previous);
         closeMaterialScreen(this.materialScreen);
         if (this.model != null) this.model.clearBindings();
         this.model = null;
@@ -300,12 +297,19 @@ public final class ClientProjectCoordinator {
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
         adoptPreview(projectId, pickup);
-        if (pickup && projectId.equals(activeProjectId())) {
-            this.session.sendPacket(
-                    new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
-                            projectId, true));
-        }
+        if (pickup && projectId.equals(activeProjectId())) restoreLegacyPickup(projectId);
         return projectId.equals(activeProjectId());
+    }
+
+    private void retireLegacyProject(String projectId) {
+        this.session.sendPacket(new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
+        this.session.sendPacket(new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
+                projectId, false));
+    }
+
+    private void restoreLegacyPickup(String projectId) {
+        this.session.sendPacket(new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
+                projectId, true));
     }
 
     private void adoptPreview(String projectId, boolean pickup) {
@@ -739,15 +743,8 @@ public final class ClientProjectCoordinator {
         this.requestedProject = null;
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
-        if (supportsViews()) {
-            this.view.closeActiveProject(true);
-        } else {
-            this.session.sendPacket(
-                    new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
-            this.session.sendPacket(
-                    new net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket(
-                            projectId, false));
-        }
+        if (supportsViews()) this.view.closeActiveProject(true);
+        else retireLegacyProject(projectId);
     }
 
     private void globalDeleted() {

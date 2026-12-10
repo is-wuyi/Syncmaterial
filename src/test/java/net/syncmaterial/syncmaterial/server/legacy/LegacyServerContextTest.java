@@ -5,21 +5,32 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.world.level.Level;
 import net.syncmaterial.syncmaterial.engine.LitematicaParser;
+import net.syncmaterial.syncmaterial.network.ProtocolHandshake;
+import net.syncmaterial.syncmaterial.network.ProtocolVersion;
+import net.syncmaterial.syncmaterial.network.StagingAreaConfigResponseS2CPacket;
+import net.syncmaterial.syncmaterial.network.WarehouseAreaResponseS2CPacket;
+import net.syncmaterial.syncmaterial.network.WarehouseContainerResponseS2CPacket;
 import net.syncmaterial.syncmaterial.server.CollaborationManager;
 import net.syncmaterial.syncmaterial.server.DatabaseQueryService;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
@@ -28,10 +39,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 class LegacyServerContextTest {
     @TempDir Path temporary;
     private final List<Fixture> fixtures = new ArrayList<>();
+    private final List<ProjectDeletionFixture> realFixtures = new ArrayList<>();
 
     @BeforeAll
     static void bootstrap() {
@@ -43,6 +56,7 @@ class LegacyServerContextTest {
     @AfterEach
     void close() {
         fixtures.forEach(fixture -> LegacyServerRegistry.close(fixture.server));
+        realFixtures.forEach(ProjectDeletionFixture::close);
     }
 
     @Test
@@ -270,6 +284,266 @@ class LegacyServerContextTest {
         assertTrue(fixture.owner.isCurrent());
         verify(fixture.database, never()).seal();
         verify(fixture.database, never()).close();
+    }
+
+    /**
+     * 删除一个非活动项目时，仍在引用其它项目的取货订阅者必须收到更新后的真实并集：
+     * A 独占仓库消失，B 共享仓库保留，其它玩家材料清单的 referencedIds 同步更新。
+     */
+    @Test
+    void deletionKeepsRemainingPickupUnionAndDropsDeletedReferences() throws Exception {
+        ProjectDeletionFixture fixture = realFixture();
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-b", Set.of(1, 2));
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-b");
+
+        fixture.deleteProject("project-a");
+
+        assertEquals(Set.of(1, 2), fixture.owner.subscriptions().warehouseIds(fixture.player));
+        assertEquals(Set.of("project-b"), fixture.owner.subscriptions().projects(fixture.player));
+
+        var containers = fixture.packets(WarehouseContainerResponseS2CPacket.class);
+        assertEquals(1, containers.size(), "只向受影响的取货订阅者发送一次刷新");
+        assertEquals(Set.of("0,64,0", "16,64,16"), positions(containers.getFirst()));
+
+        WarehouseAreaResponseS2CPacket areas = fixture.lastAreas();
+        assertEquals(Set.of(1, 2, 3), areaIds(areas.warehouses()));
+        assertEquals(Set.of(1, 2), Set.copyOf(areas.referencedIds()));
+        assertEquals("project-a", fixture.packets(StagingAreaConfigResponseS2CPacket.class)
+                .getFirst().schematicId());
+    }
+
+    /** 仅取货订阅、删除其唯一引用项目时必须收到空快照，而不是保留旧高亮。 */
+    @Test
+    void deletingLastPickupReferencePushesEmptySnapshot() throws Exception {
+        ProjectDeletionFixture fixture = realFixture();
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
+
+        fixture.deleteProject("project-a");
+
+        assertTrue(fixture.owner.subscriptions().warehouseIds(fixture.player).isEmpty());
+        assertTrue(fixture.owner.subscriptions().warehouseSubscribers().isEmpty());
+        var containers = fixture.packets(WarehouseContainerResponseS2CPacket.class);
+        assertEquals(1, containers.size());
+        assertTrue(containers.getFirst().containers().isEmpty(), "最后一个引用移除必须发送空快照");
+        assertTrue(fixture.packets(WarehouseAreaResponseS2CPacket.class).isEmpty(),
+                "仅取货订阅没有材料清单 referencedIds，不应收到重复区域包");
+    }
+
+    /** 非活动项目只有材料清单订阅时也要清理旧 referencedIds，且不得误发取货容器。 */
+    @Test
+    void inactiveProjectDeletionClearsWireframeReferencesWithoutContainers() throws Exception {
+        ProjectDeletionFixture fixture = realFixture();
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
+
+        fixture.deleteProject("project-a");
+
+        assertTrue(fixture.owner.subscriptions().projects(fixture.player).isEmpty());
+        assertTrue(fixture.packets(WarehouseContainerResponseS2CPacket.class).isEmpty(),
+                "仅材料清单订阅没有取货并集，不应收到容器包");
+        WarehouseAreaResponseS2CPacket areas = fixture.lastAreas();
+        assertTrue(areas.referencedIds().isEmpty());
+        assertEquals(Set.of(1, 2, 3), areaIds(areas.warehouses()));
+    }
+
+    @Test
+    void deletionSkipsUnrelatedOnlinePlayerButKeepsDeletionNotice() throws Exception {
+        ProjectDeletionFixture fixture = realFixture();
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
+        ServerPlayer observer = fixture.addObserver();
+
+        fixture.deleteProject("project-a");
+
+        assertTrue(fixture.packetsFor(observer, WarehouseContainerResponseS2CPacket.class).isEmpty());
+        assertTrue(fixture.packetsFor(observer, WarehouseAreaResponseS2CPacket.class).isEmpty(),
+                "仓库定义未变，无关玩家不应收到全员重播");
+        var notices = fixture.packetsFor(observer, StagingAreaConfigResponseS2CPacket.class);
+        assertEquals(1, notices.size());
+        assertEquals("SCHEMATIC_DELETED", notices.getFirst().action());
+        assertEquals("project-a", notices.getFirst().schematicId());
+    }
+
+    /** 普通仓库定义更新仍走既有发布路径：容器并集与引用列表都基于最新定义。 */
+    @Test
+    void ordinaryWarehouseDefinitionUpdateRepublishesContainersAndReferences() throws Exception {
+        ProjectDeletionFixture fixture = realFixture();
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-b", Set.of(1, 2));
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-b");
+
+        fixture.owner.staging().updateWarehouse(2, "renamed", 16, 64, 16, 25, 69, 25);
+        fixture.owner.warehouseProjection().publishContainers();
+        fixture.owner.warehouseProjection().broadcastAreas();
+
+        var containers = fixture.packets(WarehouseContainerResponseS2CPacket.class);
+        assertEquals(1, containers.size());
+        assertEquals(Set.of("0,64,0", "16,64,16"), positions(containers.getFirst()));
+
+        WarehouseAreaResponseS2CPacket areas = fixture.lastAreas();
+        StagingAreaConfigResponseS2CPacket.AreaInfo renamed = areas.warehouses().stream()
+                .filter(info -> info.areaId() == 2).findFirst().orElseThrow();
+        assertEquals("renamed", renamed.name());
+        assertEquals(25, renamed.x2());
+        assertEquals(Set.of(1, 2), Set.copyOf(areas.referencedIds()));
+        assertTrue(fixture.packets(StagingAreaConfigResponseS2CPacket.class).isEmpty());
+    }
+
+    private ProjectDeletionFixture realFixture() {
+        ProjectDeletionFixture fixture = new ProjectDeletionFixture();
+        realFixtures.add(fixture);
+        return fixture;
+    }
+
+    private static Set<Integer> areaIds(List<StagingAreaConfigResponseS2CPacket.AreaInfo> areas) {
+        return areas.stream().map(StagingAreaConfigResponseS2CPacket.AreaInfo::areaId)
+                .collect(Collectors.toSet());
+    }
+
+    private static Set<String> positions(WarehouseContainerResponseS2CPacket packet) {
+        return packet.containers().stream()
+                .map(entry -> entry.posX() + "," + entry.posY() + "," + entry.posZ())
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * 真实 SQLite、StagingAreaManager、LegacySubscriptions 与仓库投影夹具；只替换服务器、
+     * 玩家和解析器。删除按生产顺序先提交 schematics 行删除，再发布删除，仓库引用由外键
+     * 级联清空，因此刷新读到的是真正的删除后引用集合。
+     */
+    private final class ProjectDeletionFixture {
+        private final MinecraftServer server = mock(MinecraftServer.class);
+        private final ServerLevel world = mock(ServerLevel.class);
+        private final ServerPlayer player = mock(ServerPlayer.class);
+        private final PlayerList playerList = mock(PlayerList.class);
+        private final SchematicDatabase database = new SchematicDatabase();
+        private final List<CustomPacketPayload> packets = new ArrayList<>();
+        private final List<ServerPlayer> recipients = new ArrayList<>();
+        private final MockedStatic<ServerPlayNetworking> networking;
+        private final LegacyServerContext owner;
+
+        private ProjectDeletionFixture() {
+            UUID playerId = UUID.randomUUID();
+            when(player.getUUID()).thenReturn(playerId);
+            when(player.getName()).thenReturn(Component.literal("Player"));
+            when(player.level()).thenReturn(world);
+            player.connection = mock(ServerGamePacketListenerImpl.class);
+            when(world.getServer()).thenReturn(server);
+            when(world.dimension()).thenReturn(Level.OVERWORLD);
+            when(server.getPlayerList()).thenReturn(playerList);
+            when(playerList.getPlayers()).thenReturn(List.of(player));
+            when(playerList.getPlayer(playerId)).thenReturn(player);
+            doAnswer(invocation -> {
+                ((Runnable) invocation.getArgument(0)).run();
+                return CompletableFuture.completedFuture(null);
+            }).when(server).execute(any(Runnable.class));
+
+            try {
+                database.initialize(temporary.resolve("projection-" + UUID.randomUUID() + ".db").toString());
+                database.executeUpdate("INSERT INTO schematics (id, name, file_path) VALUES (?, ?, ?)",
+                        "project-a", "A", "a.litematic");
+                database.executeUpdate("INSERT INTO schematics (id, name, file_path) VALUES (?, ?, ?)",
+                        "project-b", "B", "b.litematic");
+                seedWarehouse(1, "shared", 0, 0, 0, 9, 69, 9);
+                seedWarehouse(2, "other", 16, 0, 16, 25, 69, 25);
+                seedWarehouse(3, "deleted-only", 32, 0, 32, 41, 69, 41);
+                seedReference("project-a", 1);
+                seedReference("project-a", 3);
+                seedReference("project-b", 1);
+                seedReference("project-b", 2);
+                seedContainer(1, 0, 64, 0, "minecraft:stone");
+                seedContainer(2, 16, 64, 16, "minecraft:iron_ingot");
+                seedContainer(3, 32, 64, 32, "minecraft:gold_ingot");
+            } catch (SQLException error) {
+                throw new AssertionError(error);
+            }
+
+            owner = new LegacyServerContext(server, temporary.resolve("world-" + UUID.randomUUID()), temporary,
+                    database, new DatabaseQueryService(database), mock(LitematicaParser.class),
+                    new CollaborationManager(database), new StagingAreaManager(database), System::nanoTime);
+            LegacyServerRegistry.install(owner);
+            owner.staging().loadWarehousesFromDb();
+            assertTrue(ProtocolHandshake.recordHandshake(server, player, ProtocolVersion.CURRENT, "test"));
+
+            networking = mockStatic(ServerPlayNetworking.class);
+            networking.when(() -> ServerPlayNetworking.send(any(), any())).thenAnswer(invocation -> {
+                recipients.add(invocation.getArgument(0));
+                packets.add(invocation.getArgument(1));
+                return null;
+            });
+        }
+
+        private void seedWarehouse(int id, String name, int x1, int y1, int z1, int x2, int y2, int z2)
+                throws SQLException {
+            database.executeUpdate("INSERT INTO warehouses "
+                            + "(id, name, world, x1, y1, z1, x2, y2, z2) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    id, name, "minecraft:overworld", x1, y1, z1, x2, y2, z2);
+        }
+
+        private void seedReference(String schematicId, int warehouseId) throws SQLException {
+            database.executeUpdate("INSERT INTO schematic_warehouses (schematic_id, warehouse_id) "
+                    + "VALUES (?, ?)", schematicId, warehouseId);
+        }
+
+        private void seedContainer(int warehouseId, int x, int y, int z, String itemId) throws SQLException {
+            database.executeUpdate("INSERT INTO container_inventory "
+                            + "(area_id, area_type, pos_x, pos_y, pos_z, item_id) "
+                            + "VALUES (?, 'warehouse', ?, ?, ?, ?)",
+                    warehouseId, x, y, z, itemId);
+        }
+
+        /** 按 LegacySchematicIngest.deleteProjectRows 的生产顺序提交删除，再发布删除。 */
+        private void deleteProject(String schematicId) throws SQLException {
+            database.executeUpdate("DELETE FROM staging_area_inventory WHERE staging_area_id IN "
+                    + "(SELECT id FROM staging_areas WHERE schematic_id = ?)", schematicId);
+            database.executeUpdate("DELETE FROM staging_areas WHERE schematic_id = ?", schematicId);
+            database.executeUpdate("DELETE FROM material_entries WHERE schematic_id = ?", schematicId);
+            database.executeUpdate("DELETE FROM schematics WHERE id = ?", schematicId);
+            assertTrue(owner.staging().getWarehousesForSchematic(schematicId).isEmpty(),
+                    "删除 schematics 行后仓库引用必须由外键级联清空");
+            owner.schematicRemoved(schematicId);
+        }
+
+        private ServerPlayer addObserver() {
+            ServerPlayer observer = mock(ServerPlayer.class);
+            UUID observerId = UUID.randomUUID();
+            when(observer.getUUID()).thenReturn(observerId);
+            when(observer.getName()).thenReturn(Component.literal("Observer"));
+            when(observer.level()).thenReturn(world);
+            observer.connection = mock(ServerGamePacketListenerImpl.class);
+            when(playerList.getPlayer(observerId)).thenReturn(observer);
+            when(playerList.getPlayers()).thenReturn(List.of(player, observer));
+            assertTrue(ProtocolHandshake.recordHandshake(server, observer, ProtocolVersion.CURRENT, "test"));
+            return observer;
+        }
+
+        private <T extends CustomPacketPayload> List<T> packetsFor(ServerPlayer recipient, Class<T> type) {
+            List<T> result = new ArrayList<>();
+            for (int index = 0; index < packets.size(); index++) {
+                if (recipients.get(index) == recipient && type.isInstance(packets.get(index))) {
+                    result.add(type.cast(packets.get(index)));
+                }
+            }
+            return result;
+        }
+
+        private WarehouseAreaResponseS2CPacket lastAreas() {
+            var areas = packets(WarehouseAreaResponseS2CPacket.class);
+            assertFalse(areas.isEmpty(), "删除后必须向材料订阅者刷新 referencedIds");
+            return areas.getLast();
+        }
+
+        private <T extends CustomPacketPayload> List<T> packets(Class<T> type) {
+            return packets.stream().filter(type::isInstance).map(type::cast).toList();
+        }
+
+        private void close() {
+            try {
+                LegacyServerRegistry.close(server);
+            } finally {
+                networking.close();
+            }
+        }
     }
 
     private Fixture fixture() {

@@ -549,6 +549,9 @@ class FoundationProjectViewNetworkAdapterTest {
 
         verify(runtime, never()).subscribe(any(), any());
         verify(runtime).unsubscribe(playerId, PROJECT);
+        assertEquals(Set.of("LIST", "LIST_WAREHOUSE_REFS"), configurationPackets().stream()
+                .map(packet -> packet.configuration().orElseThrow().action())
+                .collect(java.util.stream.Collectors.toSet()));
     }
 
     @Test
@@ -667,9 +670,10 @@ class FoundationProjectViewNetworkAdapterTest {
         FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
 
         List<ProjectViewS2CPacket> configs = configurationPackets();
-        assertEquals(2, configs.size());
+        assertEquals(1, configs.size());
         assertEquals(Set.of(SCOPE), configs.stream().map(ProjectViewS2CPacket::scope).collect(java.util.stream.Collectors.toSet()));
-        assertTrue(configs.stream().allMatch(packet -> packet.viewId() == 10));
+        assertTrue(configs.stream().allMatch(packet -> packet.viewId() == 10
+                && packet.configuration().orElseThrow().action().equals("LIST")));
         assertTrue(configs.stream().noneMatch(packet -> packet.scope().equals(unrelated) || packet.scope().equals(GLOBAL)));
     }
 
@@ -691,13 +695,52 @@ class FoundationProjectViewNetworkAdapterTest {
         FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
 
         List<ProjectViewS2CPacket> configs = configurationPackets();
-        assertEquals(2, configs.stream().filter(packet -> packet.scope().equals(SCOPE)).count());
-        assertEquals(2, configs.stream().filter(packet -> packet.scope().equals(other)).count());
+        assertEquals(1, configs.stream().filter(packet -> packet.scope().equals(SCOPE)).count());
+        assertEquals(1, configs.stream().filter(packet -> packet.scope().equals(other)).count());
         assertEquals(1, configs.stream().filter(packet -> packet.scope().equals(GLOBAL)).count());
         assertTrue(configs.stream().noneMatch(packet -> packet.scope().equals(unrelated)));
         assertTrue(configs.stream().filter(packet -> packet.scope().isProject()).allMatch(packet ->
-                packet.configuration().orElseThrow().areas().equals(List.of(afterWarehouse))
-                        || packet.configuration().orElseThrow().areas().isEmpty()));
+                packet.configuration().orElseThrow().action().equals("LIST_WAREHOUSE_REFS")
+                        && packet.configuration().orElseThrow().areas().equals(List.of(afterWarehouse))));
+    }
+
+    @Test
+    void referenceMutationPublishesOnlyReferenceList() {
+        views.open(playerId, 1L, SCOPE, 10, 1, InterestKind.AREA_CONFIG.bit());
+        views.open(playerId, 1L, GLOBAL, 11, 1, InterestKind.AREA_CONFIG.bit());
+        AreaDefinition warehouse = area(1, null, AreaKind.WAREHOUSE, "Warehouse", 0, 4);
+        AreaCatalog before = new AreaCatalog(List.of(warehouse), Map.of(), Map.of(PROJECT, "Project"), 1);
+        AreaCatalog after = new AreaCatalog(List.of(warehouse), Map.of(PROJECT, Set.of(1)),
+                Map.of(PROJECT, "Project"), 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        List<ProjectViewS2CPacket> configs = configurationPackets();
+        assertEquals(1, configs.size());
+        assertEquals(SCOPE, configs.getFirst().scope());
+        assertEquals("LIST_WAREHOUSE_REFS", configs.getFirst().configuration().orElseThrow().action());
+        assertEquals(List.of(warehouse), configs.getFirst().configuration().orElseThrow().areas());
+    }
+
+    @Test
+    void compositeMutationPublishesBothChangedChannels() {
+        views.open(playerId, 1L, SCOPE, 10, 1, InterestKind.AREA_CONFIG.bit());
+        AreaDefinition beforeStaging = area(1, PROJECT, AreaKind.STAGING_AREA, "Before", 0, 4);
+        AreaDefinition afterStaging = area(1, PROJECT, AreaKind.STAGING_AREA, "After", 0, 4);
+        AreaDefinition warehouse = area(2, null, AreaKind.WAREHOUSE, "Warehouse", 10, 14);
+        AreaCatalog before = new AreaCatalog(List.of(beforeStaging, warehouse), Map.of(),
+                Map.of(PROJECT, "Project"), 1);
+        AreaCatalog after = new AreaCatalog(List.of(afterStaging, warehouse), Map.of(PROJECT, Set.of(2)),
+                Map.of(PROJECT, "Project"), 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        List<ProjectViewS2CPacket> configs = configurationPackets();
+        assertEquals(2, configs.size());
+        assertEquals(Set.of("LIST", "LIST_WAREHOUSE_REFS"), configs.stream()
+                .map(packet -> packet.configuration().orElseThrow().action())
+                .collect(java.util.stream.Collectors.toSet()));
+        assertTrue(configs.stream().allMatch(packet -> packet.scope().equals(SCOPE)));
     }
 
     @Test

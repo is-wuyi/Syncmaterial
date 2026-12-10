@@ -24,12 +24,14 @@ import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.profiling.ProfilerFiller;
+import net.minecraft.world.level.storage.LevelResource;
 import net.syncmaterial.syncmaterial.compat.McCompat;
 
 import fi.dy.masa.malilib.interfaces.IRenderer;
 import fi.dy.masa.malilib.render.RenderUtils;
 import fi.dy.masa.malilib.util.data.Color4f;
 
+import net.syncmaterial.syncmaterial.client.WarehouseVisibility;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector;
 import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.session.ClientConnectionSession;
@@ -858,7 +860,15 @@ public class StagingAreaRenderer implements IRenderer
 
     /**
      * 当前连接的服务器标识，用于隔离不同服务器的仓库隐藏状态。
-     * 仓库 ID 是服务端自增值，跨服会重复，必须带服务器前缀。
+     *
+     * <p>仓库 ID 是服务端自增值，跨服、跨单人存档都会重复，必须带来源前缀：</p>
+     * <ul>
+     *   <li>多人：保持 {@code serverInfo.ip} 原语义；</li>
+     *   <li>单人：{@code singleplayer:<存档文件夹名>}。只取世界根目录的最后一级目录，
+     *       不把绝对路径写进配置；</li>
+     *   <li>无世界上下文：{@code singleplayer:<no-world>}，明确区别于旧版裸
+     *       {@code singleplayer}，避免生成可被误认为旧模糊键的记录。</li>
+     * </ul>
      */
     public static String getServerKey()
     {
@@ -866,9 +876,15 @@ public class StagingAreaRenderer implements IRenderer
         var serverInfo = mc.getCurrentServer();
         if (serverInfo != null && serverInfo.ip != null && !serverInfo.ip.isBlank())
         {
-            return serverInfo.ip;
+            return WarehouseVisibility.multiplayerServerKey(serverInfo.ip);
         }
-        return "singleplayer";
+        var integratedServer = mc.getSingleplayerServer();
+        if (integratedServer != null)
+        {
+            return WarehouseVisibility.singleplayerServerKey(
+                    integratedServer.getWorldPath(LevelResource.ROOT));
+        }
+        return WarehouseVisibility.NO_WORLD_SERVER_KEY;
     }
 
     /**

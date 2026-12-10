@@ -51,7 +51,12 @@ public final class LegacyWarehouseNetworkAdapter {
         }
     }
 
-    /** Refreshes only existing per-project pickup subscriptions and always pushes the result. */
+    /**
+     * Refreshes only existing per-project pickup subscriptions and always pushes the result,
+     * including an empty union. Project deletion must call this after the project's staging
+     * state is gone but before {@code LegacySubscriptions.forgetProject}, otherwise affected
+     * pickup subscribers would keep their last snapshot.
+     */
     public List<StagingAreaConfigResponseS2CPacket.AreaInfo> refreshProjectReferences(String schematicId) {
         if (!owner.isCurrent()) return List.of();
         StagingAreaManager manager = owner.staging();

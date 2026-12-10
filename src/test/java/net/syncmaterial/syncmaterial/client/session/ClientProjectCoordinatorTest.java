@@ -117,6 +117,71 @@ class ClientProjectCoordinatorTest {
     }
 
     @Test
+    void directEditorSwitchKeepsPickupStateAndWarehouseInterestAligned() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        this.session.projectView().setPickup("project", true);
+        this.session.pickup().setActive(true);
+        this.sent.clear();
+
+        this.session.projectView().openEditor("other");
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.scope().projectId().equals("other")).findFirst().orElseThrow();
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
+                        open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+
+        assertNull(this.coordinator.materialList(), "direct editor switches still do not transfer the material GUI");
+        assertTrue(this.session.pickup().isActive());
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket command
+                        && command.scope().projectId().equals("other")
+                        && command.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.SET_INTERESTS
+                        && (command.interestMask() & net.syncmaterial.syncmaterial.core.InterestKind.WAREHOUSE_CONTENTS.bit()) != 0));
+    }
+
+    @Test
+    void legacyDirectReplacementMigratesBothLegacySubscriptions() {
+        this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
+                false, false, "", List.of(), true);
+        this.session.pickup().setActive(true);
+        this.sent.clear();
+
+        this.coordinator.presentMaterialList("other", "Other", List.of(),
+                false, false, "", List.of(), true);
+
+        assertTrue(this.session.pickup().isActive());
+        assertEquals("other", this.coordinator.materialList().getSchematicId());
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket close
+                        && close.schematicId().equals("project")));
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
+                        && request.schematicId().equals("project") && !request.subscribe()));
+        assertTrue(this.sent.stream().anyMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
+                        && request.schematicId().equals("other") && request.subscribe()));
+    }
+
+    @Test
+    void modernLegacyReplacementDoesNotCreateLegacyPickupSubscription() {
+        this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
+                false, false, "", List.of(), true);
+        this.session.handshake().response(5, "server", true);
+        this.session.pickup().setActive(true);
+        this.sent.clear();
+
+        this.coordinator.presentMaterialList("other", "Other", List.of(),
+                false, false, "", List.of(), true);
+
+        assertTrue(this.sent.stream().noneMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
+                        && request.schematicId().equals("other") && request.subscribe()));
+    }
+
+    @Test
     void initialOpenPreservesCallerOwnedPickupState() {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");

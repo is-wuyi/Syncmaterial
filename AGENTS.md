@@ -145,7 +145,7 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 - 收集缺口 = `max(0, countTotal - stagingCount - warehouseCount - allPlayersCount)`；搬运口径见 `ProgressFormulas.pickupMissing`，HUD/GUI 使用同一公式
 - Foundation 区域库存同项目按物理来源去重，备货区优先；重叠提示与未知／过期警告分开
 - 项目删除与孤立容器回收在同一 SQLite 事务完成；仅清理由 `area_chunk_containers` 不再引用的容器，其他项目或全局仓库仍在引用的物理库存必须保留。
-- Foundation 区域发布以 before/after 快照的 `AreaPublishScope` 分类为准，不按 action 猜测影响范围；staging 只更新所属项目，仓库定义／几何只影响全局视图及旧新引用项目，staging-only 不重复全局仓库广播。几何与引用变化要补既有取货快照，纯改名不补取货；删除项目保留删除广播但不再发新配置，行 revision 单独变化不发布。
+- Foundation 区域发布以 before/after 快照的 `AreaPublishScope` 分类为准，不按 action 猜测影响范围；staging 只更新所属项目，仓库定义／几何只影响全局视图及旧新引用项目，staging-only 不重复全局仓库广播。几何与引用变化要补既有取货快照，纯改名不补取货；删除项目保留删除广播但不再发新配置，行 revision 单独变化不发布。typed 差异推送细分 staging 与 warehouse-ref 通道，复合变化可各发一次；OPEN／刷新仍全量发送两类配置，不能因差量优化漏掉首次同步。
 - Foundation 扫描只读已加载区块的现有方块实体；不初始化待加载实体，不展开 loot；卸载不等于拆箱
 - 区域扫描批次架构、协议与验收见 `docs/rewrite/area-scanning.md`
 - `StagingAreaSelector` 使用 `isPressed()` 而非 `wasPressed()` 检测鼠标点击（避免被游戏输入系统消耗）
@@ -160,10 +160,12 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 - 协议 1—4 取货按玩家所有已订阅项目的仓库 ID 并集推送。legacy 引用增删只刷新已有项目条目并主动推送当前并集，最后一个引用移除也必须发空快照；不得给无关项目创建订阅或要求玩家重开取货。
 - Foundation 旧取货在引用集合变化后，只让相关旧订阅者经现有连接／generation 围栏重建快照；普通区域编辑不额外推送，同一玩家一次合并投递。线框订阅与取货订阅是不同职责，不能混为同一集合。
 - Foundation 旧材料清单失败时只发真实系统聊天，不发伪造的空成功清单、不订阅；旧取货在同一读事务区分项目缺失与存在但无容器，缺失项目不得污染其他有效并集，暂态故障不退订。删除同时清理仅取货订阅，迟到的异步结果不得越过连接／generation 清掉新订阅。
-- `LegacyWarehouseNetworkAdapter` 由 `LegacyServerContext` 持有，统一旧取货与线框投影：订阅初始即使为空也发包；脏扫描推送跳过空并集；引用刷新只更新既有项目且最后引用移除必须发空快照。旧包与协议 5 的引用增删共用该组件，现代客户端仍忽略旧包；业务层不得再反向调用 `ModNetworkHandler` 的重复投影实现。
+- `LegacyWarehouseNetworkAdapter` 由 `LegacyServerContext` 持有，统一旧取货与线框投影：订阅初始即使为空也发包；脏扫描推送跳过空并集；引用刷新只更新既有项目且最后引用移除必须发空快照。旧包与协议 5 的引用增删共用该组件，现代客户端仍忽略旧包；业务层不得再反向调用 `ModNetworkHandler` 的重复投影实现。删除项目时先清 staging 缓存，再在订阅仍存在时 `refreshProjectReferences` 推送删除后的并集（含空快照），随后才 `forgetProject`；仓库定义未变时仅向删除前材料订阅者刷新 referencedIds，不做全员区域重播，最后发送删除通知。不得用会跳过空并集且重复无关项目的普通脏推送替代。
 - legacy 的 Join／Leave／批量分配／Kick 在副作用前校验材料 ID 归属，外来 ID 整包拒绝；`SchematicDatabase.executeUpdate` 返回受影响行数，退出只在实际删除命中时清内存，正常幂等操作不变。
 - 编辑器坐标意图在失效丢弃时通过 `UpdateDebouncer` 回调清目标字段，正常发送则保留到 SAVED/IDLE，兼顾失效恢复与 SAVING 窗口；旧协议世界侧只重建当前项目线框，删除与空 areas 清理例外。
 - 单活跃项目下查看不等于切换：协议 5 用独立 preview 视图保留活动项目租约，旧协议预览不发送 LIST；预览只读，只有 Syncmatica 行内按钮或材料清单底部“设为当前项目”才提升。提升复用原子切换并全量重同步背包、取货及 AREA_CONFIG；关闭预览只退订预览项目，迟到回包不得顶掉新意图。激活时用权威个人观测初始化背包 diff，零观测不生成零包，消失材料补 0 且零键移除避免重复；预览团队状态只缓存，提升后应用；旧协议取货显式迁移订阅，活动项目删除也退订。
+- 直接 editor／project 切换不转移旧材料 GUI，但后台 pickup 本地状态必须与恢复的 `WAREHOUSE_CONTENTS` 兴趣一致；legacy 直接替换成对关闭旧材料／取货订阅并按偏好恢复新项目，现代协议下迟到旧响应不得另建旧取货订阅。
+- `HiddenWarehouses` 多人键沿用 `serverInfo.ip`，单人键使用 `singleplayer:<存档文件夹名>`，只取目录名不写绝对路径；旧 `singleplayer#ID` 无法判定存档归属，加载时丢弃并恢复可见，不能继续跨存档误隐藏。
 - HUD 标题始终使用活动项目名并按窗口截断；预览页底栏标明当前项目，Syncmatica 当前行仅显示不可点击的“当前项目”标记，非当前行才提供显式提升，不能用展示变化替代切换。
 - 服务端每连接最多保留 8 个不同项目／全局 scope 视图，同 scope 刷新与 close 不受上限影响；Foundation 对拒绝的 OPEN／SET_INTERESTS 明确回错，零 mask 缺项目必须删除视图，不能静默遗留空订阅。
 - 缺失原理图等待与正常材料订阅分离：每连接最多等待8份、30秒，重复查询刷新；出现即转正并发送真实材料数据，到期先复查，超限、超时、关闭与断线清理。等待包含连接代次，opening 被取消后不得阻塞后续投递；fence与token使用60秒有效期，过期自动清理，不设永久项目数量上限；opening阻塞的查询保存原始token并在解除后重试，close/delete后旧token不得复活。等待超时／超限不得删除其他正常订阅，读取失败与不存在分开。

@@ -414,9 +414,18 @@ public final class LegacyServerContext implements AutoCloseable {
     public void schematicRemoved(String schematicId, java.util.function.BooleanSupplier currentIntent) {
         execute(() -> ingest.publishIfCurrent(currentIntent, () -> {
             forgetPlacementName(schematicId);
-            subscriptions.forgetProject(schematicId);
+            // 顺序不可交换：先捕获材料订阅者，再清区域缓存并让取货订阅者收到删除后的并集。
+            // 仓库定义未变，之后只需向这些材料订阅者刷新 referencedIds，无需全员重播。
+            var affectedAreaSubscribers = subscriptions.materialSubscribers(schematicId);
             staging.forgetProject(schematicId);
+            warehouseProjection.refreshProjectReferences(schematicId);
+            // projectViews.projectDeleted 内部也会 forgetProject，这里先显式清理，
+            // 不依赖另一个投影的早退分支。
+            subscriptions.forgetProject(schematicId);
             projectViews.projectDeleted(schematicId);
+            // refreshProjectReferences 已覆盖全部受影响的取货订阅者（含空快照）；
+            // 这里只重算删除前材料订阅者的 referencedIds，不再重复容器或全员区域包。
+            for (var player : affectedAreaSubscribers) warehouseProjection.sendAreas(player);
             ModNetworkHandler.sendToPlayers(this, java.util.Set.copyOf(server.getPlayerList().getPlayers()),
                     new StagingAreaConfigResponseS2CPacket("SCHEMATIC_DELETED", schematicId, "", true, "", java.util.List.of()));
         }));

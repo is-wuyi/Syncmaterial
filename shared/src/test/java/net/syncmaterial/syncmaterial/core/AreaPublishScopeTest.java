@@ -23,7 +23,8 @@ class AreaPublishScopeTest {
         assertEquals(Set.of("p1"), renamed.broadcastProjects());
         assertEquals(Set.of("p1"), renamed.listProjects());
         assertTrue(renamed.referenceListProjects().isEmpty());
-        assertEquals(Set.of("p1"), renamed.typedProjects());
+        assertEquals(Set.of("p1"), renamed.typedStagingProjects());
+        assertTrue(renamed.typedReferenceProjects().isEmpty());
         assertTrue(renamed.pickupProjects().isEmpty());
         assertTrue(renamed.referenceChangedProjects().isEmpty());
         assertFalse(renamed.warehouseDefinitionsChanged());
@@ -45,7 +46,8 @@ class AreaPublishScopeTest {
         assertTrue(scope.broadcastProjects().isEmpty());
         assertTrue(scope.listProjects().isEmpty());
         assertTrue(scope.referenceListProjects().isEmpty());
-        assertTrue(scope.typedProjects().isEmpty());
+        assertTrue(scope.typedStagingProjects().isEmpty());
+        assertTrue(scope.typedReferenceProjects().isEmpty());
         assertTrue(scope.pickupProjects().isEmpty());
         assertTrue(scope.referenceChangedProjects().isEmpty());
         assertFalse(scope.warehouseDefinitionsChanged());
@@ -60,7 +62,8 @@ class AreaPublishScopeTest {
         assertEquals(Set.of("p1", "p2"), scope.broadcastProjects());
         assertTrue(scope.listProjects().isEmpty());
         assertEquals(Set.of("p1", "p2"), scope.referenceListProjects());
-        assertEquals(Set.of("p1", "p2"), scope.typedProjects());
+        assertTrue(scope.typedStagingProjects().isEmpty());
+        assertEquals(Set.of("p1", "p2"), scope.typedReferenceProjects());
         assertEquals(Set.of("p1", "p2"), scope.pickupProjects());
         assertTrue(scope.referenceChangedProjects().isEmpty());
         assertTrue(scope.warehouseDefinitionsChanged());
@@ -78,7 +81,8 @@ class AreaPublishScopeTest {
         assertTrue(scope.listProjects().isEmpty());
         assertTrue(scope.warehouseDefinitionsChanged());
         assertEquals(Set.of("p1"), scope.referenceListProjects());
-        assertEquals(Set.of("p1"), scope.typedProjects());
+        assertTrue(scope.typedStagingProjects().isEmpty());
+        assertEquals(Set.of("p1"), scope.typedReferenceProjects());
         assertTrue(scope.pickupProjects().isEmpty());
     }
 
@@ -89,7 +93,8 @@ class AreaPublishScopeTest {
         assertTrue(added.broadcastProjects().isEmpty());
         assertTrue(added.listProjects().isEmpty());
         assertTrue(added.referenceListProjects().isEmpty());
-        assertTrue(added.typedProjects().isEmpty());
+        assertTrue(added.typedStagingProjects().isEmpty());
+        assertTrue(added.typedReferenceProjects().isEmpty());
         assertTrue(added.pickupProjects().isEmpty());
         assertTrue(added.warehouseDefinitionsChanged());
 
@@ -108,7 +113,8 @@ class AreaPublishScopeTest {
         assertEquals(Set.of("p1"), scope.broadcastProjects());
         assertTrue(scope.listProjects().isEmpty());
         assertEquals(Set.of("p1"), scope.referenceListProjects());
-        assertEquals(Set.of("p1"), scope.typedProjects());
+        assertTrue(scope.typedStagingProjects().isEmpty());
+        assertEquals(Set.of("p1"), scope.typedReferenceProjects());
         assertEquals(Set.of("p1"), scope.pickupProjects());
         assertEquals(Set.of("p1"), scope.referenceChangedProjects());
         assertFalse(scope.warehouseDefinitionsChanged());
@@ -124,7 +130,8 @@ class AreaPublishScopeTest {
         assertEquals(Set.of("p1", "p2"), scope.broadcastProjects());
         assertEquals(Set.of("p1"), scope.listProjects());
         assertTrue(scope.referenceListProjects().isEmpty(), "deleted projects must not receive new reference lists");
-        assertTrue(scope.typedProjects().isEmpty());
+        assertTrue(scope.typedStagingProjects().isEmpty());
+        assertTrue(scope.typedReferenceProjects().isEmpty());
         assertTrue(scope.pickupProjects().isEmpty(), "deleted projects must not receive pickup snapshots");
         assertTrue(scope.referenceChangedProjects().isEmpty());
         assertFalse(scope.warehouseDefinitionsChanged());
@@ -143,7 +150,8 @@ class AreaPublishScopeTest {
         assertEquals(Set.of("p1", "p2"), scope.broadcastProjects());
         assertEquals(Set.of("p1"), scope.listProjects());
         assertEquals(Set.of("p1"), scope.referenceListProjects());
-        assertEquals(Set.of("p1"), scope.typedProjects());
+        assertEquals(Set.of("p1"), scope.typedStagingProjects());
+        assertEquals(Set.of("p1"), scope.typedReferenceProjects());
         assertEquals(Set.of("p1"), scope.pickupProjects());
         assertTrue(scope.warehouseDefinitionsChanged());
     }

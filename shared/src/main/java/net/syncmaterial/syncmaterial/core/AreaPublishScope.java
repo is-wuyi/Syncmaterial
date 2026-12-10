@@ -11,7 +11,8 @@ public record AreaPublishScope(
         Set<String> broadcastProjects,
         Set<String> listProjects,
         Set<String> referenceListProjects,
-        Set<String> typedProjects,
+        Set<String> typedStagingProjects,
+        Set<String> typedReferenceProjects,
         Set<String> pickupProjects,
         Set<String> referenceChangedProjects,
         boolean warehouseDefinitionsChanged) {
@@ -20,7 +21,8 @@ public record AreaPublishScope(
         broadcastProjects = Set.copyOf(broadcastProjects);
         listProjects = Set.copyOf(listProjects);
         referenceListProjects = Set.copyOf(referenceListProjects);
-        typedProjects = Set.copyOf(typedProjects);
+        typedStagingProjects = Set.copyOf(typedStagingProjects);
+        typedReferenceProjects = Set.copyOf(typedReferenceProjects);
         pickupProjects = Set.copyOf(pickupProjects);
         referenceChangedProjects = Set.copyOf(referenceChangedProjects);
     }
@@ -95,13 +97,14 @@ public record AreaPublishScope(
         broadcast.addAll(deleted);
 
         Set<String> lists = union(staging, renamed);
-        Set<String> typed = union(staging, references, warehouseAffected);
+        Set<String> typedReferences = union(references, warehouseAffected);
         Set<String> pickups = union(stagingGeometry, references, warehouseGeometryAffected);
-        Set<String> refLists = union(references, warehouseAffected);
+        Set<String> refLists = typedReferences;
         Set<String> existing = after.projectNames().keySet();
         return new AreaPublishScope(broadcast, intersection(lists, existing),
-                intersection(refLists, existing), intersection(typed, existing),
-                intersection(pickups, existing), intersection(references, existing), warehouseDefinitions);
+                intersection(refLists, existing), intersection(staging, existing),
+                intersection(typedReferences, existing), intersection(pickups, existing),
+                intersection(references, existing), warehouseDefinitions);
     }
 
     private static boolean sameDefinition(AreaDefinition first, AreaDefinition second) {

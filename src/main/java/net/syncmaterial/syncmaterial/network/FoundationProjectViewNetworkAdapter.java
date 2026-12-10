@@ -462,13 +462,20 @@ final class FoundationProjectViewNetworkAdapter {
 
     static void publishConfiguration(MinecraftServer server, ServerRuntime runtime,
                                              ProjectViewScope scope, AreaCatalog catalog) {
+        publishConfiguration(server, runtime, scope, catalog, true, true);
+    }
+
+    /** Delta publications select channels; initial opens and refreshes use the all-channel overload. */
+    static void publishConfiguration(MinecraftServer server, ServerRuntime runtime,
+            ProjectViewScope scope, AreaCatalog catalog, boolean includeStaging,
+            boolean includeWarehouseReferences) {
         Map<ProjectViewTracker.View, Boolean> targets = new LinkedHashMap<>();
         for (var kind : List.of(InterestKind.AREA_CONFIG, InterestKind.OUTLINES)) {
             for (var view : runtime.views().views(scope, kind)) targets.put(view, true);
         }
         for (var view : targets.keySet()) {
-            sendConfiguration(server, runtime, view, scope, catalog, "LIST");
-            if (scope.isProject()) {
+            if (includeStaging) sendConfiguration(server, runtime, view, scope, catalog, "LIST");
+            if (includeWarehouseReferences && scope.isProject()) {
                 sendConfiguration(server, runtime, view, scope, catalog, "LIST_WAREHOUSE_REFS");
             }
         }

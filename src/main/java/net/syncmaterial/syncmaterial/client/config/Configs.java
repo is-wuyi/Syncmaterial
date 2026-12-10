@@ -12,9 +12,12 @@ import fi.dy.masa.malilib.util.data.json.JsonUtils;
 /*import fi.dy.masa.malilib.util.JsonUtils;
 *///?}
 import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.client.WarehouseVisibility;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 public class Configs implements IConfigHandler {
     private static final String CONFIG_FILE_NAME = SyncMaterial.MOD_ID + ".json";
@@ -89,24 +92,23 @@ public class Configs implements IConfigHandler {
     /**
      * 被单独隐藏的仓库线框（持久化到配置文件的 HiddenWarehouses 段）。
      *
-     * key 形如 "serverAddress#warehouseId"：仓库 ID 是服务端数据库自增值，
-     * 不同服务器会出现相同 ID，不带服务器前缀会导致跨服误隐藏。
-     * 采用"记录隐藏项"而非"记录显示项"，这样新建的仓库默认可见。
+     * <p>条目键由 {@link WarehouseVisibility} 统一生成：多人沿用
+     * "serverInfo.ip#warehouseId"，单人为
+     * "singleplayer:&lt;存档文件夹名&gt;#warehouseId"。仓库 ID 是服务端数据库自增值，
+     * 不同服务器、不同单人存档都会出现相同 ID，不带来源前缀会导致误隐藏。</p>
+     *
+     * <p>旧版的 "singleplayer#warehouseId" 无法判断属于哪个存档，加载时由
+     * {@link WarehouseVisibility#replaceFromStoredKeys} 丢弃（恢复可见），不猜归属。
+     * 采用"记录隐藏项"而非"记录显示项"，这样新建的仓库默认可见。</p>
      */
-    private static final java.util.Set<String> hiddenWarehouses =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    private static String warehouseKey(String serverKey, int warehouseId) {
-        return serverKey + "#" + warehouseId;
-    }
+    private static final WarehouseVisibility hiddenWarehouses = new WarehouseVisibility();
 
     public static boolean isWarehouseHidden(String serverKey, int warehouseId) {
-        return hiddenWarehouses.contains(warehouseKey(serverKey, warehouseId));
+        return hiddenWarehouses.isHidden(serverKey, warehouseId);
     }
 
     public static void setWarehouseHidden(String serverKey, int warehouseId, boolean hidden) {
-        String key = warehouseKey(serverKey, warehouseId);
-        boolean changed = hidden ? hiddenWarehouses.add(key) : hiddenWarehouses.remove(key);
+        boolean changed = hiddenWarehouses.setHidden(serverKey, warehouseId, hidden);
         if (changed) {
             // 内存状态已生效；落盘失败只影响下次启动的记忆，不能让按钮操作整体抛出
             try {
@@ -150,18 +152,16 @@ public class Configs implements IConfigHandler {
     }
 
     private static void readHiddenWarehouses(com.google.gson.JsonObject root) {
-        hiddenWarehouses.clear();
-        if (!root.has(HIDDEN_WAREHOUSES_KEY) || !root.get(HIDDEN_WAREHOUSES_KEY).isJsonArray()) {
-            return;
-        }
-        for (var element : root.getAsJsonArray(HIDDEN_WAREHOUSES_KEY)) {
-            if (element.isJsonPrimitive()) {
-                String key = element.getAsString();
-                if (!key.isBlank()) {
-                    hiddenWarehouses.add(key);
+        List<String> storedKeys = new ArrayList<>();
+        if (root.has(HIDDEN_WAREHOUSES_KEY) && root.get(HIDDEN_WAREHOUSES_KEY).isJsonArray()) {
+            for (var element : root.getAsJsonArray(HIDDEN_WAREHOUSES_KEY)) {
+                if (element.isJsonPrimitive()) {
+                    storedKeys.add(element.getAsString());
                 }
             }
         }
+        // 空白项与旧版 "singleplayer#id" 模糊键在这里被丢弃；只保留可确定来源的键
+        hiddenWarehouses.replaceFromStoredKeys(storedKeys);
     }
 
     public static void saveToFile() {
@@ -179,7 +179,7 @@ public class Configs implements IConfigHandler {
         ConfigUtils.writeConfigBase(root, "Render", Render.OPTIONS);
 
         var hidden = new com.google.gson.JsonArray();
-        for (String key : hiddenWarehouses) {
+        for (String key : hiddenWarehouses.storedKeys()) {
             hidden.add(key);
         }
         root.add(HIDDEN_WAREHOUSES_KEY, hidden);

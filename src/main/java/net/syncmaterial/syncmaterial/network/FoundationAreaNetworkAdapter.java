@@ -250,9 +250,13 @@ final class FoundationAreaNetworkAdapter {
             }
         }
         publishWarehouseContainers(server, runtime, scope.pickupProjects());
-        for (String projectId : scope.typedProjects()) {
+        for (String projectId : scope.typedStagingProjects()) {
             FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
-                    ProjectViewScope.project(projectId), after);
+                    ProjectViewScope.project(projectId), after, true, false);
+        }
+        for (String projectId : scope.typedReferenceProjects()) {
+            FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
+                    ProjectViewScope.project(projectId), after, false, true);
         }
         if (scope.warehouseDefinitionsChanged()) {
             FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
