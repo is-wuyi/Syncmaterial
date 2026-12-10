@@ -653,6 +653,69 @@ class FoundationProjectViewNetworkAdapterTest {
     }
 
     @Test
+    void stagingMutationPublishesTypedConfigOnlyForAffectedScope() {
+        ProjectViewScope unrelated = ProjectViewScope.project("unrelated");
+        views.open(playerId, 1L, SCOPE, 10, 1, InterestKind.AREA_CONFIG.bit());
+        views.open(playerId, 1L, unrelated, 11, 1, InterestKind.AREA_CONFIG.bit());
+        views.open(playerId, 1L, GLOBAL, 12, 1, InterestKind.AREA_CONFIG.bit());
+        AreaDefinition staging = area(1, PROJECT, AreaKind.STAGING_AREA, "Staging", 0, 4);
+        AreaCatalog before = new AreaCatalog(List.of(), Map.of(),
+                Map.of(PROJECT, "Project", "unrelated", "Unrelated"), 1);
+        AreaCatalog after = new AreaCatalog(List.of(staging), Map.of(),
+                Map.of(PROJECT, "Project", "unrelated", "Unrelated"), 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        List<ProjectViewS2CPacket> configs = configurationPackets();
+        assertEquals(2, configs.size());
+        assertEquals(Set.of(SCOPE), configs.stream().map(ProjectViewS2CPacket::scope).collect(java.util.stream.Collectors.toSet()));
+        assertTrue(configs.stream().allMatch(packet -> packet.viewId() == 10));
+        assertTrue(configs.stream().noneMatch(packet -> packet.scope().equals(unrelated) || packet.scope().equals(GLOBAL)));
+    }
+
+    @Test
+    void warehouseGeometryPublishesGlobalAndReferencingProjectRefs() {
+        ProjectViewScope other = ProjectViewScope.project("other");
+        ProjectViewScope unrelated = ProjectViewScope.project("unrelated");
+        views.open(playerId, 1L, SCOPE, 10, 1, InterestKind.AREA_CONFIG.bit());
+        views.open(playerId, 1L, other, 11, 1, InterestKind.OUTLINES.bit());
+        views.open(playerId, 1L, unrelated, 12, 1, InterestKind.AREA_CONFIG.bit());
+        views.open(playerId, 1L, GLOBAL, 13, 1, InterestKind.AREA_CONFIG.bit());
+        AreaDefinition beforeWarehouse = area(1, null, AreaKind.WAREHOUSE, "Warehouse", 0, 4);
+        AreaDefinition afterWarehouse = area(1, null, AreaKind.WAREHOUSE, "Warehouse", 10, 14);
+        Map<String, Set<Integer>> references = Map.of(PROJECT, Set.of(1), "other", Set.of(1));
+        Map<String, String> names = Map.of(PROJECT, "Project", "other", "Other", "unrelated", "Unrelated");
+        AreaCatalog before = new AreaCatalog(List.of(beforeWarehouse), references, names, 1);
+        AreaCatalog after = new AreaCatalog(List.of(afterWarehouse), references, names, 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        List<ProjectViewS2CPacket> configs = configurationPackets();
+        assertEquals(2, configs.stream().filter(packet -> packet.scope().equals(SCOPE)).count());
+        assertEquals(2, configs.stream().filter(packet -> packet.scope().equals(other)).count());
+        assertEquals(1, configs.stream().filter(packet -> packet.scope().equals(GLOBAL)).count());
+        assertTrue(configs.stream().noneMatch(packet -> packet.scope().equals(unrelated)));
+        assertTrue(configs.stream().filter(packet -> packet.scope().isProject()).allMatch(packet ->
+                packet.configuration().orElseThrow().areas().equals(List.of(afterWarehouse))
+                        || packet.configuration().orElseThrow().areas().isEmpty()));
+    }
+
+    @Test
+    void unrelatedTypedViewReceivesNothingOnStagingEdit() {
+        ProjectViewScope unrelated = ProjectViewScope.project("unrelated");
+        views.open(playerId, 1L, unrelated, 11, 1, InterestKind.AREA_CONFIG.bit());
+        AreaDefinition staging = area(1, PROJECT, AreaKind.STAGING_AREA, "Staging", 0, 4);
+        AreaCatalog before = new AreaCatalog(List.of(), Map.of(),
+                Map.of(PROJECT, "Project", "unrelated", "Unrelated"), 1);
+        AreaCatalog after = new AreaCatalog(List.of(staging), Map.of(),
+                Map.of(PROJECT, "Project", "unrelated", "Unrelated"), 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        assertTrue(configurationPackets().isEmpty());
+    }
+
+    @Test
     void oneBroadcastReadsOnceAndFansOutTheSameSnapshot() {
         UUID observerId = UUID.randomUUID();
         ServerPlayer observer = player(observerId, "Observer");
@@ -1017,6 +1080,18 @@ class FoundationProjectViewNetworkAdapterTest {
         if (server != null) when(world.getServer()).thenReturn(server);
         when(result.level()).thenReturn(world);
         return result;
+    }
+
+    private List<ProjectViewS2CPacket> configurationPackets() {
+        return packets.stream().filter(ProjectViewS2CPacket.class::isInstance)
+                .map(ProjectViewS2CPacket.class::cast)
+                .filter(packet -> packet.result() == ProjectViewS2CPacket.Result.CONFIG)
+                .toList();
+    }
+
+    private static AreaDefinition area(int id, String projectId, AreaKind kind, String name, int first, int last) {
+        return new AreaDefinition(id, projectId, kind, name, "minecraft:overworld",
+                new AreaBounds(first, 0, first, last, 2, last), 1, 1);
     }
 
     private ProjectViewCommandC2SPacket command(ProjectViewScope scope, long requestId,

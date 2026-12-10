@@ -17,9 +17,11 @@ import net.syncmaterial.syncmaterial.core.AreaBounds;
 import net.syncmaterial.syncmaterial.core.AreaCatalog;
 import net.syncmaterial.syncmaterial.core.AreaDefinition;
 import net.syncmaterial.syncmaterial.core.AreaKind;
+import net.syncmaterial.syncmaterial.core.AreaPublishScope;
 import net.syncmaterial.syncmaterial.core.AreaSpec;
 import net.syncmaterial.syncmaterial.core.ContainerKey;
 import net.syncmaterial.syncmaterial.core.ContainerObservation;
+import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
@@ -221,56 +223,62 @@ final class FoundationAreaNetworkAdapter {
 
     static void publishConfiguration(MinecraftServer server, ServerRuntime runtime,
                                              AreaCatalog before, AreaCatalog after) {
-        Set<String> projects = new HashSet<>(before.projectNames().keySet());
-        projects.addAll(after.projectNames().keySet());
-        for (String projectId : projects) {
+        AreaPublishScope scope = AreaPublishScope.diff(before, after);
+        for (String projectId : scope.broadcastProjects()) {
             runtime.requestBroadcast(projectId);
+        }
+        for (String projectId : scope.listProjects()) {
             for (UUID playerId : runtime.subscribers(projectId)) {
                 ServerPlayer player = server.getPlayerList().getPlayer(playerId);
-                if (player != null && after.projectNames().containsKey(projectId)) {
-                    sendList(runtime, player, after, "LIST", projectId);
-                    sendList(runtime, player, after, "LIST_WAREHOUSE_REFS", projectId);
-                }
+                if (player != null) sendList(runtime, player, after, "LIST", projectId);
             }
         }
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) sendWarehouseAreas(runtime, player, after);
-        publishWarehouseContainers(server, runtime, before, after);
-        for (String projectId : projects) {
-            FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
-                    net.syncmaterial.syncmaterial.core.ProjectViewScope.project(projectId), after);
+        for (String projectId : scope.referenceListProjects()) {
+            for (UUID playerId : runtime.subscribers(projectId)) {
+                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+                if (player != null) sendList(runtime, player, after, "LIST_WAREHOUSE_REFS", projectId);
+            }
         }
-        FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
-                net.syncmaterial.syncmaterial.core.ProjectViewScope.globalWarehouse(), after);
+        if (scope.warehouseDefinitionsChanged()) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) sendWarehouseAreas(runtime, player, after);
+        } else {
+            Set<UUID> recipients = new HashSet<>();
+            for (String projectId : scope.referenceChangedProjects()) recipients.addAll(runtime.subscribers(projectId));
+            for (UUID playerId : recipients) {
+                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+                if (player != null) sendWarehouseAreas(runtime, player, after);
+            }
+        }
+        publishWarehouseContainers(server, runtime, scope.pickupProjects());
+        for (String projectId : scope.typedProjects()) {
+            FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
+                    ProjectViewScope.project(projectId), after);
+        }
+        if (scope.warehouseDefinitionsChanged()) {
+            FoundationProjectViewNetworkAdapter.publishConfiguration(server, runtime,
+                    ProjectViewScope.globalWarehouse(), after);
+        }
     }
 
     /**
-     * Legacy clients cache warehouse contents for their subscribed projects. Reference edits
-     * change that projection even though the warehouse definitions themselves may not move, so
-     * resend the existing snapshot once per affected player. Ordinary area edits leave the
-     * reference sets untouched and must not add a push.
+     * Legacy clients cache warehouse contents for their subscribed projects. Reference and
+     * geometry edits change pickup availability even when warehouse definitions stay put, so
+     * resend the existing snapshot once per affected player. Pure renames and revision-only
+     * updates must not add a push.
      */
     private static void publishWarehouseContainers(MinecraftServer server, ServerRuntime runtime,
-                                                   AreaCatalog before, AreaCatalog after) {
-        Set<String> changed = changedWarehouseReferences(before, after);
-        if (changed.isEmpty()) return;
+                                                   Set<String> projects) {
+        if (projects.isEmpty()) return;
         FoundationDeliveryTracker delivery = FoundationNetworkAdapter.delivery(runtime);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             UUID playerId = player.getUUID();
             long connection = runtime.connection(playerId);
-            for (String projectId : changed) {
+            for (String projectId : projects) {
                 if (!delivery.hasWarehouseSubscription(playerId, connection, projectId)) continue;
                 sendWarehouseContainers(server, runtime, player);
                 break;
             }
         }
-    }
-
-    private static Set<String> changedWarehouseReferences(AreaCatalog before, AreaCatalog after) {
-        Set<String> projects = new HashSet<>(before.warehouseReferences().keySet());
-        projects.addAll(after.warehouseReferences().keySet());
-        projects.removeIf(projectId -> before.referencedWarehouseIds(projectId)
-                .equals(after.referencedWarehouseIds(projectId)));
-        return projects;
     }
 
     private static void sendList(ServerRuntime runtime, ServerPlayer player, AreaCatalog catalog,

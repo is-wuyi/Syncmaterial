@@ -355,6 +355,7 @@ public final class SqliteProjectStore implements AutoCloseable {
             requireProjectId(projectId);
             return submit("removeProject", () -> inTransaction("removeProject", connection -> {
                 ProjectWrites.removeProject(connection, projectId);
+                AreaWrites.gcContainers(connection);
                 return null;
             }));
         } catch (Throwable failure) {

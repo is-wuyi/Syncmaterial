@@ -36,6 +36,8 @@ import net.syncmaterial.syncmaterial.core.ProjectState;
 import net.syncmaterial.syncmaterial.server.area.AreaScanService;
 import net.syncmaterial.syncmaterial.server.runtime.MaterialCatalogTracker;
 import net.syncmaterial.syncmaterial.server.runtime.ProjectProgressRead;
+import net.syncmaterial.syncmaterial.server.runtime.ProjectInterestRegistry;
+import net.syncmaterial.syncmaterial.server.runtime.ProjectViewTracker;
 import net.syncmaterial.syncmaterial.server.runtime.OnlineInventorySnapshot;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
@@ -68,6 +70,8 @@ class FoundationNetworkAdapterTest {
     private TeamManagementService teams;
     private CollaborationService collaboration;
     private AreaScanService areas;
+    private ProjectViewTracker views;
+    private ProjectInterestRegistry interests;
     private ServerPlayNetworking.Context context;
 
     @BeforeAll
@@ -108,6 +112,9 @@ class FoundationNetworkAdapterTest {
                 Optional.of(new TeamState(PROJECT, owner(), List.of(), true))));
         when(runtime.isOpen()).thenReturn(true);
         when(runtime.connection(playerId)).thenReturn(1L);
+        interests = new ProjectInterestRegistry();
+        views = new ProjectViewTracker(interests);
+        when(runtime.views()).thenReturn(views);
         when(runtime.isMaterialSnapshotCurrent(any(ProjectSnapshot.class))).thenReturn(true);
         when(runtime.catalogs()).thenReturn(new MaterialCatalogTracker());
         when(runtime.subscribers(PROJECT)).thenReturn(Set.of(playerId));
@@ -143,6 +150,8 @@ class FoundationNetworkAdapterTest {
         networking.close();
         registry.close();
         ProtocolHandshake.clear(server);
+        views.close();
+        interests.close();
     }
 
     @Test
@@ -766,6 +775,180 @@ class FoundationNetworkAdapterTest {
 
         var pushed = packets.stream().filter(WarehouseContainerResponseS2CPacket.class::isInstance).toList();
         assertEquals(1, pushed.size());
+    }
+
+    @Test
+    void stagingMutationDoesNotBroadcastUnrelatedProject() {
+        String other = "other-foundation";
+        var added = area(1, AreaKind.STAGING_AREA, "New", 0, 1);
+        var before = new AreaCatalog(List.of(), Map.of(), Map.of(PROJECT, "Original", other, "Other"), 1);
+        var after = new AreaCatalog(List.of(added), Map.of(), Map.of(PROJECT, "Original", other, "Other"), 2);
+        when(runtime.subscribers(PROJECT)).thenReturn(Set.of(playerId));
+        when(runtime.subscribers(other)).thenReturn(Set.of(playerId));
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime).requestBroadcast(PROJECT);
+        verify(runtime, never()).requestBroadcast(other);
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.action().equals("LIST") && response.schematicId().equals(PROJECT)));
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.schematicId().equals(other)), "unrelated subscribers must not receive either project list");
+        assertTrue(packets.stream().noneMatch(WarehouseAreaResponseS2CPacket.class::isInstance));
+    }
+
+    @Test
+    void stagingRenameSkipsWarehousePacketAndContainerPush() {
+        var before = new AreaCatalog(List.of(area(1, AreaKind.STAGING_AREA, "Before", 0, 1)), Map.of(), Map.of(PROJECT, "Original"), 1);
+        var after = new AreaCatalog(List.of(area(1, AreaKind.STAGING_AREA, "After", 0, 1)), Map.of(), Map.of(PROJECT, "Original"), 2);
+        FoundationNetworkAdapter.delivery(runtime).subscribeWarehouse(playerId, 1L, PROJECT, true);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        assertTrue(packets.stream().noneMatch(WarehouseAreaResponseS2CPacket.class::isInstance));
+        assertTrue(packets.stream().noneMatch(WarehouseContainerResponseS2CPacket.class::isInstance));
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.areas().stream().anyMatch(area -> area.name().equals("After"))));
+    }
+
+    @Test
+    void stagingGeometryChangePushesPickupWithoutWarehouseDefinitionBroadcast() {
+        var before = new AreaCatalog(List.of(area(1, AreaKind.STAGING_AREA, "Staging", 0, 1)),
+                Map.of(), Map.of(PROJECT, "Original"), 1);
+        var after = new AreaCatalog(List.of(area(1, AreaKind.STAGING_AREA, "Staging", 10, 11)),
+                Map.of(), Map.of(PROJECT, "Original"), 2);
+        when(store.warehouseContainersIfPresent(PROJECT, "minecraft:overworld"))
+                .thenReturn(CompletableFuture.completedFuture(Optional.of(List.of())));
+        FoundationNetworkAdapter.delivery(runtime).subscribeWarehouse(playerId, 1L, PROJECT, true);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime).requestBroadcast(PROJECT);
+        assertEquals(1, packets.stream().filter(WarehouseContainerResponseS2CPacket.class::isInstance).count());
+        assertTrue(packets.stream().noneMatch(WarehouseAreaResponseS2CPacket.class::isInstance));
+    }
+
+    @Test
+    void warehouseRenameUpdatesConfigurationWithoutPickupPush() {
+        var warehouse = area(1, AreaKind.WAREHOUSE, "Before", 0, 4);
+        var renamed = new AreaDefinition(1, null, AreaKind.WAREHOUSE, "After", "minecraft:overworld",
+                new AreaBounds(0, 0, 0, 4, 2, 4), 2, 1);
+        var before = new AreaCatalog(List.of(warehouse), Map.of(PROJECT, Set.of(1)), Map.of(PROJECT, "Original"), 1);
+        var after = new AreaCatalog(List.of(renamed), Map.of(PROJECT, Set.of(1)), Map.of(PROJECT, "Original"), 2);
+        FoundationNetworkAdapter.delivery(runtime).subscribeWarehouse(playerId, 1L, PROJECT, true);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime).requestBroadcast(PROJECT);
+        assertEquals(1, packets.stream().filter(WarehouseAreaResponseS2CPacket.class::isInstance).count());
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.action().equals("LIST_WAREHOUSE_REFS") && response.schematicId().equals(PROJECT)));
+        assertTrue(packets.stream().noneMatch(WarehouseContainerResponseS2CPacket.class::isInstance));
+    }
+
+    @Test
+    void warehouseGeometryChangeScopesBroadcastToReferencingProjects() {
+        String other = "other-foundation";
+        String unrelated = "unrelated";
+        Map<String, String> names = Map.of(PROJECT, "Original", other, "Other", unrelated, "Unrelated");
+        var before = new AreaCatalog(List.of(area(1, AreaKind.WAREHOUSE, "Global", 0, 4)),
+                Map.of(PROJECT, Set.of(1), other, Set.of(1)), names, 1);
+        var after = new AreaCatalog(List.of(area(1, AreaKind.WAREHOUSE, "Global", 10, 14)),
+                Map.of(PROJECT, Set.of(1), other, Set.of(1)), names, 2);
+        when(runtime.subscribers(anyString())).thenReturn(Set.of(playerId));
+        when(store.warehouseContainersIfPresent(anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(Optional.of(List.of())));
+        FoundationNetworkAdapter.delivery(runtime).subscribeWarehouse(playerId, 1L, PROJECT, true);
+        FoundationNetworkAdapter.delivery(runtime).subscribeWarehouse(playerId, 1L, other, true);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime).requestBroadcast(PROJECT);
+        verify(runtime).requestBroadcast(other);
+        verify(runtime, never()).requestBroadcast(unrelated);
+        assertTrue(packets.stream().noneMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.schematicId().equals(unrelated)));
+        assertEquals(1, packets.stream().filter(WarehouseAreaResponseS2CPacket.class::isInstance).count());
+        assertEquals(1, packets.stream().filter(WarehouseContainerResponseS2CPacket.class::isInstance).count());
+    }
+
+    @Test
+    void warehouseAddPublishesOnlyGlobalConfiguration() {
+        var before = new AreaCatalog(List.of(), Map.of(), Map.of(), 1);
+        var after = new AreaCatalog(List.of(area(1, AreaKind.WAREHOUSE, "Global", 0, 4)), Map.of(), Map.of(), 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime, never()).requestBroadcast(anyString());
+        assertEquals(1, packets.stream().filter(WarehouseAreaResponseS2CPacket.class::isInstance).count());
+        assertTrue(packets.stream().noneMatch(WarehouseContainerResponseS2CPacket.class::isInstance));
+    }
+
+    @Test
+    void referenceAddPublishesOnlyThatProjectsSubscribers() {
+        String other = "other-foundation";
+        var warehouse = area(1, AreaKind.WAREHOUSE, "Global", 0, 4);
+        var before = new AreaCatalog(List.of(warehouse), Map.of(), Map.of(PROJECT, "Original", other, "Other"), 1);
+        var after = new AreaCatalog(List.of(warehouse), Map.of(other, Set.of(1)),
+                Map.of(PROJECT, "Original", other, "Other"), 2);
+        when(runtime.subscribers(PROJECT)).thenReturn(Set.of());
+        when(runtime.subscribers(other)).thenReturn(Set.of(playerId));
+        UUID observerId = UUID.randomUUID();
+        ServerPlayer observer = mock(ServerPlayer.class);
+        observer.connection = mock(ServerGamePacketListenerImpl.class);
+        when(observer.getUUID()).thenReturn(observerId);
+        when(observer.getName()).thenReturn(Component.literal("Observer"));
+        ServerLevel observerWorld = mock(ServerLevel.class);
+        when(observerWorld.dimension()).thenReturn(net.minecraft.world.level.Level.OVERWORLD);
+        when(observerWorld.getServer()).thenReturn(server);
+        when(observer.level()).thenReturn(observerWorld);
+        when(runtime.connection(observerId)).thenReturn(2L);
+        when(server.getPlayerList().getPlayer(observerId)).thenReturn(observer);
+        when(server.getPlayerList().getPlayers()).thenReturn(List.of(player, observer));
+        assertTrue(ProtocolHandshake.recordHandshake(server, observer, ProtocolVersion.CURRENT, "test"));
+        List<CustomPacketPayload> observerPackets = new ArrayList<>();
+        networking.when(() -> ServerPlayNetworking.send(eq(observer), any())).thenAnswer(invocation -> {
+            observerPackets.add(invocation.getArgument(1));
+            return null;
+        });
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime).requestBroadcast(other);
+        verify(runtime, never()).requestBroadcast(PROJECT);
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof StagingAreaConfigResponseS2CPacket response
+                && response.action().equals("LIST_WAREHOUSE_REFS") && response.schematicId().equals(other)));
+        assertEquals(1, packets.stream().filter(WarehouseAreaResponseS2CPacket.class::isInstance).count());
+        assertTrue(observerPackets.isEmpty(), "an online player without the affected subscription must receive nothing");
+    }
+
+    @Test
+    void deletedProjectKeepsDeletionBroadcastAndSkipsLists() {
+        var staging = area(1, AreaKind.STAGING_AREA, "Old", 0, 1);
+        var warehouse = area(2, AreaKind.WAREHOUSE, "Global", 10, 14);
+        var before = new AreaCatalog(List.of(staging, warehouse), Map.of(PROJECT, Set.of(2)),
+                Map.of(PROJECT, "Original"), 1);
+        var after = new AreaCatalog(List.of(warehouse), Map.of(), Map.of(), 2);
+        when(store.warehouseContainersIfPresent(PROJECT, "minecraft:overworld"))
+                .thenReturn(CompletableFuture.completedFuture(Optional.of(List.of())));
+        FoundationNetworkAdapter.delivery(runtime).subscribeWarehouse(playerId, 1L, PROJECT, true);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime).requestBroadcast(PROJECT);
+        assertTrue(packets.isEmpty(), "deleted projects must not receive lists, warehouse definitions or pickup snapshots");
+    }
+
+    @Test
+    void duplicateSemanticChangePublishesNothing() {
+        var area = area(1, AreaKind.STAGING_AREA, "Same", 0, 1);
+        var before = new AreaCatalog(List.of(area), Map.of(), Map.of(PROJECT, "Original"), 1);
+        var after = new AreaCatalog(List.of(area), Map.of(), Map.of(PROJECT, "Original"), 2);
+
+        FoundationAreaNetworkAdapter.publishConfiguration(server, runtime, before, after);
+
+        verify(runtime, never()).requestBroadcast(anyString());
+        assertTrue(packets.isEmpty());
     }
 
     @Test

@@ -144,6 +144,8 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 
 - 收集缺口 = `max(0, countTotal - stagingCount - warehouseCount - allPlayersCount)`；搬运口径见 `ProgressFormulas.pickupMissing`，HUD/GUI 使用同一公式
 - Foundation 区域库存同项目按物理来源去重，备货区优先；重叠提示与未知／过期警告分开
+- 项目删除与孤立容器回收在同一 SQLite 事务完成；仅清理由 `area_chunk_containers` 不再引用的容器，其他项目或全局仓库仍在引用的物理库存必须保留。
+- Foundation 区域发布以 before/after 快照的 `AreaPublishScope` 分类为准，不按 action 猜测影响范围；staging 只更新所属项目，仓库定义／几何只影响全局视图及旧新引用项目，staging-only 不重复全局仓库广播。几何与引用变化要补既有取货快照，纯改名不补取货；删除项目保留删除广播但不再发新配置，行 revision 单独变化不发布。
 - Foundation 扫描只读已加载区块的现有方块实体；不初始化待加载实体，不展开 loot；卸载不等于拆箱
 - 区域扫描批次架构、协议与验收见 `docs/rewrite/area-scanning.md`
 - `StagingAreaSelector` 使用 `isPressed()` 而非 `wasPressed()` 检测鼠标点击（避免被游戏输入系统消耗）

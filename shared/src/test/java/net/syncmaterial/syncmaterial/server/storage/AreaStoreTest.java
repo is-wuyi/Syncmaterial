@@ -268,6 +268,52 @@ class AreaStoreTest {
         assertFalse(catalog.projectNames().containsKey("p1"));
     }
 
+    @Test
+    void projectDeleteReclaimsOnlyOrphanedContainersInSameTransaction() throws Exception {
+        project("p1");
+        project("p2");
+        AreaDefinition staging = await(store.addArea("p1", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15)));
+        AreaDefinition warehouse = await(store.addArea(null, AreaKind.WAREHOUSE, spec("Global", 0, 0, 15, 15)));
+        assertTrue(await(store.addWarehouseReference("p1", warehouse.id())));
+        assertTrue(await(store.addWarehouseReference("p2", warehouse.id())));
+        scan(staging, new ChunkKey(WORLD, 0, 0),
+                container(1, 1, STONE, 3), container(2, 2, STONE, 5));
+        scan(warehouse, new ChunkKey(WORLD, 0, 0), container(2, 2, STONE, 5));
+        assertEquals(2, containerKeys().size());
+
+        await(store.removeProject("p1"));
+
+        assertEquals(List.of("minecraft:overworld/2/1/2"), containerKeys(),
+                "the source shared with the retained warehouse must survive project cascades");
+        assertTrue((await(store.areaCatalog()).findArea(warehouse.id()).isPresent()));
+        assertEquals(Map.of(STONE, 5L), snapshot("p2").inventory().warehouse());
+
+        assertTrue(await(store.removeArea(null, AreaKind.WAREHOUSE, warehouse.id())));
+        assertTrue(containerKeys().isEmpty());
+    }
+
+    @Test
+    void projectDeleteRollsBackWhenContainerReclamationFails() throws Exception {
+        project("p1");
+        AreaDefinition staging = await(store.addArea("p1", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15)));
+        scan(staging, new ChunkKey(WORLD, 0, 0), container(1, 1, STONE, 3));
+        await(store.runTestSupport(connection -> {
+            try (var statement = connection.createStatement()) {
+                statement.execute("CREATE TRIGGER reject_container_gc BEFORE DELETE ON containers "
+                        + "BEGIN SELECT RAISE(ABORT, 'injected gc failure'); END");
+            }
+            return null;
+        }));
+
+        assertInstanceOf(StorageException.class, failureOf(store.removeProject("p1")));
+
+        AreaCatalog catalog = await(store.areaCatalog());
+        assertTrue(catalog.projectNames().containsKey("p1"));
+        assertTrue(catalog.findArea(staging.id()).isPresent());
+        assertEquals(Map.of(STONE, 3L), snapshot("p1").inventory().staging());
+        assertEquals(List.of("minecraft:overworld/1/1/1"), containerKeys());
+    }
+
     // ========== Projection and warehouse containers ==========
 
     @Test
@@ -532,6 +578,20 @@ class AreaStoreTest {
                 .beginChunkScan(area.id(), area.geometryRevision(), chunk));
         assertTrue(token.isPresent(), "scan must be accepted for current area geometry");
         assertTrue(await(store.areaScanStore().applyChunkScan(token.get(), List.of(observations))));
+    }
+
+    private List<String> containerKeys() throws Exception {
+        return await(store.runTestSupport(connection -> {
+            List<String> keys = new java.util.ArrayList<>();
+            try (var statement = connection.prepareStatement("SELECT world, x, y, z FROM containers ORDER BY world, x, y, z");
+                 var result = statement.executeQuery()) {
+                while (result.next()) {
+                    keys.add(result.getString("world") + "/" + result.getInt("x")
+                            + "/" + result.getInt("y") + "/" + result.getInt("z"));
+                }
+            }
+            return keys;
+        }));
     }
 
     private static <T> T await(CompletableFuture<T> future) throws Exception {

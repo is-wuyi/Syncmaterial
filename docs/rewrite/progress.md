@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-10 |
-| 当前阶段 | 0.4.0-beta.12 缺失原理图等待资源边界本地、验证CI及主开发分支CI全部通过；WP10放行边界仍待复核，WP10／WP11未开始 |
+| 当前阶段 | 0.4.0-beta.13 WP9删除回收与配置广播收敛已通过本地三节点验收；验证CI与主开发分支集成待完成，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
 | 最新实现提交 | [`41ddeb9`](https://github.com/is-wuyi/Syncmaterial/commit/41ddeb9)：0.4.0-beta.12缺失原理图等待与连接生命周期，[验证CI 48452420756](https://github.com/is-wuyi/Syncmaterial/actions/runs/48452420756)9项测试／汇总全成功；[主分支CI 48455521795](https://github.com/is-wuyi/Syncmaterial/actions/runs/48455521795)含离线演示全部10项成功 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.12本地完整验收、验证CI及主开发分支CI全部通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.13本地验收通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 处理WP9删除回收、广播放大等实际维护项；WP10另行整体复核，不自动进入旧实现退场或默认后端切换 |
-| 当前阻塞 | 本批无交付阻塞；其余WP9／WP10工作另行制定范围，不授权WP10退场或默认后端切换 |
-| 发布状态 | 0.4.0-beta.12已提交、集成且完整CI通过；未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 完成beta.13验证CI与主开发分支集成；WP10另行整体复核，不自动进入旧实现退场或默认后端切换 |
+| 当前阻塞 | 验证CI与主分支集成待完成；不授权WP10退场或默认后端切换 |
+| 发布状态 | 0.4.0-beta.13本地验收通过、尚未提交；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -427,6 +427,15 @@
 - **定向与线上验收**：NixOS临时JDK21／25下shared、1.21.8平台定向测试和SpotBugs通过，112项Python合同测试通过。验证分支[CI 47621665773](https://github.com/is-wuyi/Syncmaterial/actions/runs/47621665773)的9项测试／汇总全绿，demo-pages按分支规则跳过；快进后[当前分支CI 47623318852](https://github.com/is-wuyi/Syncmaterial/actions/runs/47623318852)全部10项成功。`gh`已永久安装到Nix用户环境，Java／构建工具使用临时Nix环境，未改系统级开发配置。
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
+
+## 4W. beta.13 WP9删除回收与配置广播收敛（本地验收通过，CI待完成）
+
+本批处理两项已查明的维护问题：项目删除后孤立容器依赖后续操作才回收，以及区域配置变更向全部项目重复安排广播。协议5、schema3、默认legacy、扫描与库存产品语义不变，不进入WP10。
+
+- **删除回收已完成**：`SqliteProjectStore.removeProject`在项目删除的同一事务调用`gcContainers`，只清除`area_chunk_containers`不再引用的容器。真实SQLite验证通过：项目A的独占容器被回收，项目B继续看到共享仓库的正确库存；同一物理来源同时被待删staging与保留仓库链接时不会误删，只有删除全局仓库后才回收其容器。另以SQLite触发器注入GC失败，验证项目、区域、库存投影和容器行全部回滚，不只检查最终提交结果。
+- **广播实现已落地**：纯Java `AreaPublishScope`按before/after真实语义分类，不按action猜测；忽略单独的行revision变化，分别计算进度广播、旧区域／引用列表、typed配置、旧取货补发与全局仓库定义范围。staging只影响所属项目；仓库定义与几何只影响全局视图及旧新引用项目；几何和引用变化补既有取货快照，纯改名不补取货。项目删除仍安排删除广播，但不向已删除项目发送新列表、typed配置或取货快照；旧WarehouseArea按连接去重，staging-only不再重复全局广播。
+- **回归与独立审查**：完整`shared:test`与1.21.8平台`test`通过。共享分类覆盖staging改名／几何、仓库改名／几何／删除、引用最后移除、项目改名／新增／删除、revision单独变化和复合diff；旧网络测试同时断言少发与不漏发，typed测试使用真实`ProjectViewTracker`验证受影响、引用、全局与无关视图的实际CONFIG收包。独立只读审查未发现生产逻辑缺陷；随后补强无关项目的两种旧列表、真实非订阅者在线玩家、删除项目引用与取货、共享物理来源及GC失败回滚断言，避免只验证正向集合形成假阳性。
+- **最终本地验收**：2026-12-10最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，43分2秒退出0。严格守卫50／50通过，0警告／0缺证据／0失败；112项Python合同测试通过。shared 561项，平台1049／1049／1046项，每节点服务端41＋19、legacy客户端33＋Foundation客户端19，完整客户端共156项，缺依赖双后端全部通过；SpotBugs shared 0、平台各6且无新增。三个beta.13 jar版本、Java 65／65／69、shared／SQLite嵌套与测试隔离通过；验证前后546份受控源码指纹一致：`7ef633fce200344a6c00f5f79c901510779ac6d18ae08d4ff2207f2539546855`。验证CI、主开发分支集成与离线演示尚未完成，不据此宣称WP10放行。
 
 ## 4V. beta.12缺失原理图等待资源边界（本地与CI验收通过）
 
