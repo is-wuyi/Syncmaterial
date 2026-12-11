@@ -77,15 +77,312 @@ class ProjectViewClientTest {
                 .findFirst().orElseThrow();
         assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
                 client.desiredMask());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                open.interestMask(), "the initial OPEN already carries the editor interest");
 
         client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, open.requestId(),
                 open.viewId(), open.generation(), UUID.randomUUID()));
         assertEquals(0, opened.get());
-        assertTrue(client.areaConfig(PROJECT, 0, "LIST", Optional.empty()) > 0);
+        long list = client.areaConfig(PROJECT, 0, "LIST", Optional.empty());
+        assertTrue(list > 0);
+        client.onPacket(connection, 1, ProjectViewPackets.configuration(PROJECT, list,
+                open.viewId(), open.generation(), 1, ProjectViewAction.AREA_CONFIG, true, "",
+                new ProjectViewS2CPacket.AreaConfigData("LIST", List.of())));
+        assertTrue(client.projectStore().orElseThrow().configuration("LIST").isPresent());
 
         int before = sent.size();
         client.openEditor("project");
         assertEquals(before, sent.size(), "re-layout must not reopen the project or editor lease");
+    }
+
+    @Test
+    void directEditorSwitchCarriesAreaConfigAndFirstListToTheNewProject() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+        client.openGui("project");
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket candidate = lastCommand();
+        assertEquals(ProjectViewAction.OPEN, candidate.action());
+        assertEquals(OTHER, candidate.scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                candidate.interestMask());
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope(),
+                "the live project stays authoritative until the editor switch is acknowledged");
+
+        long list = client.areaConfig(OTHER, 0, "LIST", Optional.empty());
+        assertTrue(list > 0, "the editor may ask for its first list against the pending view");
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), UUID.randomUUID()));
+
+        assertEquals(OTHER, client.projectStore().orElseThrow().scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                client.desiredMask());
+        client.onPacket(connection, 1, ProjectViewPackets.configuration(OTHER, list,
+                candidate.viewId(), candidate.generation(), 1, ProjectViewAction.AREA_CONFIG,
+                true, "", new ProjectViewS2CPacket.AreaConfigData("LIST", List.of())));
+        assertTrue(client.projectStore().orElseThrow().configuration("LIST").isPresent(),
+                "the first LIST must land on the accepted editor view");
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast).anyMatch(packet ->
+                packet.action() == ProjectViewAction.CLOSE && packet.scope().equals(PROJECT)
+                        && packet.viewId() == initial.viewId()
+                        && packet.generation() == initial.generation()));
+
+        client.setEditor("other", false);
+        ProjectViewCommandC2SPacket closed = lastCommand();
+        assertEquals(ProjectViewAction.SET_INTERESTS, closed.action());
+        assertEquals(ProjectInterestLeases.BASE_MASK, closed.interestMask());
+        assertEquals(ProjectInterestLeases.BASE_MASK, client.desiredMask(),
+                "the old material GUI must not ride along with the editor switch");
+    }
+
+    @Test
+    void failedEditorSwitchDropsThePendingAreaConfigIntent() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket candidate = lastCommand();
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                candidate.interestMask());
+        long list = client.areaConfig(OTHER, 0, "LIST", Optional.empty());
+        List<ProjectViewClient.OperationTimeout> timeouts = new ArrayList<>();
+        client.setOperationTimeoutListener(timeouts::add);
+
+        client.onPacket(connection, 1, ProjectViewPackets.error(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), ProjectViewAction.OPEN, "denied"));
+
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK, client.desiredMask());
+        assertTrue(client.viewToken(OTHER) == null);
+        assertEquals(1, timeouts.size());
+        assertEquals(list, timeouts.getFirst().requestId());
+
+        int before = sent.size();
+        client.setEditor("other", false);
+        assertEquals(before, sent.size(), "a failed switch must not leave a retractable lease behind");
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), UUID.randomUUID()));
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+    }
+
+    @Test
+    void failedSameScopeEditorRefreshRestoresLiveEditorLease() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+        long refresh = client.refreshProject("project");
+        assertTrue(refresh > 0);
+        client.openEditor("project");
+        ProjectViewCommandC2SPacket pending = lastCommand();
+        assertEquals(ProjectInterestLeases.BASE_MASK, client.desiredMask(),
+                "the pending intent is not a live lease before OPENED");
+
+        client.onPacket(connection, 1, ProjectViewPackets.error(PROJECT, refresh,
+                pending.viewId(), pending.generation(), ProjectViewAction.OPEN, "denied"));
+
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                client.desiredMask(), "the live project must keep receiving editor updates");
+        ProjectViewCommandC2SPacket restored = lastCommand();
+        assertEquals(ProjectViewAction.SET_INTERESTS, restored.action());
+        assertEquals(initial.viewId(), restored.viewId());
+        assertEquals(initial.generation(), restored.generation());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(), restored.interestMask());
+        int before = sent.size();
+        client.openEditor("project");
+        assertEquals(before, sent.size(), "restoring the live lease must not start another switch");
+    }
+
+    @Test
+    void closingTheEditorBeforeItsSwitchOpenedRetractsTheAdvertisedInterest() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket candidate = lastCommand();
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                candidate.interestMask());
+        int beforeClose = sent.size();
+        client.setEditor("other", false);
+        assertEquals(beforeClose, sent.size(), "a pending editor intent is local until OPENED");
+
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), UUID.randomUUID()));
+
+        assertEquals(OTHER, client.projectStore().orElseThrow().scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK, client.desiredMask());
+        ProjectViewCommandC2SPacket reconciled = lastCommand();
+        assertEquals(ProjectViewAction.SET_INTERESTS, reconciled.action());
+        assertEquals(ProjectInterestLeases.BASE_MASK, reconciled.interestMask(),
+                "the advertised bit must be removed once the editor intent was retracted");
+
+        int afterOpen = sent.size();
+        client.setEditor("other", false);
+        assertEquals(afterOpen, sent.size());
+    }
+
+    @Test
+    void aNewProjectIntentSupersedesAnUnopenedEditorSwitch() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket abandoned = lastCommand();
+        client.openProject("third", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket replacement = lastCommand();
+
+        assertEquals(ProjectViewScope.project("third"), replacement.scope());
+        assertFalse((replacement.interestMask() & InterestKind.AREA_CONFIG.bit()) != 0,
+                "a non-editor OPEN must not inherit the abandoned editor intent");
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast).anyMatch(packet ->
+                packet.action() == ProjectViewAction.CLOSE && packet.scope().equals(OTHER)
+                        && packet.viewId() == abandoned.viewId()
+                        && packet.generation() == abandoned.generation()));
+
+        client.onPacket(connection, 1, ProjectViewPackets.opened(ProjectViewScope.project("third"),
+                replacement.requestId(), replacement.viewId(), replacement.generation(),
+                UUID.randomUUID()));
+        assertEquals(ProjectViewScope.project("third"), client.projectStore().orElseThrow().scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK, client.desiredMask(),
+                "the abandoned editor intent must not follow the new project");
+    }
+
+    @Test
+    void openingTheLiveProjectEditorSupersedesAnUnopenedSwitch() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket abandoned = lastCommand();
+        client.openEditor("project");
+        ProjectViewCommandC2SPacket interests = lastCommand();
+
+        assertEquals(ProjectViewAction.SET_INTERESTS, interests.action());
+        assertEquals(PROJECT, interests.scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                interests.interestMask());
+        assertTrue(sent.stream().map(ProjectViewCommandC2SPacket.class::cast).anyMatch(packet ->
+                packet.action() == ProjectViewAction.CLOSE && packet.scope().equals(OTHER)
+                        && packet.viewId() == abandoned.viewId()
+                        && packet.generation() == abandoned.generation()));
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertTrue(client.viewToken(OTHER) == null);
+
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, abandoned.requestId(),
+                abandoned.viewId(), abandoned.generation(), UUID.randomUUID()));
+        assertEquals(PROJECT, client.projectStore().orElseThrow().scope());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                client.desiredMask());
+    }
+
+    @Test
+    void editorIntentAttachesToAnAlreadyRequestedProjectSwitch() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openProject("other", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket candidate = lastCommand();
+        assertFalse((candidate.interestMask() & InterestKind.AREA_CONFIG.bit()) != 0);
+        int before = sent.size();
+        client.openEditor("other");
+        assertEquals(before, sent.size(), "an unopened switch is upgraded instead of duplicated");
+
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), UUID.randomUUID()));
+
+        assertTrue((client.desiredMask() & InterestKind.AREA_CONFIG.bit()) != 0);
+        ProjectViewCommandC2SPacket interests = lastCommand();
+        assertEquals(ProjectViewAction.SET_INTERESTS, interests.action());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                interests.interestMask());
+    }
+
+    @Test
+    void editorIntentAttachesToASameScopeRefreshUntilItsOpened() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        long refresh = client.refreshProject("project");
+        ProjectViewCommandC2SPacket open = lastCommand();
+        assertEquals(ProjectViewAction.OPEN, open.action());
+        assertFalse((open.interestMask() & InterestKind.AREA_CONFIG.bit()) != 0,
+                "a plain refresh does not know about the editor yet");
+
+        int before = sent.size();
+        client.openEditor("project");
+        assertEquals(before, sent.size(),
+                "the intent belongs to the pending refresh, not a stale generation");
+
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, refresh,
+                open.viewId(), open.generation(), UUID.randomUUID()));
+
+        assertTrue((client.desiredMask() & InterestKind.AREA_CONFIG.bit()) != 0);
+        ProjectViewCommandC2SPacket synchronizedInterests = lastCommand();
+        assertEquals(ProjectViewAction.SET_INTERESTS, synchronizedInterests.action());
+        assertEquals(ProjectInterestLeases.BASE_MASK | InterestKind.AREA_CONFIG.bit(),
+                synchronizedInterests.interestMask());
+
+        client.setEditor("project", false);
+        assertEquals(ProjectInterestLeases.BASE_MASK, client.desiredMask());
+    }
+
+    @Test
+    void cancelingAnEditorSwitchLeavesNoResidualLeaseOrIntent() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket candidate = lastCommand();
+        client.closeProject(true);
+
+        assertEquals(0, client.desiredMask());
+        assertTrue(client.projectStore().isEmpty());
+        assertTrue(client.viewToken(OTHER) == null);
+        int before = sent.size();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), UUID.randomUUID()));
+        assertEquals(before, sent.size());
+        assertEquals(0, client.desiredMask());
+        assertTrue(client.projectStore().isEmpty());
+    }
+
+    @Test
+    void disconnectDropsAPendingEditorIntentWithoutAreaConfigResidue() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+
+        client.openEditor("other");
+        ProjectViewCommandC2SPacket candidate = lastCommand();
+        client.close();
+
+        assertEquals(0, client.desiredMask());
+        assertTrue(client.projectStore().isEmpty());
+        assertTrue(client.viewToken(OTHER) == null);
+        int before = sent.size();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(OTHER, candidate.requestId(),
+                candidate.viewId(), candidate.generation(), UUID.randomUUID()));
+        assertEquals(before, sent.size());
+        assertEquals(0, client.desiredMask());
     }
 
     @Test
@@ -201,6 +498,30 @@ class ProjectViewClientTest {
                     old.generation(), stale, UUID.randomUUID(), fragment));
         }
         assertTrue(client.projectStore().orElseThrow().progress().isEmpty());
+    }
+
+    @Test
+    void dimensionChangeKeepsAnEditorIntentBoundToASameScopeRefresh() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket initial = lastCommand();
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, initial.requestId(),
+                initial.viewId(), initial.generation(), UUID.randomUUID()));
+        client.refreshProject("project");
+        ProjectViewCommandC2SPacket refresh = lastCommand();
+        client.openEditor("project");
+
+        client.dimensionChanged("project");
+
+        assertTrue((client.desiredMask() & InterestKind.AREA_CONFIG.bit()) != 0,
+                "the editor screen must survive a world change even before its refresh opened");
+        ProjectViewCommandC2SPacket reopened = sent.stream().map(ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action() == ProjectViewAction.OPEN
+                        && packet.scope().equals(PROJECT))
+                .reduce((first, second) -> second).orElseThrow();
+        assertTrue(reopened.generation() > refresh.generation());
+        client.onPacket(connection, 1, ProjectViewPackets.opened(PROJECT, reopened.requestId(),
+                reopened.viewId(), reopened.generation(), UUID.randomUUID()));
+        assertTrue((client.desiredMask() & InterestKind.AREA_CONFIG.bit()) != 0);
     }
 
     @Test

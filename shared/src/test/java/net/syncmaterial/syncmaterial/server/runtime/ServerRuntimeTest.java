@@ -251,6 +251,39 @@ class ServerRuntimeTest {
     }
 
     @Test
+    void componentFailureBeforeAttachClosesPartialRuntimeWithoutCallingHookClose() throws Exception {
+        Path world = directory.resolve("world-component-failure");
+        Path game = Files.createDirectory(directory.resolve("game-component-failure"));
+        AtomicInteger closes = new AtomicInteger();
+        LifecycleHook hook = new LifecycleHook() {
+            @Override
+            public void attach(ServerRuntime runtime) {
+                throw new AssertionError("attach must not be reached");
+            }
+
+            @Override
+            public void close() {
+                closes.incrementAndGet();
+            }
+        };
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> ServerRuntime.open(world, game,
+                        path -> List.of(new MaterialCount("minecraft:stone", 1)), id -> {}, hook, () -> {
+                            throw new IllegalStateException("area construction failed");
+                        }));
+        assertEquals("area construction failed", failure.getMessage());
+        assertEquals(0, closes.get(), "a hook that never started attach must not be closed");
+
+        // Partial construction must close both executors and the store; a subsequent open
+        // succeeds instead of finding a leaked database writer or runtime component.
+        try (SqliteProjectStore store = SqliteProjectStore.open(
+                world.resolve("syncmaterial/runtime-v2.sqlite"))) {
+            assertTrue(store.listProjects().get().isEmpty());
+        }
+    }
+
+    @Test
     void hookCloseFailureDoesNotSkipStoreCleanup() throws Exception {
         Path world = directory.resolve("world-hook-close-failure");
         Path game = Files.createDirectory(directory.resolve("game-hook-close-failure"));

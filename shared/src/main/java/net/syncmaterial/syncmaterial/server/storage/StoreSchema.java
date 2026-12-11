@@ -377,7 +377,7 @@ final class StoreSchema {
                                 + " (from " + startingVersion + ")");
             }
             connection.commit();
-        } catch (SQLException | RuntimeException failure) {
+        } catch (SQLException | RuntimeException | Error failure) {
             try {
                 connection.rollback();
             } catch (SQLException rollbackFailure) {

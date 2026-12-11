@@ -277,6 +277,11 @@ public final class SqliteProjectStore implements AutoCloseable {
         return submit("listProjects", this::listProjectsOnWriter);
     }
 
+    /** Lists the durable discovery metadata without loading materials or collaboration state. */
+    public CompletableFuture<List<SchematicMetadata>> listSchematicMetadata() {
+        return readOnWriter("listSchematicMetadata", ProjectReads::listSchematicMetadata);
+    }
+
     /** Adds a claim. Returns true when the player was newly added, false if already a member. */
     public CompletableFuture<Boolean> join(String projectId, int materialId, PlayerIdentity player) {
         try {

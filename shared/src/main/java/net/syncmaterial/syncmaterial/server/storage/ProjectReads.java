@@ -4,7 +4,9 @@ import net.syncmaterial.syncmaterial.core.ClaimSnapshot;
 import net.syncmaterial.syncmaterial.core.MaterialSnapshot;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
+import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -67,6 +69,21 @@ final class ProjectReads {
         for (String projectId : projectIds) {
             Optional<ProjectSnapshot> project = findProject(connection, projectId);
             project.ifPresent(projects::add);
+        }
+        return List.copyOf(projects);
+    }
+
+    static List<SchematicMetadata> listSchematicMetadata(Connection connection) throws SQLException {
+        List<SchematicMetadata> projects = new ArrayList<>();
+        try (PreparedStatement select = connection.prepareStatement(
+                "SELECT p.id, p.name, p.file_path, p.hash, pl.uuid, pl.name AS owner_name "
+                        + "FROM projects p JOIN players pl ON pl.id = p.owner_player_id ORDER BY p.id");
+             ResultSet resultSet = select.executeQuery()) {
+            while (resultSet.next()) {
+                projects.add(new SchematicMetadata(resultSet.getString(1), resultSet.getString(2),
+                        Path.of(resultSet.getString(3)), resultSet.getString(4),
+                        PlayersRepository.readPlayerIdentity(resultSet, 5)));
+            }
         }
         return List.copyOf(projects);
     }

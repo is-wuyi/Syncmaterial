@@ -143,6 +143,47 @@ class ClientProjectCoordinatorTest {
     }
 
     @Test
+    void directEditorSwitchKeepsAreaConfigInterestAndConfigurationSubscription() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+
+        this.session.projectView().openEditor("other");
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("other"))
+                .reduce((first, second) -> second).orElseThrow();
+        assertEquals(net.syncmaterial.syncmaterial.client.ProjectInterestLeases.BASE_MASK
+                        | net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit(),
+                open.interestMask());
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
+                        open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+
+        assertNull(this.coordinator.materialList(), "直接编辑器切换仍不转移旧材料 GUI");
+        assertEquals(net.syncmaterial.syncmaterial.client.ProjectInterestLeases.BASE_MASK
+                        | net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit(),
+                this.session.projectView().desiredMask());
+
+        GuiBase owner = mock(GuiBase.class);
+        var received = new java.util.concurrent.atomic.AtomicInteger();
+        this.coordinator.subscribeConfigurations(owner,
+                net.syncmaterial.syncmaterial.core.ProjectViewScope.project("other"),
+                (action, areas) -> received.incrementAndGet());
+        pushAreaConfiguration("other", 1);
+
+        assertEquals(1, received.get(), "新项目的首份 LIST 必须送达编辑器订阅");
+        assertNotNull(this.session.rendering().projectAreas("other"));
+
+        this.session.projectView().setEditor("other", false);
+        assertEquals(net.syncmaterial.syncmaterial.client.ProjectInterestLeases.BASE_MASK,
+                this.session.projectView().desiredMask(),
+                "关闭编辑器后不得残留 AREA_CONFIG 租约");
+    }
+
+    @Test
     void legacyDirectReplacementMigratesBothLegacySubscriptions() {
         this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
                 false, false, "", List.of(), true);

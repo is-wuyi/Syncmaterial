@@ -96,6 +96,11 @@ public final class LegacySubscriptions implements AutoCloseable {
         if (projects.isEmpty()) warehouses.remove(player, projects);
     }
 
+    public synchronized boolean hasWarehouseSubscription(ServerPlayer player, String schematicId) {
+        Map<String, Set<Integer>> projects = warehouses.get(player);
+        return projects != null && projects.containsKey(schematicId);
+    }
+
     public synchronized Set<Integer> warehouseIds(ServerPlayer player) {
         Map<String, Set<Integer>> projects = warehouses.get(player);
         if (projects == null) return Set.of();

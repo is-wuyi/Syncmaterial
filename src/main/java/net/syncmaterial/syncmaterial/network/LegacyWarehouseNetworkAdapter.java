@@ -51,6 +51,15 @@ public final class LegacyWarehouseNetworkAdapter {
         }
     }
 
+    /** Publishes content updates only to players not covered by a project-reference refresh. */
+    public void publishContainersExcluding(String schematicId) {
+        if (!owner.isCurrent()) return;
+        for (var entry : owner.subscriptions().warehouseSubscribers().entrySet()) {
+            if (owner.subscriptions().hasWarehouseSubscription(entry.getKey(), schematicId)) continue;
+            sendContainers(entry.getKey(), entry.getValue(), false);
+        }
+    }
+
     /**
      * Refreshes only existing per-project pickup subscriptions and always pushes the result,
      * including an empty union. Project deletion must call this after the project's staging
@@ -58,10 +67,14 @@ public final class LegacyWarehouseNetworkAdapter {
      * pickup subscribers would keep their last snapshot.
      */
     public List<StagingAreaConfigResponseS2CPacket.AreaInfo> refreshProjectReferences(String schematicId) {
+        if (!owner.isCurrent() || owner.staging() == null) return List.of();
+        return refreshProjectReferences(schematicId, owner.staging().getWarehousesForSchematic(schematicId));
+    }
+
+    /** Publishes an explicitly read reference set, allowing callers to reject read failures first. */
+    public List<StagingAreaConfigResponseS2CPacket.AreaInfo> refreshProjectReferences(
+            String schematicId, List<StagingAreaManager.Warehouse> warehouses) {
         if (!owner.isCurrent()) return List.of();
-        StagingAreaManager manager = owner.staging();
-        if (manager == null) return List.of();
-        var warehouses = manager.getWarehousesForSchematic(schematicId);
         Set<Integer> warehouseIds = warehouses.stream()
                 .map(StagingAreaManager.Warehouse::id)
                 .collect(Collectors.toSet());

@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-11 |
-| 当前阶段 | WP10前置逐职责整体复核已通过验证CI；beta.15生命周期修复进行中，WP10／WP11未开始 |
+| 当前阶段 | 0.4.0-beta.15生命周期与可信清单修复已通过本地三节点验收及验证CI；主开发分支CI与离线演示待完成，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
-| 最新实现提交 | [`88fd521`](https://github.com/is-wuyi/Syncmaterial/commit/88fd521f60ac098de915f50a658a05b98af9fa57)：0.4.0-beta.14项目生命周期与取货状态收尾，[验证CI 48554241120](https://github.com/is-wuyi/Syncmaterial/actions/runs/48554241120)9项测试／汇总全成功；[主分支CI 48560342842](https://github.com/is-wuyi/Syncmaterial/actions/runs/48560342842)含离线演示全部10项成功 |
+| 最新实现提交 | [`bcfca09`](https://github.com/is-wuyi/Syncmaterial/commit/bcfca09dda1f80620d44431388fba3a84e4561ce)：0.4.0-beta.15生命周期与可信清单修复，[验证CI 48753430775](https://github.com/is-wuyi/Syncmaterial/actions/runs/48753430775)9项测试／汇总全成功 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.14；本轮只读复核不改mod版本、协议5／最低兼容1／Foundation schema3 |
+| 实现版本 | 0.4.0-beta.15本地与验证CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 下一批 | 完成可信清单启动对账、legacy重导入取货、直接编辑器意图及数据库／运行时异常边界，再复核WP10准入 |
-| 当前阻塞 | 复核确认的生命周期与取货缺陷待修；WP10退场与默认后端切换未获授权 |
-| 发布状态 | WP10复核已提交并推送验证分支，[验证CI 48702027123](https://github.com/is-wuyi/Syncmaterial/actions/runs/48702027123)9项成功；未打tag、未release、未部署正式服、未切换默认后端 |
+| 下一批 | 完成beta.15主开发分支CI与离线演示后再次复核WP10准入；旧实现退场与默认后端切换须另行决策 |
+| 当前阻塞 | beta.15主开发分支CI与离线演示待完成；WP10退场与默认后端切换未获授权 |
+| 发布状态 | 0.4.0-beta.15已提交并推送验证分支；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -427,6 +427,17 @@
 - **定向与线上验收**：NixOS临时JDK21／25下shared、1.21.8平台定向测试和SpotBugs通过，112项Python合同测试通过。验证分支[CI 47621665773](https://github.com/is-wuyi/Syncmaterial/actions/runs/47621665773)的9项测试／汇总全绿，demo-pages按分支规则跳过；快进后[当前分支CI 47623318852](https://github.com/is-wuyi/Syncmaterial/actions/runs/47623318852)全部10项成功。`gh`已永久安装到Nix用户环境，Java／构建工具使用临时Nix环境，未改系统级开发配置。
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
+
+## 4Y. beta.15生命周期与可信清单修复（本地验收通过，CI待完成）
+
+本批实施2026-12-11整体复核确定的有限范围，不改协议5／最低兼容1／schema3／默认legacy，不为罕见legacy同ID修改版重写保留进度逻辑，不进入WP10。
+
+- **重启删除对账**：`PlacementsDiscovery`首轮在安排任何写入前，通过`IngestService`只读委托和真实SQLite项目元数据初始化`committed`，再以`putIfAbsent`合并且不清空retry/deleting。主文件或`.new`完整可信时删除数据库中已缺项；文件缺失、坏JSON、坏行、重复ID或歧义均不删除，初始化读取失败保留下轮重试，另有真实SQLite故障注入证明首次失败不删除、第二次成功读取后才对账。真实关闭重开测试覆盖A删除／B保留且不重复解码、首轮后正常删除、不可信文件保留及同hash新增／改名。
+- **直接编辑器意图**：`PendingProjectSwitch`显式携带editor意图，OPEN预声明AREA_CONFIG，OPENED后才落到本地租约；覆盖、取消、失败、提前关闭与断线按pending生命周期清理，同scope刷新与换维度保留；同scope OPEN ERROR／身份不匹配／装配失败／重试到期会恢复仍存活的live editor租约。测试同时验证最终mask、首份LIST进入新store、旧GUI不转移及配置订阅实际收包。
+- **legacy重导入取货**：`schematicChanged`先`refreshProjectReferences`更新既有订阅，再由`publishContainersExcluding`只给不持有该项目订阅的玩家补共享仓库内容，避免同一玩家收到两次并集。严格引用读取把瞬时SQL失败与真空集合分开，失败保留旧订阅但材料／团队／线框发布继续。真实changed-hash ingest＋SQLite／生产投影覆盖A旧引用删除、B共享并集保留、最后空快照、线框一致及另一项目玩家一次内容更新；legacy整项目重置语义不变。
+- **数据库与runtime异常边界**：schema迁移把`Error`也纳入回滚，新增Error注入验证user_version／表／列／行全部恢复。runtime把组件创建纳入清理范围，部分构造可安全close，区分hook未attach与attach已尝试，store关闭异常不跳过其他清理也不改变租约恢复语义；包内构造入口验证attach前组件失败不调用hook.close且后续可重开数据库。
+- **定向与独立审查**：定向shared测试、完整`shared:test`、1.21.8完整平台单测、相关编辑器／legacy回归和112项Python合同测试通过；SpotBugs shared 0、平台6无新增。完整Foundation客户端19／19与legacy客户端33／33通过，真实`FoundationDisconnectReopenClientGameTest`使用合法UUID项目身份与真实`SyncmaticManager.addPlacement`，验证断开不删除和重开持久化。最终独立复核确认真实manager夹具、strict失败发布范围及DIAG清理无阻断问题，新增夹具在提交时显式纳入Git。
+- **最终本地验收**：2026-12-11最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，48分43秒退出0。严格守卫50／50通过，0警告／0缺证据／0失败；112项Python合同测试通过。shared 574项，平台1074／1074／1071项，每节点服务端41＋19、legacy客户端33＋Foundation客户端19，完整客户端共156项，缺依赖双后端全部通过；SpotBugs shared 0、平台各6且无新增。三个beta.15 jar版本、Java 65／65／69、shared／SQLite嵌套与测试隔离通过；验证前后549份受控源码指纹一致：`1b0c4593f68bc878396dbe7fbc5126d5fd816f2fb99f3b869ba5232c13382f42`。验证CI、主开发分支集成与离线演示尚未完成，不据此宣称WP10放行。
 
 ## 4X. beta.14项目生命周期与取货状态收尾（本地与CI验收通过）
 

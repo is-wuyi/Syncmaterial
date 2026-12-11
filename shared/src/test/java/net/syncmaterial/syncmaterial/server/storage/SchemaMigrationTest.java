@@ -221,6 +221,31 @@ class SchemaMigrationTest {
     }
 
     @Test
+    void errorDuringMigrationRollsBackBeforeAutoCommitIsRestored() throws Exception {
+        Path db = directory.resolve("v2-error-rollback.sqlite");
+        createV2Fixture(db);
+
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            assertThrows(AssertionError.class, () -> StoreSchema.migrateSchema(connection, () -> {
+                throw new AssertionError("injected migration error");
+            }));
+
+            assertEquals(2, StoreSchema.readUserVersion(connection));
+            for (String table : HistoricSchemaFixtures.V3_TABLES) {
+                assertFalse(tableExists(connection, table), "Error must roll back table: " + table);
+            }
+            for (String column : HistoricSchemaFixtures.V3_AREA_COLUMNS) {
+                assertFalse(hasColumn(connection, "areas", column), "Error must roll back column: " + column);
+            }
+            try (Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery("SELECT COUNT(*) FROM areas")) {
+                assertTrue(resultSet.next());
+                assertEquals(2, resultSet.getInt(1));
+            }
+        }
+    }
+
+    @Test
     void migrationHelperRefusesHigherVersionInsteadOfDowngrading() throws Exception {
         Path db = directory.resolve("future.sqlite");
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + db);
