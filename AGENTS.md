@@ -169,6 +169,10 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 - HUD 标题始终使用活动项目名并按窗口截断；预览页底栏标明当前项目，Syncmatica 当前行仅显示不可点击的“当前项目”标记，非当前行才提供显式提升，不能用展示变化替代切换。
 - 服务端每连接最多保留 8 个不同项目／全局 scope 视图，同 scope 刷新与 close 不受上限影响；Foundation 对拒绝的 OPEN／SET_INTERESTS 明确回错，零 mask 缺项目必须删除视图，不能静默遗留空订阅。
 - 缺失原理图等待与正常材料订阅分离：每连接最多等待8份、30秒，重复查询刷新；出现即转正并发送真实材料数据，到期先复查，超限、超时、关闭与断线清理。等待包含连接代次，opening 被取消后不得阻塞后续投递；fence与token使用60秒有效期，过期自动清理，不设永久项目数量上限；opening阻塞的查询保存原始token并在解除后重试，close/delete后旧token不得复活。等待超时／超限不得删除其他正常订阅，读取失败与不存在分开。
+- Foundation placements 首轮先用真实持久项目初始化 `committed`，只有存在且完整可信的主文件／`.new`才允许删除缺项；文件缺失、坏JSON、坏行、重复ID、歧义或初始化读取失败不得删除，下轮重试。真实 Syncmatica 项目必须经 manager 注册，不能只写JSON冒充有效夹具。
+- 直接 editor 跨项目切换通过 `PendingProjectSwitch.editor` 显式携带意图，OPENED后才落到本地租约；同scope ERROR／身份不匹配／装配失败／重试到期须恢复仍存活的live editor，不能只在OPEN mask添加AREA_CONFIG。
+- legacy 改hash重导入使用严格引用读取刷新既有取货订阅，读取失败保留旧订阅但其他材料／线框发布继续；`publishContainersExcluding`只给不持有该项目订阅的玩家补共享内容，避免同一玩家重复并集。
+- schema 迁移遇到 `Error` 也必须先回滚再恢复autoCommit。`ServerRuntime` 任一组件构造失败都要清理已创建执行器／服务／数据库；只有attach已尝试才关闭hook，部分构造不得跳过store，关闭异常不改变租约恢复边界。
 - 直接重构必须以查明的职责纠缠和可验证回归为依据，不是再次全仓重写。保持协议 5／最低兼容 1、schema 3、默认 legacy、旧库隔离、连接代次及服务器关闭生命周期；WP9 收尾不能自动视为 WP10 已获删除或切换授权。
 - WP10 前置逐职责审计见 `docs/rewrite/progress.md` 4P及2026-12-11整体复核：beta.7—beta.14已关闭导入、世界监听、区域GUI、断线重开、取货新鲜度、跨维度、删除与直接切换等历史缺口；当前仍须完成可信清单启动对账、legacy重导入取货刷新、直接编辑器意图、`Error`级迁移回滚及runtime构造／关闭资源边界。真实取货测试必须使用生产`togglePickupMode()`，`ProjectViewClient.setPickup`只控制兴趣，不能冒充玩家开启高亮。快速状态转换可用连接级、可注销的只读观察者验证，不能替换生产receiver或依赖慢扫描。仍不能据此宣称WP10放行；旧协议上下兼容与旧客户端验证均在稳定版后从稳定基线开展。
 

@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.syncmaterial.syncmaterial.adapter.litematica.MaterialDecoder;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
@@ -57,10 +58,17 @@ public final class ServerRuntime implements AutoCloseable {
     private final Map<UUID, Set<String>> subscriptions = new ConcurrentHashMap<>();
     private final Consumer<String> onProjectChanged;
     private final Set<String> pendingChanges = ConcurrentHashMap.newKeySet();
+    private boolean lifecycleHookStarted;
     private int discoveryTicks;
 
     private ServerRuntime(Path worldRoot, SqliteProjectStore store, MaterialDecoder decoder,
                           Consumer<String> onProjectChanged, LifecycleHook lifecycleHook) {
+        this(worldRoot, store, decoder, onProjectChanged, lifecycleHook, null);
+    }
+
+    private ServerRuntime(Path worldRoot, SqliteProjectStore store, MaterialDecoder decoder,
+                          Consumer<String> onProjectChanged, LifecycleHook lifecycleHook,
+                          Supplier<AreaScanService> areaFactory) {
         this.worldRoot = worldRoot.toAbsolutePath().normalize();
         this.store = store;
         this.onProjectChanged = onProjectChanged;
@@ -75,25 +83,28 @@ public final class ServerRuntime implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
         });
-        this.ingest = new IngestService(store, decoder, parserExecutor);
-        // Freeze once: the runtime-wide stale guard must not observe a decoder that
-        // changes interpretation between calls.
-        this.interpretationId = ingest.interpretationId();
-        // Instantiate the scanner before attaching the lifecycle hook: the hook may
-        // synchronously observe or drive the runtime during attach.
-        this.areas = new AreaScanService(epoch, this::projectChanged, store);
-        this.collaboration = new CollaborationService(store, inventories,
-                this::isMaterialSnapshotCurrent, this::isOpen, this::projectChanged);
-        this.progress = new ProjectProgressService(inventories);
-        this.teams = new TeamManagementService(store, collaboration, discoveryExecutor,
-                this::isMaterialSnapshotCurrent, this::isOpen, this::projectChanged,
-                projectId -> { if (isOpen()) pendingTeamChanges.add(projectId); });
         this.lifecycleHook = lifecycleHook == null ? LifecycleHook.NONE : lifecycleHook;
         try {
+            this.ingest = new IngestService(store, decoder, parserExecutor);
+            // Freeze once: the runtime-wide stale guard must not observe a decoder that
+            // changes interpretation between calls.
+            this.interpretationId = ingest.interpretationId();
+            // Instantiate the scanner before attaching the lifecycle hook: the hook may
+            // synchronously observe or drive the runtime during attach.
+            this.areas = areaFactory == null ? new AreaScanService(epoch, this::projectChanged, store)
+                    : areaFactory.get();
+            this.collaboration = new CollaborationService(store, inventories,
+                    this::isMaterialSnapshotCurrent, this::isOpen, this::projectChanged);
+            this.progress = new ProjectProgressService(inventories);
+            this.teams = new TeamManagementService(store, collaboration, discoveryExecutor,
+                    this::isMaterialSnapshotCurrent, this::isOpen, this::projectChanged,
+                    projectId -> { if (isOpen()) pendingTeamChanges.add(projectId); });
+            this.lifecycleHookStarted = true;
             this.lifecycleHook.attach(this);
         } catch (RuntimeException | Error failure) {
-            // attach runs after executors/ingest exist: close the whole runtime, not just
-            // the store, so a failed open cannot leak parser/discovery threads.
+            // Every component created before the failure must be closed, including the
+            // executors and partially initialized runtime. The store remains the outer
+            // open() catch's idempotent final cleanup as well.
             try {
                 close();
             } catch (RuntimeException | Error cleanupFailure) {
@@ -111,6 +122,13 @@ public final class ServerRuntime implements AutoCloseable {
     public static ServerRuntime open(Path worldRoot, Path gameRoot, MaterialDecoder decoder,
                                      Consumer<String> onProjectChanged, LifecycleHook lifecycleHook)
             throws IOException {
+        return open(worldRoot, gameRoot, decoder, onProjectChanged, lifecycleHook, null);
+    }
+
+    /** Package-private construction seam for failures before lifecycle attach. */
+    static ServerRuntime open(Path worldRoot, Path gameRoot, MaterialDecoder decoder,
+            Consumer<String> onProjectChanged, LifecycleHook lifecycleHook,
+            Supplier<AreaScanService> areaFactory) throws IOException {
         Path dataRoot = worldRoot.resolve("syncmaterial");
         Path database = dataRoot.resolve("runtime-v2.sqlite");
         if (!java.nio.file.Files.exists(database)) {
@@ -122,7 +140,7 @@ public final class ServerRuntime implements AutoCloseable {
         SqliteProjectStore store = SqliteProjectStore.open(database);
         try {
             return new ServerRuntime(worldRoot, store, decoder,
-                    java.util.Objects.requireNonNull(onProjectChanged), lifecycleHook);
+                    java.util.Objects.requireNonNull(onProjectChanged), lifecycleHook, areaFactory);
         } catch (RuntimeException | Error failure) {
             // The constructor closes the runtime when attach fails; this also covers
             // failures before that point in case the store was the only live resource.
@@ -392,21 +410,27 @@ public final class ServerRuntime implements AutoCloseable {
     @Override
     public void close() {
         if (!open.compareAndSet(true, false)) return;
-        try {
-            areas.close();
-        } catch (RuntimeException | Error error) {
-            LOGGER.warn("关闭区域扫描失败，继续 runtime 清理", error);
+        if (areas != null) {
+            try {
+                areas.close();
+            } catch (RuntimeException | Error error) {
+                LOGGER.warn("关闭区域扫描失败，继续 runtime 清理", error);
+            }
         }
-        try {
-            ingest.close();
-        } catch (RuntimeException | Error error) {
-            LOGGER.warn("关闭导入服务失败，继续 runtime 清理", error);
+        if (ingest != null) {
+            try {
+                ingest.close();
+            } catch (RuntimeException | Error error) {
+                LOGGER.warn("关闭导入服务失败，继续 runtime 清理", error);
+            }
         }
-        try {
-            lifecycleHook.close();
-        } catch (RuntimeException | Error error) {
-            // A broken platform hook must never skip executor/store cleanup.
-            LOGGER.warn("关闭平台生命周期钩子失败，继续 runtime 清理", error);
+        if (lifecycleHookStarted) {
+            try {
+                lifecycleHook.close();
+            } catch (RuntimeException | Error error) {
+                // A broken platform hook must never skip executor/store cleanup.
+                LOGGER.warn("关闭平台生命周期钩子失败，继续 runtime 清理", error);
+            }
         }
         discoveryExecutor.shutdownNow();
         parserExecutor.shutdown();
@@ -419,17 +443,28 @@ public final class ServerRuntime implements AutoCloseable {
             parserExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         } finally {
-            inventories.clear();
-            subscriptions.clear();
-            pendingChanges.clear();
-            pendingTeamChanges.clear();
-            teamRequests.clear();
-            collaboration.clear();
-            teams.clear();
-            catalogs.clear();
-            views.close();
-            interests.close();
-            store.close();
+            try {
+                inventories.clear();
+                subscriptions.clear();
+                pendingChanges.clear();
+                pendingTeamChanges.clear();
+                teamRequests.clear();
+                if (collaboration != null) collaboration.clear();
+                if (teams != null) teams.clear();
+                catalogs.clear();
+                views.close();
+                interests.close();
+            } catch (RuntimeException | Error error) {
+                LOGGER.warn("清理 runtime 状态失败，继续关闭数据库", error);
+            } finally {
+                try {
+                    store.close();
+                } catch (RuntimeException | Error error) {
+                    // The runtime is closed even if the physical store needs its lease
+                    // recovery path; never silently fall back to another database.
+                    LOGGER.warn("关闭项目数据库失败，保留其恢复与租约边界", error);
+                }
+            }
         }
     }
 }

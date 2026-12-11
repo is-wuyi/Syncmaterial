@@ -1617,6 +1617,16 @@ public class StagingAreaManager implements AutoCloseable {
      * 获取原理图引用的仓库列表
      */
     public List<Warehouse> getWarehousesForSchematic(String schematicId) {
+        try {
+            return getWarehousesForSchematicStrict(schematicId);
+        } catch (SQLException e) {
+            SyncMaterial.LOGGER.error("[StagingArea] 获取原理图仓库引用失败", e);
+            return List.of();
+        }
+    }
+
+    /** Read project references without collapsing a transient database failure into an empty set. */
+    public List<Warehouse> getWarehousesForSchematicStrict(String schematicId) throws SQLException {
         try (var rs = database.executeQuery(
                 "SELECT w.id, w.name, w.world, w.x1, w.y1, w.z1, w.x2, w.y2, w.z2 FROM warehouses w " +
                 "INNER JOIN schematic_warehouses sw ON w.id = sw.warehouse_id WHERE sw.schematic_id = ?",
@@ -1629,9 +1639,6 @@ public class StagingAreaManager implements AutoCloseable {
                     rs.getInt("x2"), rs.getInt("y2"), rs.getInt("z2")));
             }
             return result;
-        } catch (SQLException e) {
-            SyncMaterial.LOGGER.error("[StagingArea] 获取原理图仓库引用失败", e);
-            return List.of();
         }
     }
 

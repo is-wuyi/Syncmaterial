@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -11,6 +12,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -24,7 +28,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.engine.LitematicaParser;
 import net.syncmaterial.syncmaterial.network.ProtocolHandshake;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
@@ -44,7 +51,7 @@ import org.mockito.MockedStatic;
 class LegacyServerContextTest {
     @TempDir Path temporary;
     private final List<Fixture> fixtures = new ArrayList<>();
-    private final List<ProjectDeletionFixture> realFixtures = new ArrayList<>();
+    private final List<RealProjectionFixture> realFixtures = new ArrayList<>();
 
     @BeforeAll
     static void bootstrap() {
@@ -56,7 +63,7 @@ class LegacyServerContextTest {
     @AfterEach
     void close() {
         fixtures.forEach(fixture -> LegacyServerRegistry.close(fixture.server));
-        realFixtures.forEach(ProjectDeletionFixture::close);
+        realFixtures.forEach(RealProjectionFixture::close);
     }
 
     @Test
@@ -229,6 +236,24 @@ class LegacyServerContextTest {
     }
 
     @Test
+    void referenceReadFailureKeepsPickupUnionAndSkipsPublication() throws Exception {
+        Fixture fixture = fixture();
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project", Set.of(1, 3));
+        when(fixture.query.schematicExists("project")).thenReturn(true);
+        when(fixture.staging.getStagingAreas("project")).thenReturn(List.of());
+        when(fixture.staging.getWarehousesForSchematicStrict("project"))
+                .thenThrow(new java.sql.SQLException("injected reference read failure"));
+
+        fixture.owner.schematicChanged("project");
+        fixture.queued.forEach(Runnable::run);
+
+        assertEquals(Set.of(1, 3), fixture.owner.subscriptions().warehouseIds(fixture.player),
+                "a transient read failure must not become an empty reference set");
+        verify(fixture.staging).broadcastUpdate("project");
+        verify(fixture.collaboration).getAllMaterialIds("project");
+    }
+
+    @Test
     void removalPredicateRejectsLateCacheAndSubscriptionMutation() {
         Fixture fixture = fixture();
         java.util.concurrent.atomic.AtomicBoolean current = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -292,7 +317,7 @@ class LegacyServerContextTest {
      */
     @Test
     void deletionKeepsRemainingPickupUnionAndDropsDeletedReferences() throws Exception {
-        ProjectDeletionFixture fixture = realFixture();
+        RealProjectionFixture fixture = realFixture();
         fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
         fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-b", Set.of(1, 2));
         fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
@@ -317,7 +342,7 @@ class LegacyServerContextTest {
     /** 仅取货订阅、删除其唯一引用项目时必须收到空快照，而不是保留旧高亮。 */
     @Test
     void deletingLastPickupReferencePushesEmptySnapshot() throws Exception {
-        ProjectDeletionFixture fixture = realFixture();
+        RealProjectionFixture fixture = realFixture();
         fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
 
         fixture.deleteProject("project-a");
@@ -334,7 +359,7 @@ class LegacyServerContextTest {
     /** 非活动项目只有材料清单订阅时也要清理旧 referencedIds，且不得误发取货容器。 */
     @Test
     void inactiveProjectDeletionClearsWireframeReferencesWithoutContainers() throws Exception {
-        ProjectDeletionFixture fixture = realFixture();
+        RealProjectionFixture fixture = realFixture();
         fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
 
         fixture.deleteProject("project-a");
@@ -349,7 +374,7 @@ class LegacyServerContextTest {
 
     @Test
     void deletionSkipsUnrelatedOnlinePlayerButKeepsDeletionNotice() throws Exception {
-        ProjectDeletionFixture fixture = realFixture();
+        RealProjectionFixture fixture = realFixture();
         fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
         fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
         ServerPlayer observer = fixture.addObserver();
@@ -368,7 +393,7 @@ class LegacyServerContextTest {
     /** 普通仓库定义更新仍走既有发布路径：容器并集与引用列表都基于最新定义。 */
     @Test
     void ordinaryWarehouseDefinitionUpdateRepublishesContainersAndReferences() throws Exception {
-        ProjectDeletionFixture fixture = realFixture();
+        RealProjectionFixture fixture = realFixture();
         fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-b", Set.of(1, 2));
         fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-b");
 
@@ -389,8 +414,72 @@ class LegacyServerContextTest {
         assertTrue(fixture.packets(StagingAreaConfigResponseS2CPacket.class).isEmpty());
     }
 
-    private ProjectDeletionFixture realFixture() {
-        ProjectDeletionFixture fixture = new ProjectDeletionFixture();
+    /**
+     * 改 hash 重导入会删除旧 schematics 行并由外键级联清空该项目的仓库引用。
+     * 取货订阅必须只保留仍在引用共享仓库的其它项目，不能把 A 的旧仓库再推一遍；
+     * 线框 referencedIds 也必须与刷新后的引用集合一致。
+     */
+    @Test
+    void changedHashReimportRefreshesPickupUnionAndWireframeReferences() throws Exception {
+        RealProjectionFixture fixture = realFixture(true);
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-b", Set.of(1, 2));
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-b");
+        ServerPlayer observer = fixture.addObserver();
+        fixture.owner.subscriptions().subscribeWarehouses(observer, "project-b", Set.of(1, 2));
+        fixture.owner.subscriptions().subscribeMaterials(observer, "project-b");
+
+        fixture.reimportWithChangedHash("project-a");
+
+        assertTrue(fixture.owner.staging().getWarehousesForSchematic("project-a").isEmpty(),
+                "改 hash 重导入必须由外键级联清空旧仓库引用");
+        assertEquals(Set.of(1, 2), fixture.owner.subscriptions().warehouseIds(fixture.player),
+                "A 的旧引用应移除，B 的共享/独占仓库应保留");
+
+        var containers = fixture.packetsFor(fixture.player, WarehouseContainerResponseS2CPacket.class);
+        assertEquals(1, containers.size(), "引用刷新与普通内容推送不得向同一玩家重复发送并集");
+        for (WarehouseContainerResponseS2CPacket packet : containers) {
+            assertEquals(Set.of("0,64,0", "16,64,16"), positions(packet),
+                    "任何一次发布都不得再带出 A 已失效的仓库 3");
+        }
+        var otherProjectContainers = fixture.packetsFor(observer, WarehouseContainerResponseS2CPacket.class);
+        assertEquals(1, otherProjectContainers.size(), "共享仓库的其他项目订阅者仍需一次内容更新");
+        assertEquals(Set.of("0,64,0", "16,64,16"), positions(otherProjectContainers.getFirst()));
+
+        WarehouseAreaResponseS2CPacket areas = fixture.lastAreas();
+        assertEquals(Set.of(1, 2, 3), areaIds(areas.warehouses()),
+                "仓库定义本身未变，线框仍应包含全部全局仓库");
+        assertEquals(Set.of(1, 2), Set.copyOf(areas.referencedIds()),
+                "线框引用必须与刷新后的取货/材料引用集合一致");
+    }
+
+    /** 改 hash 重导入移除最后一个取货引用时，也必须收到空快照并清掉线框引用。 */
+    @Test
+    void changedHashReimportLastPickupReferencePushesEmptySnapshot() throws Exception {
+        RealProjectionFixture fixture = realFixture(true);
+        fixture.owner.subscriptions().subscribeWarehouses(fixture.player, "project-a", Set.of(1, 3));
+        fixture.owner.subscriptions().subscribeMaterials(fixture.player, "project-a");
+
+        fixture.reimportWithChangedHash("project-a");
+
+        assertTrue(fixture.owner.subscriptions().warehouseIds(fixture.player).isEmpty());
+        var containers = fixture.packets(WarehouseContainerResponseS2CPacket.class);
+        assertEquals(1, containers.size(), "空并集只应发送刷新快照，普通脏发布跳过空并集");
+        assertTrue(containers.getFirst().containers().isEmpty(),
+                "最后一个引用移除必须发送空快照");
+
+        WarehouseAreaResponseS2CPacket areas = fixture.lastAreas();
+        assertTrue(areas.referencedIds().isEmpty(), "线框不得保留已失效的 referencedIds");
+        assertEquals(Set.of(1, 2, 3), areaIds(areas.warehouses()));
+    }
+
+    private RealProjectionFixture realFixture() {
+        return realFixture(false);
+    }
+
+    private RealProjectionFixture realFixture(boolean deferServerTasks) {
+        RealProjectionFixture fixture = new RealProjectionFixture(deferServerTasks);
         realFixtures.add(fixture);
         return fixture;
     }
@@ -407,22 +496,32 @@ class LegacyServerContextTest {
     }
 
     /**
-     * 真实 SQLite、StagingAreaManager、LegacySubscriptions 与仓库投影夹具；只替换服务器、
-     * 玩家和解析器。删除按生产顺序先提交 schematics 行删除，再发布删除，仓库引用由外键
-     * 级联清空，因此刷新读到的是真正的删除后引用集合。
+     * 真实 SQLite、LegacySchematicIngest、StagingAreaManager、LegacySubscriptions 与仓库投影
+     * 夹具；只替换服务器、玩家和解析器。删除/改 hash 后的引用集合都来自真实外键级联。
+     * 需要从真实摄取线程触发发布时，可把服务器任务排队到测试线程执行，既保留真实
+     * ingest→schematicChanged 路径，也让静态网络 Mock 能捕获发布包。
      */
-    private final class ProjectDeletionFixture {
+    private final class RealProjectionFixture {
         private final MinecraftServer server = mock(MinecraftServer.class);
         private final ServerLevel world = mock(ServerLevel.class);
         private final ServerPlayer player = mock(ServerPlayer.class);
         private final PlayerList playerList = mock(PlayerList.class);
         private final SchematicDatabase database = new SchematicDatabase();
+        private final LitematicaParser parser = mock(LitematicaParser.class);
+        private final boolean deferServerTasks;
+        private final List<Runnable> queuedServerTasks = new CopyOnWriteArrayList<>();
+        private final CountDownLatch serverTaskQueued = new CountDownLatch(1);
         private final List<CustomPacketPayload> packets = new ArrayList<>();
         private final List<ServerPlayer> recipients = new ArrayList<>();
         private final MockedStatic<ServerPlayNetworking> networking;
         private final LegacyServerContext owner;
 
-        private ProjectDeletionFixture() {
+        private RealProjectionFixture() {
+            this(false);
+        }
+
+        private RealProjectionFixture(boolean deferServerTasks) {
+            this.deferServerTasks = deferServerTasks;
             UUID playerId = UUID.randomUUID();
             when(player.getUUID()).thenReturn(playerId);
             when(player.getName()).thenReturn(Component.literal("Player"));
@@ -434,16 +533,24 @@ class LegacyServerContextTest {
             when(playerList.getPlayers()).thenReturn(List.of(player));
             when(playerList.getPlayer(playerId)).thenReturn(player);
             doAnswer(invocation -> {
-                ((Runnable) invocation.getArgument(0)).run();
+                Runnable task = invocation.getArgument(0);
+                if (deferServerTasks) {
+                    queuedServerTasks.add(task);
+                    serverTaskQueued.countDown();
+                } else {
+                    task.run();
+                }
                 return CompletableFuture.completedFuture(null);
             }).when(server).execute(any(Runnable.class));
 
             try {
                 database.initialize(temporary.resolve("projection-" + UUID.randomUUID() + ".db").toString());
-                database.executeUpdate("INSERT INTO schematics (id, name, file_path) VALUES (?, ?, ?)",
-                        "project-a", "A", "a.litematic");
-                database.executeUpdate("INSERT INTO schematics (id, name, file_path) VALUES (?, ?, ?)",
-                        "project-b", "B", "b.litematic");
+                database.executeUpdate("INSERT INTO schematics "
+                                + "(id, name, file_path, uploaded_by, file_hash) VALUES (?, ?, ?, ?, ?)",
+                        "project-a", "A", "a.litematic", "Old", "hash-a-1");
+                database.executeUpdate("INSERT INTO schematics "
+                                + "(id, name, file_path, uploaded_by, file_hash) VALUES (?, ?, ?, ?, ?)",
+                        "project-b", "B", "b.litematic", "Old", "hash-b-1");
                 seedWarehouse(1, "shared", 0, 0, 0, 9, 69, 9);
                 seedWarehouse(2, "other", 16, 0, 16, 25, 69, 25);
                 seedWarehouse(3, "deleted-only", 32, 0, 32, 41, 69, 41);
@@ -459,7 +566,7 @@ class LegacyServerContextTest {
             }
 
             owner = new LegacyServerContext(server, temporary.resolve("world-" + UUID.randomUUID()), temporary,
-                    database, new DatabaseQueryService(database), mock(LitematicaParser.class),
+                    database, new DatabaseQueryService(database), parser,
                     new CollaborationManager(database), new StagingAreaManager(database), System::nanoTime);
             LegacyServerRegistry.install(owner);
             owner.staging().loadWarehousesFromDb();
@@ -502,6 +609,38 @@ class LegacyServerContextTest {
             assertTrue(owner.staging().getWarehousesForSchematic(schematicId).isEmpty(),
                     "删除 schematics 行后仓库引用必须由外键级联清空");
             owner.schematicRemoved(schematicId);
+        }
+
+        /**
+         * 提交一次真实文件监听口径的 changed-hash 摄取，并在测试线程执行值守的服务器
+         * 发布任务。数据库替换、外键级联和 {@code schematicChanged} 均由生产代码完成。
+         */
+        private void reimportWithChangedHash(String schematicId) {
+            Path file;
+            try {
+                Path folder = Files.createDirectories(
+                        temporary.resolve("reimport-" + UUID.randomUUID()));
+                file = folder.resolve(schematicId + ".litematic");
+                Files.writeString(file, "changed");
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+            when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                    new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+            LegacySchematicIngest.Job job = owner.ingest().submit(new LegacySchematicIngest.Metadata(
+                    schematicId, "changed-" + schematicId, file, "hash-" + schematicId + "-2",
+                    "Player", LegacySchematicIngest.Source.WATCHER, false));
+            assertNotNull(job, "真实摄取必须接受当前上下文的 changed-hash 任务");
+            try {
+                job.completion().get(5, TimeUnit.SECONDS);
+                assertTrue(serverTaskQueued.await(5, TimeUnit.SECONDS),
+                        "摄取完成应触发 schematicChanged 并排队到服务器线程");
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+            List<Runnable> queued = List.copyOf(queuedServerTasks);
+            queuedServerTasks.clear();
+            queued.forEach(Runnable::run);
         }
 
         private ServerPlayer addObserver() {

@@ -49,6 +49,14 @@ public final class IngestService implements AutoCloseable {
         return interpretationId;
     }
 
+    /** Durable project metadata used to bootstrap a new discovery instance after a restart. */
+    public CompletableFuture<List<SchematicMetadata>> listPersistedProjects() {
+        synchronized (this) {
+            if (!open) return closedFuture();
+        }
+        return store.listSchematicMetadata();
+    }
+
     /**
      * Whether a committed snapshot still matches the latest known material intent.
      *

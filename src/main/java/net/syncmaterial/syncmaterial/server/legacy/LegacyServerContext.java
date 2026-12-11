@@ -396,10 +396,22 @@ public final class LegacyServerContext implements AutoCloseable {
             if (!currentIntent.getAsBoolean()) return;
             for (var warehouse : staging.getWarehousesForSchematic(schematicId)) staging.rescanWarehouseAndMarkChunks(warehouse.id());
             ingest.publishIfCurrent(currentIntent, () -> {
+                // 改 hash 重导入在提交事务里删除旧 schematics 行，schematic_warehouses 由
+                // 外键级联清空。先刷新该项目既有取货订阅并推送最新并集（最后引用为空也发
+                // 空快照），再走普通容器/线框发布；否则 publishContainers 会把旧并集再推
+                // 一遍。refreshProjectReferences 只触碰已存在的该项目订阅，不扩散到无关项目。
+                boolean pickupReferencesCurrent = true;
+                try {
+                    warehouseProjection.refreshProjectReferences(schematicId,
+                            staging.getWarehousesForSchematicStrict(schematicId));
+                } catch (java.sql.SQLException error) {
+                    pickupReferencesCurrent = false;
+                    SyncMaterial.LOGGER.warn("重导入仓库引用读取失败，保留原取货订阅", error);
+                }
                 ModNetworkHandler.deliverPendingMaterial(this, schematicId);
                 Phase4Handler.broadcastAllMaterialStatus(this, schematicId);
                 staging.broadcastUpdate(schematicId);
-                warehouseProjection.publishContainers();
+                if (pickupReferencesCurrent) warehouseProjection.publishContainersExcluding(schematicId);
                 warehouseProjection.broadcastAreas();
                 projectViews.markDirty(schematicId);
                 projectViews.markWarehouseDirty(schematicId);

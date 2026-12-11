@@ -1,10 +1,12 @@
 package net.syncmaterial.syncmaterial.gametest.foundation;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -65,6 +67,7 @@ public final class FoundationDisconnectReopenClientGameTest implements FabricCli
     private static final long STAGING_STONE = 32L;
     private static final long WAREHOUSE_STONE = 16L;
     private static final long CARRIED_STONE = 4L;
+    private static final String LIFECYCLE_HASH = "00000000-0000-0000-0000-000000000001";
 
     @Override
     public void runTest(ClientGameTestContext context) {
@@ -74,7 +77,7 @@ public final class FoundationDisconnectReopenClientGameTest implements FabricCli
 
     /** 连接关闭但专服仍活着：只断言 DISCONNECT 清理与同一 runtime 的重连代次。 */
     private static void runDisconnectScenario(ClientGameTestContext ctx) {
-        String projectId = "foundation-disconnect-" + UUID.randomUUID();
+        String projectId = UUID.randomUUID().toString();
         Fixture fixture = null;
         ClientConnectionSession oldSession = null;
         Object oldConnection = null;
@@ -156,7 +159,7 @@ public final class FoundationDisconnectReopenClientGameTest implements FabricCli
      * 数据库持久性与租约，以及旧世界/网络事件不污染新 runtime。
      */
     private static void runSameSaveReopenScenario(ClientGameTestContext ctx) {
-        String projectId = "foundation-reopen-" + UUID.randomUUID();
+        String projectId = UUID.randomUUID().toString();
         var first = ctx.worldBuilder().create();
         TestWorldSave save = first.getWorldSave();
         Path saveDir = save.getSaveDirectory().toAbsolutePath().normalize();
@@ -305,9 +308,19 @@ public final class FoundationDisconnectReopenClientGameTest implements FabricCli
         return server.computeOnServer(instance -> {
             ServerRuntime runtime = requireRuntime(instance);
             ServerPlayer player = requirePlayer(instance);
+            Path schematicFile = FabricLoader.getInstance().getGameDir().resolve("syncmatics")
+                    .resolve(LIFECYCLE_HASH + ".litematic").toAbsolutePath().normalize();
+            try {
+                Files.createDirectories(schematicFile.getParent());
+                FoundationLitematicFixtures.writeSchematic(schematicFile, Blocks.STONE, (int) REQUIRED_STONE);
+            } catch (java.io.IOException error) {
+                throw new AssertionError("无法写入生命周期 litematic 夹具", error);
+            }
+            FoundationLitematicFixtures.registerPlacement(instance, player, schematicFile,
+                    UUID.fromString(projectId), UUID.fromString(LIFECYCLE_HASH), "生命周期重开");
             PlayerIdentity owner = new PlayerIdentity(player.getUUID(), player.getName().getString());
             runtime.store().ingest(new SchematicMetadata(projectId, "生命周期重开",
-                            Path.of("lifecycle-reopen.litematic"), "lifecycle-reopen", owner),
+                            schematicFile, LIFECYCLE_HASH, owner),
                     List.of(new MaterialCount(STONE, REQUIRED_STONE)), runtime.interpretationId()).join();
             ProjectSnapshot project = runtime.store().findProject(projectId).join()
                     .orElseThrow(() -> new AssertionError("生命周期项目未写入"));

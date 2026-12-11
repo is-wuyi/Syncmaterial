@@ -11,7 +11,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 
@@ -20,6 +22,7 @@ public final class PlacementsDiscovery {
     private final Path placementsFile;
     private final Path schematicsRoot;
     private final IngestService ingest;
+    private final Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects;
     private final Consumer<String> onChanged;
     private final Consumer<Throwable> onFailure;
     private final Map<String, SchematicMetadata> committed = new HashMap<>();
@@ -27,17 +30,27 @@ public final class PlacementsDiscovery {
     private final Set<String> deleting = new HashSet<>();
     private final Set<String> retry = new HashSet<>();
     private final Set<String> invalidEntries = new HashSet<>();
+    private boolean initialized;
 
     public PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
                                Consumer<String> onChanged, Consumer<Throwable> onFailure) {
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, ingest::listPersistedProjects);
+    }
+
+    /** Package-private fault-injection seam; production always reads through IngestService. */
+    PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
+            Consumer<String> onChanged, Consumer<Throwable> onFailure,
+            Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects) {
         this.placementsFile = placementsFile;
         this.schematicsRoot = schematicsRoot;
         this.ingest = ingest;
+        this.persistedProjects = persistedProjects;
         this.onChanged = onChanged;
         this.onFailure = onFailure;
     }
 
     public synchronized void scan() throws IOException {
+        initializeCommitted();
         Path actualFile = Files.isRegularFile(placementsFile) ? placementsFile
                 : placementsFile.resolveSibling(placementsFile.getFileName() + ".new");
         if (!Files.isRegularFile(actualFile)) return;
@@ -83,6 +96,27 @@ public final class PlacementsDiscovery {
                 });
             }
         }
+    }
+
+    private void initializeCommitted() throws IOException {
+        if (initialized) return;
+        List<SchematicMetadata> persisted;
+        try {
+            // Finish the durable read before this scan can schedule any write. A failed
+            // read leaves initialization incomplete and therefore cannot authorize deletion.
+            persisted = persistedProjects.get().get();
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while loading persisted placements", error);
+        } catch (ExecutionException error) {
+            throw new IOException("Failed to load persisted placements", error.getCause());
+        }
+        for (SchematicMetadata metadata : persisted) {
+            // Merge defensively instead of replacing live discovery state. In particular,
+            // never erase retry/delete bookkeeping as part of cold-start reconciliation.
+            committed.putIfAbsent(metadata.id(), metadata);
+        }
+        initialized = true;
     }
 
     private synchronized void completed(SchematicMetadata metadata, Throwable error) {

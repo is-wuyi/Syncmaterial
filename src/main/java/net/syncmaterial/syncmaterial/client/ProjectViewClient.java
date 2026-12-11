@@ -158,11 +158,22 @@ public final class ProjectViewClient {
      * CLOSE for the old generation is sent because the server replaces that scope in place.
      */
     private long openProject(String projectId, int mask, boolean notifyOpened) {
+        return openProject(projectId, mask, notifyOpened, false);
+    }
+
+    /**
+     * {@code editorIntent} is carried on the pending switch until its OPENED arrives. It
+     * also widens the OPEN mask immediately so an editor that requests its first LIST in
+     * the same frame is already subscribed. The intent only reaches the local lease when
+     * the candidate view is installed, so a failed or canceled switch cannot leak it.
+     */
+    private long openProject(String projectId, int mask, boolean notifyOpened, boolean editorIntent) {
         if (isClosed() || !protocol5.getAsBoolean()) return -1;
         ProjectViewScope scope = ProjectViewScope.project(projectId);
         PendingProjectSwitch pending = pendingProjectSwitch;
         if (pending != null && pending.target.scope.equals(scope)) {
             if (notifyOpened) pending.target.notifyOpened = true;
+            if (editorIntent) pendingProjectSwitch = pending.withEditor(true);
             return pending.requestId;
         }
         clearWarehouseRetry();
@@ -172,16 +183,18 @@ public final class ProjectViewClient {
             cancelPendingProjectSwitch(true);
         }
         ViewState live = project;
-        if (live == null) return openInitialProject(scope, mask, notifyOpened);
-        return beginProjectSwitch(scope, mask, notifyOpened);
+        if (live == null) return openInitialProject(scope, mask, notifyOpened, editorIntent);
+        return beginProjectSwitch(scope, mask, notifyOpened, editorIntent);
     }
 
-    private long openInitialProject(ProjectViewScope scope, int mask, boolean notifyOpened) {
+    private long openInitialProject(ProjectViewScope scope, int mask, boolean notifyOpened,
+                                    boolean editorIntent) {
         long generation = nextViewGeneration();
         ViewState view = createView(scope, nextViewId(), generation);
+        int openMask = editorIntent ? areaConfigMask(mask) : mask;
         view.notifyOpened = notifyOpened;
-        view.requestedMask = mask;
-        long requestId = send(view, ProjectViewAction.OPEN, mask, 0, 0, null, null, List.of());
+        view.requestedMask = openMask;
+        long requestId = send(view, ProjectViewAction.OPEN, openMask, 0, 0, null, null, List.of());
         if (requestId <= 0) {
             assembler.closeView(connection, connectionGeneration, view.viewId);
             view.store.clear();
@@ -189,20 +202,27 @@ public final class ProjectViewClient {
         }
         project = view;
         leases.activate(scope.projectId(), generation);
+        if (editorIntent) applyLease(leases.setEditor(scope.projectId(), generation, true));
         return requestId;
     }
 
-    private long beginProjectSwitch(ProjectViewScope scope, int mask, boolean notifyOpened) {
+    private long beginProjectSwitch(ProjectViewScope scope, int mask, boolean notifyOpened,
+                                    boolean editorIntent) {
         ViewState candidate = newView(scope, nextViewId(), nextViewGeneration());
         candidate.notifyOpened = notifyOpened;
-        candidate.requestedMask = mask;
-        long requestId = send(candidate, ProjectViewAction.OPEN, mask, 0, 0, null, null, List.of());
+        int openMask = editorIntent ? areaConfigMask(mask) : mask;
+        candidate.requestedMask = openMask;
+        long requestId = send(candidate, ProjectViewAction.OPEN, openMask, 0, 0, null, null, List.of());
         if (requestId <= 0) {
             candidate.store.clear();
             return -1;
         }
-        pendingProjectSwitch = new PendingProjectSwitch(requestId, candidate, false);
+        pendingProjectSwitch = new PendingProjectSwitch(requestId, candidate, false, editorIntent);
         return requestId;
+    }
+
+    private static int areaConfigMask(int mask) {
+        return mask | InterestKind.AREA_CONFIG.bit();
     }
 
     /** Opens a read-only candidate without moving the active project's consumers or leases. */
@@ -232,7 +252,7 @@ public final class ProjectViewClient {
         PreviewProject preview = previewProject;
         if (preview == null || preview.openedReceipt == null || pendingProjectSwitch != null) return false;
         previewProject = null;
-        completeProjectSwitch(new PendingProjectSwitch(preview.requestId, preview.target, true),
+        completeProjectSwitch(new PendingProjectSwitch(preview.requestId, preview.target, true, false),
                 preview.openedReceipt);
         return project == preview.target && preview.target.confirmed;
     }
@@ -254,8 +274,22 @@ public final class ProjectViewClient {
     public void openEditor(String projectId) {
         if (isClosed() || !protocol5.getAsBoolean()) return;
         closePreview(true);
-        if (!controlsProject(projectId)) openProject(projectId, ProjectInterestLeases.BASE_MASK, false);
-        setEditor(projectId, true);
+        ProjectViewScope scope = ProjectViewScope.project(projectId);
+        PendingProjectSwitch pending = pendingProjectSwitch;
+        if (pending != null && pending.target.scope.equals(scope)) {
+            if (!pending.editor) pendingProjectSwitch = pending.withEditor(true);
+            return;
+        }
+        if (controlsProject(projectId)) {
+            // An explicit editor for the live project supersedes an unacknowledged switch:
+            // the screen the player is looking at must not lose its lease to that switch.
+            if (pending != null) cancelPendingProjectSwitch(true);
+            setEditor(projectId, true);
+            return;
+        }
+        // The client never opens a material list here: notifyOpened stays false and the
+        // editor lease is applied only after the new view is accepted.
+        openProject(projectId, ProjectInterestLeases.BASE_MASK, false, true);
     }
 
     /**
@@ -424,22 +458,34 @@ public final class ProjectViewClient {
     }
 
     public void setEditor(String projectId, boolean active) {
+        PendingProjectSwitch pending = pendingProjectSwitch;
+        if (pending != null && pending.target.scope.isProject()
+                && pending.target.scope.projectId().equals(projectId)
+                && pending.editor != active) {
+            // Closing the editor before its OPENED retracts the intent. The candidate OPEN
+            // may already have advertised the bit, so completion reconciles the mask.
+            pendingProjectSwitch = pending.withEditor(active);
+        }
         if (controlsProject(projectId)) applyLease(leases.setEditor(projectId, project.generation, active));
     }
 
     public void dimensionChanged(String projectId) {
         if (!controlsProject(projectId)) return;
         clearWarehouseRetry();
+        PendingProjectSwitch pending = pendingProjectSwitch;
         boolean gui = leases.isGuiOpen();
         boolean pickup = leases.isPickupActive();
         boolean outlines = leases.isOutlinesActive();
-        boolean editor = leases.isEditorOpen();
+        // An editor intent on a same-scope refresh has not reached the lease yet, but the
+        // editor screen is already open and must survive the world change.
+        boolean editor = leases.isEditorOpen() || (pending != null && pending.editor
+                && pending.target.scope.equals(project.scope));
         cancelPendingProjectSwitch(true);
         closePreview(true);
         long generation = nextViewGeneration();
         ViewState previous = project;
         ViewState replacement = newView(ProjectViewScope.project(projectId), previous.viewId, generation);
-        int openMask = leases.desiredMask();
+        int openMask = editor ? areaConfigMask(leases.desiredMask()) : leases.desiredMask();
         replacement.requestedMask = openMask;
         // Send the in-place OPEN before touching the live view. The server keys views by
         // scope, so this OPEN replaces the same-scope generation; a local send failure must
@@ -602,6 +648,7 @@ public final class ProjectViewClient {
                 pendingProjectSwitch = null;
                 send(pending.target, ProjectViewAction.CLOSE, 0, 0, 0, null, null, List.of());
                 discardProjectCandidate(pending.target);
+                restoreEditorIntent(pending);
                 return true;
             }
             pendingOpens.remove(packet.requestId(), open);
@@ -614,6 +661,7 @@ public final class ProjectViewClient {
             pendingOpens.remove(packet.requestId());
             pendingProjectSwitch = null;
             discardProjectCandidate(pending.target);
+            restoreEditorIntent(pending);
             if (project != null && !project.confirmed) clearUnconfirmedProject(project);
             operationListener.accept(packet);
             return true;
@@ -633,16 +681,18 @@ public final class ProjectViewClient {
         ViewState previous = project;
         ViewState target = pending.target;
         if (previous != null && !previous.scope.equals(target.scope)) clearWarehouseRetry();
-        // The editor is a screen, not a transferable user mode: only a same-scope refresh
-        // may keep it. A different project's editor must not gain this project's lease.
-        boolean editor = leases.isEditorOpen()
-                && previous != null && previous.scope.equals(pending.target.scope);
+        // The editor is a screen, not a transferable user mode. A switch started by an
+        // editor carries its intent explicitly; a same-scope refresh keeps the live lease.
+        // A different project's editor must never gain this project's lease.
+        boolean editor = pending.editor || (leases.isEditorOpen()
+                && targetScopeRefreshes(project, pending.target.scope));
         // A confirmed preview already owns its assembler generation so it can receive progress.
         if (!pending.preview && !assembler.openView(connection, connectionGeneration, target.scope,
                 target.viewId, target.generation)) {
             send(target, ProjectViewAction.CLOSE, 0, 0, 0, null, null, List.of());
             target.store.clear();
             removePending(target);
+            restoreEditorIntent(pending);
             return;
         }
         if (previous != null) {
@@ -662,6 +712,13 @@ public final class ProjectViewClient {
         restoreConsumers(gui, pickup, outlines, editor);
         synchronizeProjectMask(target);
         if (target.notifyOpened && !pending.preview) openedListener.accept(packet);
+    }
+
+    /** A failed same-scope editor refresh must not strand the still-live editor without updates. */
+    private void restoreEditorIntent(PendingProjectSwitch pending) {
+        if (!pending.editor || project == null || !project.confirmed
+                || !project.scope.equals(pending.target.scope)) return;
+        applyLease(leases.setEditor(project.scope.projectId(), project.generation, true));
     }
 
     private void discardProjectCandidate(ViewState view) {
@@ -823,8 +880,10 @@ public final class ProjectViewClient {
                 return;
             }
             long expiredRequest = current.requestId();
-            if (pendingProjectSwitch != null && pendingProjectSwitch.requestId == expiredRequest) {
+            PendingProjectSwitch expired = pendingProjectSwitch;
+            if (expired != null && expired.requestId == expiredRequest) {
                 cancelPendingProjectSwitch(true);
+                restoreEditorIntent(expired);
             }
             pendingOpens.remove(expiredRequest);
             warehouseRetry = new WarehouseRetry(current.projectId(), 0, WAREHOUSE_RETRY_INTERVAL_TICKS);
@@ -946,7 +1005,8 @@ public final class ProjectViewClient {
     private void applyLease(ProjectInterestLeases.Change change) {
         if (!change.changed() || project == null
                 || !project.scope.projectId().equals(change.projectId())
-                || project.generation != change.generation()) return;
+                || project.generation != change.generation()
+                || change.desiredMask() == project.requestedMask) return;
         long requestId = send(project, ProjectViewAction.SET_INTERESTS, change.desiredMask(),
                 0, 0, null, null, List.of());
         if (requestId > 0) project.requestedMask = change.desiredMask();
@@ -1166,7 +1226,12 @@ public final class ProjectViewClient {
     private record WarehouseRetry(String projectId, long requestId, int ticksRemaining) {
     }
 
-    private record PendingProjectSwitch(long requestId, ViewState target, boolean preview) {
+    private record PendingProjectSwitch(long requestId, ViewState target, boolean preview,
+                                        boolean editor) {
+        private PendingProjectSwitch withEditor(boolean value) {
+            return value == editor ? this
+                    : new PendingProjectSwitch(requestId, target, preview, value);
+        }
     }
 
     private static final class PreviewProject {

@@ -7,8 +7,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
+import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import net.syncmaterial.syncmaterial.server.storage.SqliteProjectStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,6 +44,37 @@ class PlacementsDiscoveryTest {
             await(() -> changed.size() == 3);
             assertTrue(store.findProject("a").get().isEmpty());
             assertTrue(store.findProject("b").get().isPresent());
+        }
+    }
+
+    @Test
+    void initializationFailureDoesNotDeleteAndRetriesBeforeReconciling() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(placements, document());
+        SchematicMetadata existing = new SchematicMetadata("a", "A", files.resolve("a.litematic"),
+                "a", new PlayerIdentity(null, "Player0"));
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount("minecraft:stone", 64)), executor)) {
+            store.ingest(existing, List.of(new MaterialCount("minecraft:stone", 64)), "fixture").join();
+            AtomicInteger reads = new AtomicInteger();
+            var discovery = new PlacementsDiscovery(placements, files, ingest, ignored -> {}, ignored -> {}, () -> {
+                if (reads.getAndIncrement() == 0) {
+                    return java.util.concurrent.CompletableFuture.failedFuture(
+                            new IllegalStateException("injected persisted read failure"));
+                }
+                return store.listSchematicMetadata();
+            });
+
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, discovery::scan);
+            assertTrue(store.findProject("a").join().isPresent(),
+                    "a failed initialization read must not delete durable projects");
+
+            discovery.scan();
+
+            await(() -> store.findProject("a").join().isEmpty());
+            assertEquals(2, reads.get(), "the next scan must retry initialization before deleting");
         }
     }
 
@@ -209,6 +242,146 @@ class PlacementsDiscoveryTest {
     }
 
     @Test
+    void restartReconcilesPersistedProjectsFromCompletePrimaryOrTemporaryDocument() throws Exception {
+        for (boolean fallback : new boolean[]{false, true}) {
+            String label = fallback ? "temporary fallback" : "primary document";
+            Path scenario = Files.createDirectory(root.resolve(fallback ? "restart-new" : "restart-primary"));
+            Path files = Files.createDirectory(scenario.resolve("syncmatics"));
+            Path fileA = Files.writeString(files.resolve("hash-a.litematic"), "fixture A");
+            Path fileB = Files.writeString(files.resolve("hash-b.litematic"), "fixture B");
+            Path database = scenario.resolve("runtime.sqlite");
+            seedProjects(database,
+                    storedMetadata("a", "Test", fileA, "hash-a"),
+                    storedMetadata("b", "Test", fileB, "hash-b"));
+
+            Path placements = scenario.resolve("placements.json");
+            Path actualFile = fallback ? placements.resolveSibling("placements.json.new") : placements;
+            Files.writeString(actualFile, document(entry("b", "hash-b")));
+            var changed = new CopyOnWriteArrayList<String>();
+            var errors = new CopyOnWriteArrayList<Throwable>();
+            AtomicInteger decodes = new AtomicInteger();
+            try (var store = SqliteProjectStore.open(database);
+                 var executor = Executors.newSingleThreadExecutor();
+                 var ingest = new IngestService(store, path -> {
+                     decodes.incrementAndGet();
+                     return List.of(new MaterialCount("minecraft:stone", 64));
+                 }, executor)) {
+                var discovery = new PlacementsDiscovery(placements, files, ingest, changed::add, errors::add);
+                var storedA = store.findProject("a").get().orElseThrow();
+                discovery.scan();
+                assertFalse(ingest.isMaterialSnapshotCurrent(storedA),
+                        label + ": omitted A must stop serving before its deletion completes");
+                await(() -> changed.size() == 1);
+                assertTrue(store.findProject("a").get().isEmpty(), label);
+                assertTrue(store.findProject("b").get().isPresent(), label);
+                assertEquals(List.of("a"), changed, label);
+                assertEquals(0, decodes.get(), label + ": unchanged B must use its durable metadata");
+
+                // Reconciliation is only the first-scan baseline; ordinary later deletion
+                // must keep working for both the primary and recovery document paths.
+                Files.writeString(actualFile, document());
+                discovery.scan();
+                await(() -> changed.size() == 2);
+                assertTrue(store.findProject("b").get().isEmpty(), label);
+                assertEquals(List.of("a", "b"), changed, label);
+                assertTrue(errors.isEmpty(), label);
+            }
+        }
+    }
+
+    @Test
+    void restartUnsafeOrMissingDocumentsPreserveEveryPersistedProject() throws Exception {
+        record UnsafeDocument(String name, String contents, boolean malformed) {}
+        List<UnsafeDocument> documents = List.of(
+                new UnsafeDocument("missing", null, false),
+                new UnsafeDocument("bad-json", "not valid json", true),
+                new UnsafeDocument("bad-entry",
+                        document(entry("b", "hash-b"), "{\"id\":\"broken\"}"), false),
+                new UnsafeDocument("duplicate-id",
+                        document(entry("b", "hash-b"), entry("b", "hash-b")), false),
+                new UnsafeDocument("ambiguous-file", document(entry("b", "ambiguous")), false));
+
+        for (boolean fallback : new boolean[]{false, true}) {
+            for (UnsafeDocument document : documents) {
+                String label = (fallback ? "temporary " : "primary ") + document.name();
+                Path scenario = Files.createDirectory(root.resolve(label.replace(' ', '-')));
+                Path files = Files.createDirectory(scenario.resolve("syncmatics"));
+                Path fileA = Files.writeString(files.resolve("hash-a.litematic"), "fixture A");
+                Path fileB = Files.writeString(files.resolve("hash-b.litematic"), "fixture B");
+                Files.writeString(files.resolve("ambiguous-a.litematic"), "first fixture");
+                Files.writeString(files.resolve("ambiguous-b.litematic"), "second fixture");
+                Path database = scenario.resolve("runtime.sqlite");
+                seedProjects(database,
+                        storedMetadata("a", "Test", fileA, "hash-a"),
+                        storedMetadata("b", "Test", fileB, "hash-b"));
+
+                Path placements = scenario.resolve("placements.json");
+                Path actualFile = fallback ? placements.resolveSibling("placements.json.new") : placements;
+                if (document.contents() != null) Files.writeString(actualFile, document.contents());
+                try (var store = SqliteProjectStore.open(database);
+                     var executor = Executors.newSingleThreadExecutor();
+                     var ingest = new IngestService(store,
+                             path -> List.of(new MaterialCount("minecraft:stone", 64)), executor)) {
+                    var discovery = new PlacementsDiscovery(placements, files, ingest,
+                            ignored -> {}, ignored -> {});
+                    if (document.malformed()) {
+                        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                                discovery::scan, label);
+                    } else {
+                        discovery.scan();
+                    }
+
+                    // This real writer-queue read settles any removal incorrectly scheduled
+                    // by scan, rather than asserting before an asynchronous delete can run.
+                    var persisted = store.listProjects().get(5, TimeUnit.SECONDS);
+                    assertEquals(List.of("a", "b"), persisted.stream().map(project -> project.id()).toList(),
+                            label + " must not authorize deletion");
+                }
+            }
+        }
+    }
+
+    @Test
+    void restartRenameAndSameHashUploadRemainIndependent() throws Exception {
+        Path files = Files.createDirectory(root.resolve("restart-rename-files"));
+        Path shared = Files.writeString(files.resolve("shared.litematic"), "shared fixture");
+        Path database = root.resolve("restart-rename.sqlite");
+        seedProjects(database, storedMetadata("existing", "Before", shared, "shared"));
+        Files.writeString(root.resolve("placements.json"),
+                document(entry("existing", "shared", "After"), entry("uploaded", "shared")));
+
+        var changed = new CopyOnWriteArrayList<String>();
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        AtomicInteger decodes = new AtomicInteger();
+        try (var store = SqliteProjectStore.open(database);
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> {
+                 decodes.incrementAndGet();
+                 return List.of(new MaterialCount("minecraft:stone", 64));
+             }, executor)) {
+            var discovery = new PlacementsDiscovery(root.resolve("placements.json"), files, ingest,
+                    changed::add, errors::add);
+            discovery.scan();
+            await(() -> changed.size() == 2 && store.listProjects().join().size() == 2);
+
+            var existing = store.findProject("existing").get().orElseThrow();
+            var uploaded = store.findProject("uploaded").get().orElseThrow();
+            assertEquals("After", existing.name());
+            assertEquals("shared", existing.hash());
+            assertEquals(32, existing.materials().get(0).required(),
+                    "a metadata rename must not erase or reinterpret existing materials");
+            assertEquals("shared", uploaded.hash());
+            assertEquals(64, uploaded.materials().get(0).required());
+            assertEquals(1, decodes.get(), "only the genuinely new project needs decoding");
+            assertTrue(errors.isEmpty());
+
+            discovery.scan();
+            assertEquals(2, changed.size());
+            assertEquals(1, decodes.get());
+        }
+    }
+
+    @Test
     void sameHashReappearanceRetriesAfterFailedReingestAndRestoresProject() throws Exception {
         Path placements = root.resolve("placements.json");
         Path files = Files.createDirectory(root.resolve("syncmatics"));
@@ -343,8 +516,27 @@ class PlacementsDiscoveryTest {
         }
     }
 
+    private static void seedProjects(Path database, SchematicMetadata... projects) throws Exception {
+        try (var store = SqliteProjectStore.open(database)) {
+            for (SchematicMetadata project : projects) {
+                store.ingest(project, List.of(new MaterialCount("minecraft:stone", 32)))
+                        .get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static SchematicMetadata storedMetadata(String id, String name, Path file, String hash)
+            throws Exception {
+        return new SchematicMetadata(id, name, file.toRealPath(), hash, new PlayerIdentity(null, "Owner"));
+    }
+
     private static String entry(String id, String hash) {
-        return "{\"id\":\"" + id + "\",\"hash\":\"" + hash + "\",\"display_name\":\"Test\",\"owner\":{\"name\":\"Owner\"}}";
+        return entry(id, hash, "Test");
+    }
+
+    private static String entry(String id, String hash, String name) {
+        return "{\"id\":\"" + id + "\",\"hash\":\"" + hash + "\",\"display_name\":\"" + name
+                + "\",\"owner\":{\"name\":\"Owner\"}}";
     }
 
     private static String document(String... entries) {
