@@ -9,7 +9,7 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-11 |
-| 当前阶段 | 0.4.0-beta.14已完成本地与CI验收；WP10前置逐职责整体复核已完成，后续修复范围已确定，WP10／WP11未开始 |
+| 当前阶段 | WP10前置逐职责整体复核已通过验证CI；beta.15生命周期修复进行中，WP10／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation` |
 | 最新实现提交 | [`88fd521`](https://github.com/is-wuyi/Syncmaterial/commit/88fd521f60ac098de915f50a658a05b98af9fa57)：0.4.0-beta.14项目生命周期与取货状态收尾，[验证CI 48554241120](https://github.com/is-wuyi/Syncmaterial/actions/runs/48554241120)9项测试／汇总全成功；[主分支CI 48560342842](https://github.com/is-wuyi/Syncmaterial/actions/runs/48560342842)含离线演示全部10项成功 |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
@@ -18,7 +18,7 @@
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
 | 下一批 | 完成可信清单启动对账、legacy重导入取货、直接编辑器意图及数据库／运行时异常边界，再复核WP10准入 |
 | 当前阻塞 | 复核确认的生命周期与取货缺陷待修；WP10退场与默认后端切换未获授权 |
-| 发布状态 | beta.14已完成本地与CI验收；本轮复核尚未提交，未打tag、未release、未部署正式服、未切换默认后端 |
+| 发布状态 | WP10复核已提交并推送验证分支，[验证CI 48702027123](https://github.com/is-wuyi/Syncmaterial/actions/runs/48702027123)9项成功；未打tag、未release、未部署正式服、未切换默认后端 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
