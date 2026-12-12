@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -474,6 +475,22 @@ class LegacyServerContextTest {
         assertEquals(Set.of(1, 2, 3), areaIds(areas.warehouses()));
     }
 
+    @Test
+    void changedHashForgetsOnlyDeletedGlobalMaterialIdsFromRealCollaborationCache() throws Exception {
+        RealProjectionFixture fixture = realFixture(true);
+        int oldA = fixture.seedMaterial("project-a", "minecraft:stone", 10);
+        int oldB = fixture.seedMaterial("project-b", "minecraft:dirt", 20);
+        assertNotEquals(oldA, oldB, "材料 ID 必须是跨项目全局分配");
+        fixture.owner.collaboration().updatePlayerInventory("Player", "project-a", oldA, 17);
+        fixture.owner.collaboration().updatePlayerInventory("Player", "project-b", oldB, 23);
+        assertEquals(Map.of(oldA, 17, oldB, 23), fixture.cachedInventory("Player"));
+
+        fixture.reimportWithChangedHash("project-a");
+
+        assertEquals(Map.of(oldB, 23), fixture.cachedInventory("Player"),
+                "真实提交后只清除 project-a 的旧全局 ID，其它项目派生背包保持不变");
+    }
+
     private RealProjectionFixture realFixture() {
         return realFixture(false);
     }
@@ -597,6 +614,24 @@ class LegacyServerContextTest {
                             + "(area_id, area_type, pos_x, pos_y, pos_z, item_id) "
                             + "VALUES (?, 'warehouse', ?, ?, ?, ?)",
                     warehouseId, x, y, z, itemId);
+        }
+
+        private int seedMaterial(String schematicId, String itemId, long count) throws SQLException {
+            database.executeUpdate("INSERT INTO material_entries (schematic_id, item_id, count) VALUES (?, ?, ?)",
+                    schematicId, itemId, count);
+            try (var rows = database.executeQuery(
+                    "SELECT id FROM material_entries WHERE schematic_id = ? AND item_id = ?", schematicId, itemId)) {
+                assertTrue(rows.next());
+                return rows.getInt(1);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<Integer, Integer> cachedInventory(String playerName) throws Exception {
+            var field = CollaborationManager.class.getDeclaredField("playerInventories");
+            field.setAccessible(true);
+            var inventories = (Map<String, Map<Integer, Integer>>) field.get(owner.collaboration());
+            return inventories.getOrDefault(playerName, Map.of());
         }
 
         /** 按 LegacySchematicIngest.deleteProjectRows 的生产顺序提交删除，再发布删除。 */

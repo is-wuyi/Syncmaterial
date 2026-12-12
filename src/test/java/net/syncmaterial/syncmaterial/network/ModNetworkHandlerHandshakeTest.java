@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
@@ -26,7 +28,7 @@ class ModNetworkHandlerHandshakeTest {
     private MockedStatic<ServerPlayNetworking> networkingMock;
     private MockedStatic<LegacyServerRegistry> registryMock;
     private MockedStatic<SyncMaterial> syncMaterialMock;
-    private LegacyNetworkTestSupport support;
+    private NetworkConnectionTestSupport connection;
 
     @BeforeAll
     static void setup() {
@@ -35,13 +37,11 @@ class ModNetworkHandlerHandshakeTest {
 
     @BeforeEach
     void setUp() {
-        support = new LegacyNetworkTestSupport("Player1");
+        connection = new NetworkConnectionTestSupport("Player1");
         networkingMock = mockStatic(ServerPlayNetworking.class);
         registryMock = mockStatic(LegacyServerRegistry.class);
         syncMaterialMock = mockStatic(SyncMaterial.class);
         syncMaterialMock.when(SyncMaterial::getModVersion).thenReturn("test");
-        registryMock.when(() -> LegacyServerRegistry.get(support.server))
-                .thenAnswer(inv -> support.installed.get());
     }
 
     @AfterEach
@@ -49,13 +49,17 @@ class ModNetworkHandlerHandshakeTest {
         syncMaterialMock.close();
         registryMock.close();
         networkingMock.close();
-        support.close();
+        connection.close();
     }
 
     private ServerPlayNetworking.Context context() {
+        return context(connection.server, connection.player);
+    }
+
+    private ServerPlayNetworking.Context context(MinecraftServer server, ServerPlayer player) {
         var context = mock(ServerPlayNetworking.Context.class);
-        when(context.server()).thenReturn(support.server);
-        when(context.player()).thenReturn(support.player);
+        when(context.server()).thenReturn(server);
+        when(context.player()).thenReturn(player);
         return context;
     }
 
@@ -65,56 +69,86 @@ class ModNetworkHandlerHandshakeTest {
 
     @Test
     void acceptedHello_recordsOnOwningServerAndSendsHello() {
-        ModNetworkHandler.handleHello(hello(), context());
+        String previous = System.getProperty("syncmaterial.backend");
+        System.setProperty("syncmaterial.backend", "legacy");
+        try (var support = new LegacyNetworkTestSupport("Player1")) {
+            registryMock.when(() -> LegacyServerRegistry.get(support.server))
+                    .thenAnswer(inv -> support.installed.get());
 
-        assertTrue(ProtocolHandshake.hasHandshaked(support.player),
-            "握手记录必须写在准入捕获的 server 上");
-        networkingMock.verify(() -> ServerPlayNetworking.send(
-            eq(support.player), any(HelloS2CPacket.class)));
-        networkingMock.verify(() -> ServerPlayNetworking.send(
-            eq(support.player), any(WarehouseAreaResponseS2CPacket.class)),
-            atLeastOnce());
+            ModNetworkHandler.handleHello(hello(), context(support.server, support.player));
+
+            assertTrue(ProtocolHandshake.hasHandshaked(support.player),
+                "握手记录必须写在准入捕获的 server 上");
+            networkingMock.verify(() -> ServerPlayNetworking.send(
+                eq(support.player), any(HelloS2CPacket.class)));
+            networkingMock.verify(() -> ServerPlayNetworking.send(
+                eq(support.player), any(WarehouseAreaResponseS2CPacket.class)),
+                atLeastOnce());
+        } finally {
+            restoreBackend(previous);
+        }
     }
 
     @Test
     void missingOwner_doesNotRecordOrSend() {
-        registryMock.when(() -> LegacyServerRegistry.get(support.server)).thenReturn(null);
+        String previous = System.getProperty("syncmaterial.backend");
+        System.setProperty("syncmaterial.backend", "legacy");
+        try {
+            ModNetworkHandler.handleHello(hello(), context());
 
-        ModNetworkHandler.handleHello(hello(), context());
-
-        assertFalse(ProtocolHandshake.hasHandshaked(support.player));
-        networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+            assertFalse(ProtocolHandshake.hasHandshaked(connection.player));
+            networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+        } finally {
+            restoreBackend(previous);
+        }
     }
 
     @Test
     void ownerReplacedBeforeCallback_recordsNothingAndDoesNotTouchReplacement() {
-        support.deferServerExecution.set(true);
-        var replacement = mock(LegacyServerContext.class);
+        String previous = System.getProperty("syncmaterial.backend");
+        System.setProperty("syncmaterial.backend", "legacy");
+        try (var support = new LegacyNetworkTestSupport("Player1")) {
+            registryMock.when(() -> LegacyServerRegistry.get(support.server))
+                    .thenAnswer(inv -> support.installed.get());
+            support.deferServerExecution.set(true);
+            var replacement = mock(LegacyServerContext.class);
 
-        ModNetworkHandler.handleHello(hello(), context());
+            ModNetworkHandler.handleHello(hello(), context(support.server, support.player));
 
-        // 回调排队后旧上下文关闭、B 接管同一 server。
-        support.closeOwnerAndInstall(replacement);
-        registryMock.when(() -> LegacyServerRegistry.get(support.server)).thenReturn(replacement);
-        support.flushQueuedServerTasks();
+            // 回调排队后旧上下文关闭、B 接管同一 server。
+            support.closeOwnerAndInstall(replacement);
+            support.flushQueuedServerTasks();
 
-        assertFalse(ProtocolHandshake.hasHandshaked(support.player),
-            "旧上下文排队中的握手不得写入新上下文");
-        verifyNoInteractions(replacement);
-        networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+            assertFalse(ProtocolHandshake.hasHandshaked(support.player),
+                "旧上下文排队中的握手不得写入新上下文");
+            verifyNoInteractions(replacement);
+            networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+        } finally {
+            restoreBackend(previous);
+        }
     }
 
     @Test
     void originalConnectionReplacedBeforeCallback_recordsNothing() {
-        support.deferServerExecution.set(true);
+        String previous = System.getProperty("syncmaterial.backend");
+        System.setProperty("syncmaterial.backend", "foundation");
+        ServerRuntime runtime = mock(ServerRuntime.class);
+        when(runtime.isOpen()).thenReturn(true);
+        try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
+            runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
+            connection.deferServerExecution.set(true);
 
-        ModNetworkHandler.handleHello(hello(), context());
+            ModNetworkHandler.handleHello(hello(), context());
 
-        support.player.connection = mock(net.minecraft.server.network.ServerGamePacketListenerImpl.class);
-        support.flushQueuedServerTasks();
+            connection.player.connection = mock(net.minecraft.server.network.ServerGamePacketListenerImpl.class);
+            connection.flushQueuedServerTasks();
 
-        assertFalse(ProtocolHandshake.hasHandshaked(support.player));
-        networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+            assertFalse(ProtocolHandshake.hasHandshaked(connection.player));
+            verify(runtime, never()).connected(any(), any());
+            networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+        } finally {
+            restoreBackend(previous);
+        }
     }
 
     @Test
@@ -131,17 +165,41 @@ class ModNetworkHandlerHandshakeTest {
     }
 
     @Test
+    void foundationAcceptedHello_recordsOnOwningRuntimeAndOriginalConnection() {
+        String previous = System.getProperty("syncmaterial.backend");
+        System.setProperty("syncmaterial.backend", "foundation");
+        ServerRuntime runtime = mock(ServerRuntime.class);
+        when(runtime.isOpen()).thenReturn(true);
+        Object originalConnection = connection.player.connection;
+        try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class);
+             MockedStatic<FoundationNetworkAdapter> foundation = mockStatic(FoundationNetworkAdapter.class)) {
+            runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
+
+            ModNetworkHandler.handleHello(hello(), context());
+
+            assertTrue(ProtocolHandshake.hasHandshaked(connection.player));
+            verify(runtime).connected(connection.player.getUUID(), originalConnection);
+            foundation.verify(() -> FoundationNetworkAdapter.sendInitialData(
+                    connection.server, connection.player));
+            networkingMock.verify(() -> ServerPlayNetworking.send(
+                    eq(connection.player), any(HelloS2CPacket.class)));
+        } finally {
+            restoreBackend(previous);
+        }
+    }
+
+    @Test
     void foundationRuntimeClosedAtAdmission_rejectsHello() {
         String previous = System.getProperty("syncmaterial.backend");
         System.setProperty("syncmaterial.backend", "foundation");
         ServerRuntime runtime = mock(ServerRuntime.class);
         when(runtime.isOpen()).thenReturn(false);
         try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
-            runtimes.when(() -> ServerRuntimeRegistry.get(support.server)).thenReturn(runtime);
+            runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
 
             ModNetworkHandler.handleHello(hello(), context());
 
-            assertFalse(ProtocolHandshake.hasHandshaked(support.player));
+            assertFalse(ProtocolHandshake.hasHandshaked(connection.player));
             verify(runtime, never()).connected(any());
             networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
         } finally {
@@ -156,14 +214,34 @@ class ModNetworkHandlerHandshakeTest {
         ServerRuntime runtime = mock(ServerRuntime.class);
         when(runtime.isOpen()).thenReturn(true, false);
         try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
-            runtimes.when(() -> ServerRuntimeRegistry.get(support.server)).thenReturn(runtime);
-            support.deferServerExecution.set(true);
+            runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
+            connection.deferServerExecution.set(true);
 
             ModNetworkHandler.handleHello(hello(), context());
-            support.flushQueuedServerTasks();
+            connection.flushQueuedServerTasks();
 
-            assertFalse(ProtocolHandshake.hasHandshaked(support.player));
+            assertFalse(ProtocolHandshake.hasHandshaked(connection.player));
             verify(runtime, never()).connected(any());
+            networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
+        } finally {
+            restoreBackend(previous);
+        }
+    }
+
+    @Test
+    void foundationModeWithoutRuntime_doesNotFallBackToLegacyOwner() {
+        String previous = System.getProperty("syncmaterial.backend");
+        System.setProperty("syncmaterial.backend", "foundation");
+        LegacyServerContext legacy = mock(LegacyServerContext.class);
+        registryMock.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(legacy);
+        try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
+            runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(null);
+
+            ModNetworkHandler.handleHello(hello(), context());
+
+            assertFalse(ProtocolHandshake.hasHandshaked(connection.player),
+                "Foundation 运行时缺失时不得回退 legacy 上下文");
+            verifyNoInteractions(legacy);
             networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
         } finally {
             restoreBackend(previous);
@@ -175,25 +253,6 @@ class ModNetworkHandlerHandshakeTest {
             System.clearProperty("syncmaterial.backend");
         } else {
             System.setProperty("syncmaterial.backend", previous);
-        }
-    }
-
-    @Test
-    void foundationModeWithoutRuntime_doesNotFallBackToLegacyOwner() {
-        String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "foundation");
-        try {
-            ModNetworkHandler.handleHello(hello(), context());
-
-            assertFalse(ProtocolHandshake.hasHandshaked(support.player),
-                "Foundation 运行时缺失时不得回退 legacy 上下文");
-            networkingMock.verify(() -> ServerPlayNetworking.send(any(), any()), never());
-        } finally {
-            if (previous == null) {
-                System.clearProperty("syncmaterial.backend");
-            } else {
-                System.setProperty("syncmaterial.backend", previous);
-            }
         }
     }
 }

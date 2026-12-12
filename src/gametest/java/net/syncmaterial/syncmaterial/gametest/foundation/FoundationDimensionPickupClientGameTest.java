@@ -264,7 +264,20 @@ public final class FoundationDimensionPickupClientGameTest implements FabricClie
                     + ", pending=" + runtime.areas().hasPendingWork()
                     + ", oldChunkLoaded=" + (chunk != null);
         });
-        throw new AssertionError(message + "; server " + serverState);
+        String clientState = context.computeOnClient(client -> {
+            var store = ProjectViewClient.current().flatMap(ProjectViewClient::projectStore).orElse(null);
+            var token = ProjectViewClient.current().orElseThrow()
+                    .viewToken(ProjectViewScope.project(projectId));
+            return "view=" + token + ", warehouseWorld=" + (store == null ? null : store.warehouseWorld())
+                    + ", unavailable=" + (store != null && store.warehouseUnavailable())
+                    + ", hasSnapshot=" + (store != null && store.hasWarehouseSnapshot())
+                    + ", warehouse=" + (store == null ? null : store.warehouse())
+                    + ", rendered=" + StagingAreaRenderer.getInstance()
+                    .getProjectWarehouseContainers(projectId)
+                    + ", projectedAreas=" + ClientSessionManager.current().orElseThrow().rendering()
+                    .allProjectAreas();
+        });
+        throw new AssertionError(message + "; server " + serverState + "; client " + clientState);
     }
 
     private static void await(ClientGameTestContext context, BooleanSupplier condition, String message) {

@@ -508,6 +508,76 @@ class PlacementsDiscoveryTest {
         }
     }
 
+    @Test
+    void successfulProjectDoesNotReportRecoveryWhileAnotherRetryKeepsFailing() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        Files.writeString(files.resolve("hashA2.litematic"), "fixture A2");
+        Files.writeString(files.resolve("hashB.litematic"), "fixture B");
+        Files.writeString(placements, document(entry("a", "hashA"), entry("b", "hashB")));
+
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        var failB = new java.util.concurrent.atomic.AtomicBoolean(true);
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> {
+                 if (path.getFileName().toString().startsWith("hashB") && failB.get()) {
+                     throw new java.io.IOException("fixture B is broken");
+                 }
+                 return List.of(new MaterialCount("minecraft:stone", 32));
+             }, executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, ignored -> {}, errors::add,
+                    recoveries::incrementAndGet);
+
+            discovery.scan();
+            await(() -> errors.size() == 1 && store.findProject("a").join().isPresent());
+            assertEquals(0, recoveries.get());
+
+            Files.writeString(placements, document(entry("a", "hashA2"), entry("b", "hashB")));
+            discovery.scan();
+            await(() -> errors.size() == 2 && store.findProject("a").join()
+                    .map(project -> "hashA2".equals(project.hash())).orElse(false));
+            assertEquals(0, recoveries.get(),
+                    "A's success must not re-arm failure logging while B still needs a retry");
+
+            failB.set(false);
+            discovery.scan();
+            await(() -> store.findProject("b").join().isPresent() && recoveries.get() == 1);
+        }
+    }
+
+    @Test
+    void failedFirstIngestCanBeRevokedByALaterCompleteDocument() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("broken.litematic"), "broken fixture");
+        Files.writeString(placements, document(entry("broken", "broken")));
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> {
+                 throw new java.io.IOException("injected first-ingest failure");
+             }, executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, ignored -> {}, errors::add,
+                    recoveries::incrementAndGet);
+            discovery.scan();
+            await(() -> errors.size() == 1);
+            assertTrue(store.findProject("broken").join().isEmpty());
+            assertEquals(0, recoveries.get());
+
+            Files.writeString(placements, document());
+            discovery.scan();
+
+            await(() -> recoveries.get() > 0);
+            assertTrue(store.findProject("broken").join().isEmpty());
+            assertEquals(1, errors.size(),
+                    "revoking a failed first ingest must not retry or report a phantom deletion failure");
+        }
+    }
+
     private static void await(java.util.function.BooleanSupplier condition) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!condition.getAsBoolean()) {

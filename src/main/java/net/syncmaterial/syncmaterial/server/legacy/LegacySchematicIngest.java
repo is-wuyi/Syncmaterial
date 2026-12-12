@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.engine.LitematicaParser;
+import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
 /**
  * 旧后端原理图导入协调器。
@@ -391,9 +393,18 @@ public final class LegacySchematicIngest implements AutoCloseable {
         }
         List<MaterialEntry> parsed = materials == null ? List.of() : materials;
         try {
-            boolean written = owner.database().inTransaction(() -> commitRows(job, parsed));
+            Optional<Set<Integer>> written;
+            try {
+                written = owner.database().inTransaction(() -> commitRows(job, parsed));
+            } catch (SchematicDatabase.TransactionCommittedException committed) {
+                written = committedResult(committed);
+                SyncMaterial.LOGGER.warn("原理图导入已提交，但数据库连接收尾失败；按已提交结果完成: {}", job.id, committed);
+            }
+            // 旧 ID 使用全局 AUTOINCREMENT，不会与后续新意图的材料冲突。只要事务已经
+            // 提交就必须清理，即使当前发布随后被 generation 围栏拒绝。
+            written.ifPresent(this::forgetMaterials);
             boolean stillCurrent = finish(job);
-            if (stillCurrent && (written
+            if (stillCurrent && (written.isPresent()
                     || (usesWatcherPolicy(job) && job.announceUnchanged))) {
                 announce(job);
             }
@@ -405,32 +416,30 @@ public final class LegacySchematicIngest implements AutoCloseable {
     /**
      * 事务回调。进入时再次验证代次与上下文，所有 SQL 在同一连接事务中完成。
      *
-     * @return true 表示确实写入了新记录
+     * @return 非空表示确实写入了新记录，值为事务内实际删除的旧材料 ID
      */
-    private boolean commitRows(Job job, List<MaterialEntry> materials) throws SQLException {
+    private Optional<Set<Integer>> commitRows(Job job, List<MaterialEntry> materials) throws SQLException {
         // 在取得数据库 monitor 后原子领取提交租约。取消发生在租约之前则 CAS 失败、
         // 一个字节都不写；发生在租约之后则线性化到完整提交之后，随后排队的删除/新
         // 意图在串行器上执行并覆盖结果。事务回调内不再获取 ingest 锁，避免
         // DB monitor 与 ingest 锁互相等待。
         if (closed.get() || !owner.isCurrent() || !Objects.equals(job.epoch, owner.epoch())) {
-            return false;
+            return Optional.empty();
         }
-        if (!job.beginCommit()) return false;
+        if (!job.beginCommit()) return Optional.empty();
 
         StoredSchematic stored = readStored(job.id);
         if (stored.exists) {
-            if (!usesWatcherPolicy(job)) return false;
+            if (!usesWatcherPolicy(job)) return Optional.empty();
             if (stored.hash != null && !stored.hash.isEmpty()) {
-                if (stored.hash.equals(job.hash)) return false;
+                if (stored.hash.equals(job.hash)) return Optional.empty();
             } else {
                 // 与旧行为一致：空 hash 已视为处理过，不覆盖。
-                return false;
+                return Optional.empty();
             }
         }
 
-        if (stored.exists) {
-            deleteProjectRows(job.id);
-        }
+        Set<Integer> removedMaterialIds = stored.exists ? deleteProjectRows(job.id) : Set.of();
         owner.database().executeUpdate(
                 "INSERT INTO schematics (id, name, file_path, uploaded_by, file_hash) VALUES (?, ?, ?, ?, ?)",
                 job.id, job.name, job.file.toString(), job.uploader, job.hash);
@@ -440,7 +449,7 @@ public final class LegacySchematicIngest implements AutoCloseable {
         } else {
             insertWatchedMaterials(job.id, materials);
         }
-        return true;
+        return Optional.of(removedMaterialIds);
     }
 
     /**
@@ -493,26 +502,32 @@ public final class LegacySchematicIngest implements AutoCloseable {
                 result.complete(false);
                 return;
             }
-            final Boolean committed;
+            Optional<Set<Integer>> committed;
             try {
                 committed = owner.database().inTransaction(() -> {
                     // 事务内不获取 ingest 锁：避免与提交路径形成 DB monitor/ingest 锁反转。
-                    if (closed.get()) return false;
-                    if (!owner.isCurrent()) return false;
+                    if (closed.get()) return Optional.empty();
+                    if (!owner.isCurrent()) return Optional.empty();
                     Long current = generations.get(schematicId);
-                    if (current == null || current.longValue() != generation) return false;
-                    deleteProjectRows(schematicId);
-                    return true;
+                    if (current == null || current.longValue() != generation) return Optional.empty();
+                    return Optional.of(deleteProjectRows(schematicId));
                 });
+            } catch (SchematicDatabase.TransactionCommittedException committedCommit) {
+                committed = committedResult(committedCommit);
+                SyncMaterial.LOGGER.warn("原理图删除已提交，但数据库连接收尾失败；按已提交结果完成: {}",
+                        schematicId, committedCommit);
             } catch (SQLException | RuntimeException | Error error) {
                 SyncMaterial.LOGGER.error("删除原理图记录失败: {}", schematicId, error);
                 result.completeExceptionally(error);
                 return;
             }
-            if (!Boolean.TRUE.equals(committed)) {
+            if (committed.isEmpty()) {
                 result.complete(false);
                 return;
             }
+            // 清理已提交的旧 ID 不以发布仍属当前意图为前提；新意图的 AUTOINCREMENT
+            // 材料行不会复用这些 ID，迟到的新回调也无权把它们留在派生背包里。
+            committed.ifPresent(this::forgetMaterials);
             // 只有数据库删除确实提交后才对外发布删除；执行时由上下文再次校验谓词，
             // 避免排队回调在新导入之后清掉新缓存/项目。
             try {
@@ -562,13 +577,29 @@ public final class LegacySchematicIngest implements AutoCloseable {
         }
     }
 
-    private void deleteProjectRows(String schematicId) throws SQLException {
+    private Set<Integer> deleteProjectRows(String schematicId) throws SQLException {
+        Set<Integer> removedMaterialIds = new HashSet<>();
+        try (var rows = owner.database().executeQuery(
+                "SELECT id FROM material_entries WHERE schematic_id = ?", schematicId)) {
+            while (rows.next()) removedMaterialIds.add(rows.getInt(1));
+        }
         owner.database().executeUpdate(
                 "DELETE FROM staging_area_inventory WHERE staging_area_id IN " +
                         "(SELECT id FROM staging_areas WHERE schematic_id = ?)", schematicId);
         owner.database().executeUpdate("DELETE FROM staging_areas WHERE schematic_id = ?", schematicId);
         owner.database().executeUpdate("DELETE FROM material_entries WHERE schematic_id = ?", schematicId);
         owner.database().executeUpdate("DELETE FROM schematics WHERE id = ?", schematicId);
+        return Set.copyOf(removedMaterialIds);
+    }
+
+    private void forgetMaterials(Set<Integer> materialIds) {
+        if (!materialIds.isEmpty()) owner.collaboration().forgetMaterials(materialIds);
+    }
+
+    private static <T> T committedResult(SchematicDatabase.TransactionCommittedException committed) {
+        @SuppressWarnings("unchecked")
+        T result = (T) committed.actionResult();
+        return result;
     }
 
     private static boolean usesWatcherPolicy(Job job) {

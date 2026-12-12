@@ -154,15 +154,17 @@ public final class ServerRuntime implements AutoCloseable {
     }
 
     public void startDiscovery(Path worldRoot, Path schematicsRoot) {
+        DiscoveryFailureReporter failures = new DiscoveryFailureReporter();
         PlacementsDiscovery discovery = new PlacementsDiscovery(
                 worldRoot.resolve("syncmatica").resolve("placements.json"), schematicsRoot, ingest,
-                this::projectChanged, error -> LOGGER.warn("新后端原理图导入失败，下次扫描将重试", error));
+                this::projectChanged, failures::ingestFailed, failures::ingestRecovered);
         discoveryExecutor.scheduleWithFixedDelay(() -> {
             if (!open.get()) return;
             try {
                 discovery.scan();
+                failures.documentRecovered();
             } catch (Exception error) {
-                LOGGER.warn("新后端 placements 发现失败，不修改已提交项目", error);
+                failures.documentFailed(error);
             }
         }, 0, 1, TimeUnit.SECONDS);
     }

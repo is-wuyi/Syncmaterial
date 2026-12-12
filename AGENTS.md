@@ -40,6 +40,8 @@ JAVA_HOME=<Java25> ./gradlew :1.21.8:runServer        # 单节点专服调试
 
 - 纯业务测试在 `shared/src/test/java`，不得加载 Minecraft/Fabric；平台测试在根 `src/test/java`，各节点生成后执行。需要注册表的测试用该节点 `Bootstrap.bootStrap()` 与版本化测试垫片。
 - GameTest 在 `src/gametest/java`。旧后端注册到 `src/gametest/resources/fabric.mod.json`，Foundation 注册到 `src/foundationtest/resources/fabric.mod.json`，缺依赖测试注册到 `src/optionaltest/resources/fabric.mod.json`；新类未注册不得当作已运行。
+- Fabric 服务端 GameTest ID 同时包含类名与方法名；缺依赖过滤统一使用 `syncmaterial-optional-test:optional_*`，不能只按旧类名前缀漏掉新类。`metadata.filters` 必须覆盖全部已注册方法，并以运行日志的实际选择／完成数量验收。
+- 真实定时轮询场景必须限制验证查询频率，不能在加速 GameTest 中每 tick 查询数据库而饿死生产导入；bounded 窗口至少覆盖两个生产轮询间隔，不直接调用 ingest／decoder 冒充发现结果。
 - 数据库测试通过生产仓储创建 schema；迁移夹具使用明确的历史版本构建方式，不能手写影子 DDL 随意替代当前 schema。
 - 本机外置／网络文件系统不直接运行 Gradle；复制受控源码到本地持久目录的独立工程，测试目录在副本 `.runs/<Minecraft>/`，不能跨工作区共用。未提交源码不得只放 `/tmp`；临时产物可重建。
 - 本地只保留当前活跃构建副本；只读子代理共用源码，不为每个代理新建工程。并行写入或构建确需隔离时，合并／验收后及时清理临时工作树、`.runs`和构建产物；已交付旧副本不得长期堆积。删除前必须核对独有源码、未推送改动和证据，并获得用户确认。
@@ -144,12 +146,14 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 
 - 收集缺口 = `max(0, countTotal - stagingCount - warehouseCount - allPlayersCount)`；搬运口径见 `ProgressFormulas.pickupMissing`，HUD/GUI 使用同一公式
 - Foundation 区域库存同项目按物理来源去重，备货区优先；重叠提示与未知／过期警告分开
+- Foundation 取货的 `warehouseContents` 库存与 pending reason 按玩家当前维度隔离，旧维度卸载／待扫描不得撤掉当前维度高亮；材料总览仍使用全项目口径，两种判断都保留全局 inventory revision 防旧快照，不能把 unknown 当作 zero/current。
 - 项目删除与孤立容器回收在同一 SQLite 事务完成；仅清理由 `area_chunk_containers` 不再引用的容器，其他项目或全局仓库仍在引用的物理库存必须保留。
 - Foundation 区域发布以 before/after 快照的 `AreaPublishScope` 分类为准，不按 action 猜测影响范围；staging 只更新所属项目，仓库定义／几何只影响全局视图及旧新引用项目，staging-only 不重复全局仓库广播。几何与引用变化要补既有取货快照，纯改名不补取货；删除项目保留删除广播但不再发新配置，行 revision 单独变化不发布。typed 差异推送细分 staging 与 warehouse-ref 通道，复合变化可各发一次；OPEN／刷新仍全量发送两类配置，不能因差量优化漏掉首次同步。
 - Foundation 扫描只读已加载区块的现有方块实体；不初始化待加载实体，不展开 loot；卸载不等于拆箱
 - 区域扫描批次架构、协议与验收见 `docs/rewrite/area-scanning.md`
 - `StagingAreaSelector` 使用 `isPressed()` 而非 `wasPressed()` 检测鼠标点击（避免被游戏输入系统消耗）
 - 协议 5 仓库视图按界面实例持有租约：名称弹窗／子编辑器的父链及准星选区的返回界面仍在使用原视图。选区 active 时，即使背包等其他界面暂时可见，精确 `returnScreen` 仍保留租约；当前可见界面与选区返回路径必须同时核对。会话在客户端 tick 释放不再位于任何有效返回路径的租约，不能把 `removed()` 一律视为退出，也不能把已替换界面的租约留到断线。区域行的左 Shift 删除使用原版 `InputConstants.isKeyDown`。
+- 区域配置回调与仓库界面租约由连接级 `ClientScreenBindings` 统一回收；断线后不能重新注册或回放旧 store，listener 在回调内关闭时本批后续 action 不再投递。
 - 协议 5 取货以 `WAREHOUSE` 的既有 `success` 区分可用与不可用完成边界；`success=false + COMPLETE` 表示撤销当前高亮，不表示已知空仓库。旧接收逻辑按空快照撤高亮，新逻辑保留材料页最近观测并等待新鲜快照；恢复使用同项目视图刷新，成功、关闭取货、换项目、换维度及断线取消旧重试，不新增线格式或协议枚举。
 - HUD 颜色使用 ARGB 格式（`0xFFFFFFFF` 完全不透明白色）
 - `ModNetworkHandler` 所有 C2S handler 都有输入验证
@@ -172,9 +176,10 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 - Foundation placements 首轮先用真实持久项目初始化 `committed`，只有存在且完整可信的主文件／`.new`才允许删除缺项；文件缺失、坏JSON、坏行、重复ID、歧义或初始化读取失败不得删除，下轮重试。真实 Syncmatica 项目必须经 manager 注册，不能只写JSON冒充有效夹具。
 - 直接 editor 跨项目切换通过 `PendingProjectSwitch.editor` 显式携带意图，OPENED后才落到本地租约；同scope ERROR／身份不匹配／装配失败／重试到期须恢复仍存活的live editor，不能只在OPEN mask添加AREA_CONFIG。
 - legacy 改hash重导入使用严格引用读取刷新既有取货订阅，读取失败保留旧订阅但其他材料／线框发布继续；`publishContainersExcluding`只给不持有该项目订阅的玩家补共享内容，避免同一玩家重复并集。
-- schema 迁移遇到 `Error` 也必须先回滚再恢复autoCommit。`ServerRuntime` 任一组件构造失败都要清理已创建执行器／服务／数据库；只有attach已尝试才关闭hook，部分构造不得跳过store，关闭异常不改变租约恢复边界。
+- schema 迁移只有在提交成功或回滚成功后才恢复autoCommit；回滚失败保留原迁移异常与回滚异常，由外层关闭连接，不得因恢复autoCommit而提交半迁移。`ServerRuntime` 任一组件构造失败都要清理已创建执行器／服务／数据库；只有attach已尝试才关闭hook，部分构造不得跳过store，关闭异常不改变租约恢复边界。
+- `CommittedStorageException` 与 legacy `TransactionCommittedException` 只表示具体写操作已持久化、连接收尾失败，不得按未提交失败回滚或重放；前置读取的异常不能冒充写入成功。Foundation 摄取按预期写操作传播已提交结果并告警，legacy 从事务结果恢复已删材料 ID 后清派生缓存，连接均保持 fail-closed。首次导入失败的项目从完整清单消失时必须撤销 retry；删除失败必须保留 failedRemovals 参与后续对账，二者都不能永久阻塞故障恢复。
 - 直接重构必须以查明的职责纠缠和可验证回归为依据，不是再次全仓重写。保持协议 5／最低兼容 1、schema 3、默认 legacy、旧库隔离、连接代次及服务器关闭生命周期；WP9 收尾不能自动视为 WP10 已获删除或切换授权。
-- WP10 前置逐职责审计见 `docs/rewrite/progress.md` 4P及2026-12-11整体复核：beta.7—beta.14已关闭导入、世界监听、区域GUI、断线重开、取货新鲜度、跨维度、删除与直接切换等历史缺口；当前仍须完成可信清单启动对账、legacy重导入取货刷新、直接编辑器意图、`Error`级迁移回滚及runtime构造／关闭资源边界。真实取货测试必须使用生产`togglePickupMode()`，`ProjectViewClient.setPickup`只控制兴趣，不能冒充玩家开启高亮。快速状态转换可用连接级、可注销的只读观察者验证，不能替换生产receiver或依赖慢扫描。仍不能据此宣称WP10放行；旧协议上下兼容与旧客户端验证均在稳定版后从稳定基线开展。
+- WP10 前置逐职责审计见 `docs/rewrite/progress.md` 4P及后续复核：beta.7—beta.15已补导入、世界监听、区域GUI、真实断线重开、取货新鲜度、跨维度、删除、直接编辑器意图与异常资源清理等证据；WP9维护和本轮补证的状态以进度文档为准，不据此宣称WP10已放行。真实取货测试必须使用生产 `togglePickupMode()`，`ProjectViewClient.setPickup` 只控制兴趣，不能冒充玩家开启高亮。快速状态转换可用连接级、可注销的只读观察者验证，不能替换生产receiver或依赖慢扫描。旧协议上下兼容与旧客户端验证均在稳定版后从稳定基线开展。
 
 ### 数据库表
 

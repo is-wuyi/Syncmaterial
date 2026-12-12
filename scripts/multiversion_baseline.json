@@ -470,7 +470,7 @@
     "foundation": 19
   },
   "client_entries_expected": {
-    "syncmaterial-test": 33,
+    "syncmaterial-test": 35,
     "syncmaterial-foundation-test": 19,
     "syncmaterial-optional-test": 1
   },
@@ -487,13 +487,13 @@
     },
     "syncmaterial-optional-test": {
       "resources": "src/optionaltest/resources/fabric.mod.json",
-      "server_methods_min": 2,
+      "server_methods_min": 3,
       "client_entries_min": 1
     }
   },
   "server_filters": {
     "syncmaterial-foundation-test": "syncmaterial-foundation-test:foundation_*",
-    "syncmaterial-optional-test": "syncmaterial-optional-test:optional_dependency_server_game_test_*"
+    "syncmaterial-optional-test": "syncmaterial-optional-test:optional_*"
   },
   "language_resources": {
     "directory": "src/main/resources/assets/syncmaterial/lang",

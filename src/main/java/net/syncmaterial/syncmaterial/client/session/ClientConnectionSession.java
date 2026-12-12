@@ -22,6 +22,7 @@ public final class ClientConnectionSession implements AutoCloseable {
     private final Consumer<CustomPacketPayload> transport;
     private final ClientHandshakeState handshake;
     private final ProjectViewClient projectView;
+    private final ClientScreenBindings screenBindings;
     private final ClientProjectCoordinator projectCoordinator;
     private final TeamManagementClient.SessionState teamManagement;
     private final InventoryWatcher.Context inventory;
@@ -55,6 +56,7 @@ public final class ClientConnectionSession implements AutoCloseable {
         this.projectView = new ProjectViewClient(connection, token, this::sendPacket,
                 TeamManagementClient::allocateProjectViewRequestId,
                 () -> this.handshake.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS));
+        this.screenBindings = new ClientScreenBindings(this.projectView, this.selector);
         this.projectCoordinator = new ClientProjectCoordinator(this);
     }
 
@@ -62,6 +64,7 @@ public final class ClientConnectionSession implements AutoCloseable {
     public long token() { return token; }
     public ClientHandshakeState handshake() { return handshake; }
     public ProjectViewClient projectView() { return projectView; }
+    public ClientScreenBindings screenBindings() { return screenBindings; }
     public ClientProjectCoordinator projectCoordinator() { return projectCoordinator; }
     public TeamManagementClient.SessionState teamManagement() { return teamManagement; }
     public InventoryWatcher.Context inventory() { return inventory; }
@@ -101,6 +104,7 @@ public final class ClientConnectionSession implements AutoCloseable {
         if (closed) return;
         closed = true;
         projectCoordinator.close();
+        screenBindings.close();
         projectView.close();
         editorResponses.clearInstance();
         selector.reset();

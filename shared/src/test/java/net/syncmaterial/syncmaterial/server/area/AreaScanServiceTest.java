@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class AreaScanServiceTest {
     private static final String WORLD = "minecraft:overworld";
+    private static final String NETHER = "minecraft:the_nether";
     private static final String PROJECT = "project-a";
     private static final UUID RUNTIME = UUID.fromString("00000000-0000-0000-0000-0000000000aa");
 
@@ -318,6 +319,44 @@ class AreaScanServiceTest {
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
         assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(false, fixture.backend.revision)),
                 "storage unknown must stay not-ready");
+    }
+
+    @Test
+    void dimensionFenceIsolatesPendingReasonsButKeepsGlobalRevision() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, WORLD, 0, 15, 0, 15));
+        fixture.backend.areas.add(area(2, PROJECT, NETHER, 0, 15, 0, 15));
+        ChunkKey overworld = chunk(WORLD, 0, 0);
+        ChunkKey nether = chunk(NETHER, 0, 0);
+        fixture.source.loaded.add(overworld);
+        fixture.source.loaded.add(nether);
+        fixture.service.chunkLoaded(overworld);
+        fixture.service.chunkLoaded(nether);
+        fixture.runTicks(15);
+
+        long settledRevision = fixture.backend.revision;
+        AreaInventoryView settled = view(true, settledRevision);
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled));
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled, WORLD));
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled, NETHER));
+
+        fixture.service.chunkUnloaded(overworld);
+
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, settled),
+                "the original full-project fence must still block on any dimension");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, settled, WORLD),
+                "a pending overworld reason must block overworld pickup");
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled, NETHER),
+                "the same pending reason must not block fresh nether pickup");
+
+        fixture.runTicks(12);
+
+        assertTrue(fixture.backend.stales.contains(overworld));
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, settled, NETHER),
+                "a nether view sampled before the overworld commit must fail the global revision fence");
+        AreaInventoryView latest = view(true, fixture.backend.revision);
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, latest, NETHER),
+                "a newly sampled nether view becomes current once its own dimension has no pending reason");
     }
 
     @Test
@@ -1202,12 +1241,21 @@ class AreaScanServiceTest {
     }
 
     private static AreaDefinition area(int id, String project, int x1, int x2, int z1, int z2) {
-        return new AreaDefinition(id, project, AreaKind.STAGING_AREA, "Area " + id, WORLD,
+        return area(id, project, WORLD, x1, x2, z1, z2);
+    }
+
+    private static AreaDefinition area(int id, String project, String world,
+                                       int x1, int x2, int z1, int z2) {
+        return new AreaDefinition(id, project, AreaKind.STAGING_AREA, "Area " + id, world,
                 new AreaBounds(x1, 0, z1, x2, 10, z2), id, id);
     }
 
     private static ChunkKey chunk(int x, int z) {
-        return new ChunkKey(WORLD, x, z);
+        return chunk(WORLD, x, z);
+    }
+
+    private static ChunkKey chunk(String world, int x, int z) {
+        return new ChunkKey(world, x, z);
     }
 
     private static ContainerKey key(int x, int y, int z) {

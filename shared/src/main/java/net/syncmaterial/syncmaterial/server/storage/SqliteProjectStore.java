@@ -359,8 +359,9 @@ public final class SqliteProjectStore implements AutoCloseable {
         try {
             requireProjectId(projectId);
             return submit("removeProject", () -> inTransaction("removeProject", connection -> {
-                ProjectWrites.removeProject(connection, projectId);
-                AreaWrites.gcContainers(connection);
+                if (ProjectWrites.removeProject(connection, projectId)) {
+                    AreaWrites.gcContainers(connection);
+                }
                 return null;
             }));
         } catch (Throwable failure) {
@@ -702,7 +703,7 @@ public final class SqliteProjectStore implements AutoCloseable {
             requireNonBlank(world, "world");
             return readOnWriter("warehouseContents", connection -> new WarehouseContentsRead(
                     AreaReads.warehouseContainers(connection, projectId, world),
-                    AreaReads.projectInventory(connection, projectId)));
+                    AreaReads.projectInventory(connection, projectId, world)));
         } catch (Throwable failure) {
             return failedFuture(failure);
         }

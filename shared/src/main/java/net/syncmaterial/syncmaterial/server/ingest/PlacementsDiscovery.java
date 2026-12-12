@@ -25,21 +25,36 @@ public final class PlacementsDiscovery {
     private final Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects;
     private final Consumer<String> onChanged;
     private final Consumer<Throwable> onFailure;
+    private final Runnable onRecovered;
     private final Map<String, SchematicMetadata> committed = new HashMap<>();
     private final Map<String, SchematicMetadata> scheduled = new HashMap<>();
     private final Set<String> deleting = new HashSet<>();
     private final Set<String> retry = new HashSet<>();
+    private final Set<String> failedRemovals = new HashSet<>();
     private final Set<String> invalidEntries = new HashSet<>();
     private boolean initialized;
 
     public PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
                                Consumer<String> onChanged, Consumer<Throwable> onFailure) {
-        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, ingest::listPersistedProjects);
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, () -> {});
+    }
+
+    public PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
+                               Consumer<String> onChanged, Consumer<Throwable> onFailure,
+                               Runnable onRecovered) {
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, onRecovered,
+                ingest::listPersistedProjects);
     }
 
     /** Package-private fault-injection seam; production always reads through IngestService. */
     PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
             Consumer<String> onChanged, Consumer<Throwable> onFailure,
+            Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects) {
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, () -> {}, persistedProjects);
+    }
+
+    private PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
+            Consumer<String> onChanged, Consumer<Throwable> onFailure, Runnable onRecovered,
             Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects) {
         this.placementsFile = placementsFile;
         this.schematicsRoot = schematicsRoot;
@@ -47,6 +62,7 @@ public final class PlacementsDiscovery {
         this.persistedProjects = persistedProjects;
         this.onChanged = onChanged;
         this.onFailure = onFailure;
+        this.onRecovered = onRecovered;
     }
 
     public synchronized void scan() throws IOException {
@@ -60,6 +76,9 @@ public final class PlacementsDiscovery {
         PlacementDocument document = readPlacements(actualFile);
         Map<String, SchematicMetadata> desired = document.entries();
         for (var metadata : desired.values()) {
+            // A reappearing placement cancels the failed removal intent even when its
+            // committed metadata already matches and no new ingest callback is necessary.
+            failedRemovals.remove(metadata.id());
             boolean scheduledAlready = metadata.equals(scheduled.get(metadata.id()));
             boolean committedAlready = metadata.equals(committed.get(metadata.id()));
             if (!deleting.contains(metadata.id())
@@ -74,6 +93,12 @@ public final class PlacementsDiscovery {
             // turn an omitted or malformed entry into a deletion of durable project data.
             Set<String> removed = new HashSet<>(committed.keySet());
             removed.addAll(scheduled.keySet());
+            // A failed first ingest has no committed row, but its retry intent still
+            // exists. A later complete document can revoke it just like any other removal.
+            removed.addAll(retry);
+            // A removal that failed before commit still needs another attempt even when
+            // its failed first ingest never produced a committed row or retry marker.
+            removed.addAll(failedRemovals);
             removed.removeAll(desired.keySet());
             for (String projectId : removed) {
                 retry.remove(projectId);
@@ -86,16 +111,20 @@ public final class PlacementsDiscovery {
                             // The removal intent was accepted by the ingest service even
                             // though the row survived. Subscribers must re-read the
                             // snapshot so the freshness guard can report it as expired.
+                            failedRemovals.add(projectId);
                             onChanged.accept(projectId);
                             onFailure.accept(error);
                         } else {
                             committed.remove(projectId);
+                            failedRemovals.remove(projectId);
                             onChanged.accept(projectId);
+                            recoverIfQuiet();
                         }
                     }
                 });
             }
         }
+        recoverIfQuiet();
     }
 
     private void initializeCommitted() throws IOException {
@@ -136,8 +165,18 @@ public final class PlacementsDiscovery {
             return;
         }
         retry.remove(metadata.id());
+        failedRemovals.remove(metadata.id());
         committed.put(metadata.id(), metadata);
         onChanged.accept(metadata.id());
+        recoverIfQuiet();
+    }
+
+    /** A success in one project must not re-arm logging while another failure is still active. */
+    private void recoverIfQuiet() {
+        if (retry.isEmpty() && failedRemovals.isEmpty() && invalidEntries.isEmpty()
+                && scheduled.isEmpty() && deleting.isEmpty()) {
+            onRecovered.run();
+        }
     }
 
     private PlacementDocument readPlacements(Path actualFile) throws IOException {

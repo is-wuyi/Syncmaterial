@@ -137,9 +137,22 @@ final class AreaReads {
      * claims so the returned inventory revision matches the project view it is attached to.
      */
     static AreaInventoryView projectInventory(Connection connection, String projectId) throws SQLException {
+        return projectInventory(connection, projectId, null);
+    }
+
+    /**
+     * Dimension-scoped projection for pickup. The inventory revision deliberately remains
+     * global so AreaScanService can reject a snapshot sampled before a commit in any world.
+     */
+    static AreaInventoryView projectInventory(Connection connection, String projectId, String world)
+            throws SQLException {
         long revision = StoreState.inventoryRevision(connection);
         List<AreaDefinition> staging = stagingAreas(connection, projectId);
         List<AreaDefinition> warehouses = referencedWarehouses(connection, projectId);
+        if (world != null) {
+            staging = staging.stream().filter(area -> area.world().equals(world)).toList();
+            warehouses = warehouses.stream().filter(area -> area.world().equals(world)).toList();
+        }
         List<AreaDefinition> contributing = concatenate(staging, warehouses);
 
         if (contributing.isEmpty()) {

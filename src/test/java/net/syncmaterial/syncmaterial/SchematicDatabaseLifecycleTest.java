@@ -393,6 +393,49 @@ public class SchematicDatabaseLifecycleTest
     }
 
     @Test
+    void inTransaction_commitSucceededRestoreFailureCarriesActionResultAndSeals() throws Exception
+    {
+        SchematicDatabase db = open();
+        Connection connection = mock(Connection.class);
+        doThrow(new SQLException("restore failed")).when(connection).setAutoCommit(true);
+        swapConnection(db, connection);
+
+        SchematicDatabase.TransactionCommittedException failure = assertThrows(
+            SchematicDatabase.TransactionCommittedException.class,
+            () -> db.inTransaction(() -> "committed-action-result"));
+
+        assertEquals("committed-action-result", failure.actionResult());
+        assertEquals("restore failed", failure.getCause().getMessage());
+        verify(connection, never()).rollback();
+        verify(connection, times(1)).close();
+        assertFalse(db.isOpen());
+        assertNull(readConnectionField(db));
+        db.close();
+        verify(connection, times(1)).close();
+    }
+
+    @Test
+    void commitTransaction_commitSucceededRestoreFailureHasCommittedMarkerAndSeals() throws Exception
+    {
+        SchematicDatabase db = open();
+        Connection connection = mock(Connection.class);
+        doThrow(new SQLException("restore failed")).when(connection).setAutoCommit(true);
+        swapConnection(db, connection);
+        db.beginTransaction();
+
+        SchematicDatabase.TransactionCommittedException failure = assertThrows(
+            SchematicDatabase.TransactionCommittedException.class, db::commitTransaction);
+
+        assertNull(failure.actionResult(), "无 action 的 public API 仍明确报告物理提交成功");
+        verify(connection, never()).rollback();
+        verify(connection, times(1)).close();
+        assertFalse(db.isOpen());
+        assertNull(readConnectionField(db));
+        db.close();
+        verify(connection, times(1)).close();
+    }
+
+    @Test
     void commitTransaction_commitAndRollbackFailureSealsWithoutAutoCommit() throws Exception
     {
         SchematicDatabase db = open();

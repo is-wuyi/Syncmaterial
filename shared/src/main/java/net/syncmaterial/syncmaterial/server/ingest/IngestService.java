@@ -13,9 +13,14 @@ import net.syncmaterial.syncmaterial.adapter.litematica.MaterialDecoder;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
+import net.syncmaterial.syncmaterial.server.storage.CommittedStorageException;
 import net.syncmaterial.syncmaterial.server.storage.SqliteProjectStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class IngestService implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(IngestService.class);
+
     private final SqliteProjectStore store;
     private final MaterialDecoder decoder;
     private final ExecutorService executor;
@@ -87,7 +92,7 @@ public final class IngestService implements AutoCloseable {
         }
         if (previous == null) previous = CompletableFuture.completedFuture(null);
         previous.handle((ignored, error) -> null).thenCompose(ignored -> ingestCurrent(metadata))
-                .whenComplete((ignored, error) -> finish(metadata.id(), result, error));
+                .whenComplete((ignored, error) -> finish(metadata.id(), result, error, "ingest"));
         return result;
     }
 
@@ -148,16 +153,42 @@ public final class IngestService implements AutoCloseable {
                 if (!open) return closedFuture();
                 return store.removeProject(projectId);
             }
-        }).whenComplete((ignored, error) -> finish(projectId, result, error));
+        }).whenComplete((ignored, error) -> finish(projectId, result, error, "removeProject"));
         return result;
     }
 
-    private void finish(String projectId, CompletableFuture<Void> result, Throwable error) {
+    private void finish(String projectId, CompletableFuture<Void> result, Throwable error,
+                        String expectedWrite) {
         synchronized (this) {
             pending.remove(projectId, result);
         }
-        if (error == null) result.complete(null);
-        else result.completeExceptionally(error);
+        CommittedStorageException committed = committed(error);
+        if (committed != null && !expectedWrite.equals(committed.operation())) {
+            // Preliminary reads use transactions too. A read-side restoration failure
+            // must not be mistaken for completion of the later ingest/remove write.
+            committed = null;
+        }
+        if (error == null || committed != null) {
+            if (committed != null) {
+                // The store has already made this exact write durable and sealed the
+                // connection. Retrying would replay a committed intent; later operations
+                // still fail closed until the owning runtime is restarted.
+                LOGGER.warn("项目 {} 的 {} 已提交，但存储完成阶段失败；按持久结果继续且不重放写入",
+                        projectId, committed.operation(), committed);
+            }
+            result.complete(null);
+        } else {
+            result.completeExceptionally(error);
+        }
+    }
+
+    private static CommittedStorageException committed(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof CommittedStorageException committed) return committed;
+            current = current.getCause();
+        }
+        return null;
     }
 
     private static <T> CompletableFuture<T> closedFuture() {

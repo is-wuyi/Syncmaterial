@@ -426,7 +426,7 @@ final class FoundationProjectViewNetworkAdapter {
             // newer revision that has already started or completed on this same view.
             if (!delivery.acceptWarehouseRevision(token)) return;
             if (result != null && !runtime.areas().isInventoryCurrent(
-                    view.scope().projectId(), result.inventory())) {
+                    view.scope().projectId(), result.inventory(), world)) {
                 ServerPlayer stale = player(server, runtime, view);
                 if (stale != null) {
                     FoundationNetworkAdapter.send(stale, ProjectViewPackets.warehouseUnavailable(

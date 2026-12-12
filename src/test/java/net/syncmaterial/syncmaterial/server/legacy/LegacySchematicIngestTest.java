@@ -1,13 +1,20 @@
 package net.syncmaterial.syncmaterial.server.legacy;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
@@ -31,6 +38,7 @@ import net.minecraft.world.item.Items;
 import net.syncmaterial.syncmaterial.TestGameBootstrap;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.engine.LitematicaParser;
+import net.syncmaterial.syncmaterial.server.CollaborationManager;
 import net.syncmaterial.syncmaterial.server.DatabaseQueryService;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
@@ -48,6 +56,7 @@ public class LegacySchematicIngestTest {
     private LitematicaParser parser;
     private LegacyServerContext owner;
     private LegacySchematicIngest ingest;
+    private CollaborationManager collaboration;
     private AtomicBoolean current;
     private final UUID epoch = UUID.randomUUID();
     private final List<String> changed = new ArrayList<>();
@@ -66,6 +75,7 @@ public class LegacySchematicIngestTest {
         db.initialize(tempDir.resolve("ingest-test.db").toString());
         queryService = new DatabaseQueryService(db);
         parser = mock(LitematicaParser.class);
+        collaboration = mock(CollaborationManager.class);
         current = new AtomicBoolean(true);
         owner = mock(LegacyServerContext.class);
         when(owner.isCurrent()).thenAnswer(invocation -> current.get());
@@ -73,6 +83,7 @@ public class LegacySchematicIngestTest {
         when(owner.database()).thenReturn(db);
         when(owner.queryService()).thenReturn(queryService);
         when(owner.parser()).thenReturn(parser);
+        when(owner.collaboration()).thenReturn(collaboration);
         doAnswer(invocation -> {
             String id = invocation.getArgument(0);
             BooleanSupplier currentIntent = invocation.getArgument(1);
@@ -91,6 +102,7 @@ public class LegacySchematicIngestTest {
     @AfterEach
     void tearDown() {
         if (ingest != null) ingest.close();
+        if (collaboration != null) collaboration.close();
         if (db != null) db.close();
     }
 
@@ -302,6 +314,7 @@ public class LegacySchematicIngestTest {
                 new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
         ingest.submit(metadata("s1", "hash1", firstFile,
                 LegacySchematicIngest.Source.WATCHER, true));
+        int oldMaterialId = onlyMaterialId("s1");
         insertStagingArea("s1");
 
         // 变更进行中：旧记录仍在，不提前删除
@@ -322,6 +335,31 @@ public class LegacySchematicIngestTest {
         assertEquals(5, materialCount("s1", "minecraft:diamond"));
         assertEquals(0, rowCount("SELECT COUNT(*) FROM staging_areas WHERE schematic_id = 's1'"),
                 "hash 变化沿用旧的整项目重置语义");
+        verify(collaboration).forgetMaterials(Set.of(oldMaterialId));
+    }
+
+    @Test
+    void changedHashTransactionFailure_keepsOldMaterialIdsAndDerivedState() throws Exception {
+        Path firstFile = writeLitematic("hash1");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", firstFile,
+                LegacySchematicIngest.Source.WATCHER, true));
+        int oldMaterialId = onlyMaterialId("s1");
+
+        Path secondFile = writeLitematic("hash2");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.DIAMOND), Long.MAX_VALUE),
+                new MaterialEntry(0, new ItemStack(Items.DIAMOND), 1))));
+        LegacySchematicIngest.Job failed = ingest.submit(metadata("s1", "hash2", secondFile,
+                LegacySchematicIngest.Source.WATCHER, false));
+
+        assertTrue(failed.completion().isCompletedExceptionally());
+        assertSchematic("s1", "hash1", "Player1");
+        assertEquals(oldMaterialId, onlyMaterialId("s1"), "事务回滚必须保留旧材料行及其全局 ID");
+        assertEquals(10, materialCount("s1", "minecraft:stone"));
+        assertEquals(0, materialCount("s1", "minecraft:diamond"));
+        verify(collaboration, never()).forgetMaterials(anySet());
     }
 
     @Test
@@ -347,6 +385,7 @@ public class LegacySchematicIngestTest {
         assertTrue(polledAgain.completion().isDone());
         assertEquals(List.of("s1"), changed, "非首次扫描不得重复发送补扫通知");
         verify(parser, times(1)).parseAsync(anyString());
+        verify(collaboration, never()).forgetMaterials(anySet());
     }
 
     @Test
@@ -412,6 +451,7 @@ public class LegacySchematicIngestTest {
         when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
                 new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
         ingest.submit(metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        int oldMaterialId = onlyMaterialId("s1");
         insertStagingArea("s1");
         changed.clear();
 
@@ -422,6 +462,7 @@ public class LegacySchematicIngestTest {
         assertEquals(0, rowCount("SELECT COUNT(*) FROM material_entries"));
         assertEquals(0, rowCount("SELECT COUNT(*) FROM staging_areas"));
         assertEquals(List.of("s1"), removed);
+        verify(collaboration).forgetMaterials(Set.of(oldMaterialId));
     }
 
     @Test
@@ -435,6 +476,101 @@ public class LegacySchematicIngestTest {
 
         assertTrue(removal.isCompletedExceptionally(), "数据库未提交时删除不得当作成功");
         assertTrue(removed.isEmpty(), "失败时不得发布 SCHEMATIC_DELETED");
+    }
+
+    @Test
+    void removeTransactionFailure_keepsOldMaterialIdsAndDerivedState() throws Exception {
+        Path file = writeLitematic("hash1");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        int oldMaterialId = onlyMaterialId("s1");
+        db.executeUpdate("CREATE TRIGGER reject_legacy_material_delete BEFORE DELETE ON material_entries "
+                + "BEGIN SELECT RAISE(ABORT, 'injected material delete failure'); END");
+
+        CompletableFuture<Boolean> removal = ingest.remove("s1");
+
+        assertTrue(removal.isCompletedExceptionally());
+        assertSchematic("s1", "hash1", "Player1");
+        assertEquals(oldMaterialId, onlyMaterialId("s1"));
+        assertTrue(removed.isEmpty());
+        verify(collaboration, never()).forgetMaterials(anySet());
+    }
+
+    @Test
+    void changedHash_commitSucceededButRestoreFailed_completesCommittedCleanupWithoutRetry() throws Exception {
+        Path file = writeLitematic("hash1");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        ingest.submit(metadata("s2", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        int oldA = onlyMaterialId("s1");
+        int oldB = onlyMaterialId("s2");
+        CollaborationManager realCollaboration = useRealCollaboration();
+        realCollaboration.updatePlayerInventory("Player", "s1", oldA, 17);
+        realCollaboration.updatePlayerInventory("Player", "s2", oldB, 23);
+        changed.clear();
+
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.DIAMOND), 5))));
+        failNextAutoCommitRestore();
+        LegacySchematicIngest.Job job = ingest.submit(metadata("s1", "hash2", file,
+                LegacySchematicIngest.Source.WATCHER, false));
+
+        assertNotNull(job);
+        assertTrue(job.completion().isDone());
+        assertFalse(job.completion().isCompletedExceptionally(),
+                "物理提交成功后不得把连接恢复失败报告成未提交导入");
+        assertEquals(List.of("s1"), changed, "已提交导入只能发布一次");
+        assertTrue(removed.isEmpty());
+        assertEquals(Map.of(oldB, 23), cachedInventory(realCollaboration),
+                "action 返回的旧 A ID 必须清理，其他项目缓存不得受影响");
+        verify(parser, times(3)).parseAsync(anyString());
+
+        assertEquals("hash2", committedColumn("SELECT file_hash FROM schematics WHERE id = ?", "s1"));
+        assertEquals(5L, ((Number) committedColumn(
+                "SELECT count FROM material_entries WHERE schematic_id = ? AND item_id = ?",
+                "s1", "minecraft:diamond")).longValue());
+        assertEquals(0L, ((Number) committedColumn(
+                "SELECT COUNT(*) FROM material_entries WHERE schematic_id = ? AND item_id = ?",
+                "s1", "minecraft:stone")).longValue());
+        assertEquals(oldB, ((Number) committedColumn(
+                "SELECT id FROM material_entries WHERE schematic_id = ?", "s2")).intValue());
+        assertFalse(db.isOpen(), "恢复失败的连接必须 fail-closed");
+    }
+
+    @Test
+    void remove_commitSucceededButRestoreFailed_completesCommittedCleanupWithoutRetry() throws Exception {
+        Path file = writeLitematic("hash1");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        ingest.submit(metadata("s2", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        int oldA = onlyMaterialId("s1");
+        int oldB = onlyMaterialId("s2");
+        CollaborationManager realCollaboration = useRealCollaboration();
+        realCollaboration.updatePlayerInventory("Player", "s1", oldA, 17);
+        realCollaboration.updatePlayerInventory("Player", "s2", oldB, 23);
+        changed.clear();
+
+        failNextAutoCommitRestore();
+        CompletableFuture<Boolean> removal = ingest.remove("s1");
+
+        assertFalse(removal.isCompletedExceptionally(),
+                "物理删除已提交时不得把连接恢复失败报告成未提交删除");
+        assertTrue(removal.getNow(false));
+        assertEquals(List.of("s1"), removed, "已提交删除只能发布一次");
+        assertTrue(changed.isEmpty());
+        assertEquals(Map.of(oldB, 23), cachedInventory(realCollaboration),
+                "删除 action 返回的旧 A ID 必须清理，其他项目缓存不得受影响");
+        verify(parser, times(2)).parseAsync(anyString());
+
+        assertNull(committedColumn("SELECT id FROM schematics WHERE id = ?", "s1"));
+        assertNull(committedColumn("SELECT id FROM material_entries WHERE schematic_id = ?", "s1"));
+        assertEquals("hash1", committedColumn("SELECT file_hash FROM schematics WHERE id = ?", "s2"));
+        assertEquals(oldB, ((Number) committedColumn(
+                "SELECT id FROM material_entries WHERE schematic_id = ?", "s2")).intValue());
+        assertFalse(db.isOpen(), "恢复失败的连接必须 fail-closed");
     }
 
     @Test
@@ -475,16 +611,23 @@ public class LegacySchematicIngestTest {
         assertFalse(queryService.schematicExists("s1"), "取消先于提交租约时不得写入");
         assertEquals(List.of("s1"), removed);
         assertTrue(changed.isEmpty());
+        verify(collaboration, never()).forgetMaterials(anySet());
     }
 
     @Test
     void admittedCommitLinearizesBeforeCancellationThenDeleteWins() throws Exception {
-        ExecutorService serializer = Executors.newSingleThreadExecutor();
-        ingest.close();
-        ingest = new LegacySchematicIngest(owner, serializer);
         Path file = writeLitematic("hash1");
         when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
                 new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+        int oldMaterialId = onlyMaterialId("s1");
+        changed.clear();
+
+        ExecutorService serializer = Executors.newSingleThreadExecutor();
+        ingest.close();
+        ingest = new LegacySchematicIngest(owner, serializer);
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.DIAMOND), 5))));
 
         CountDownLatch inTransactionWrite = new CountDownLatch(1);
         CountDownLatch releaseWrite = new CountDownLatch(1);
@@ -492,7 +635,7 @@ public class LegacySchematicIngestTest {
         SchematicDatabase spyDb = spy(db);
         doAnswer(invocation -> {
             String sql = invocation.getArgument(0);
-            if (!paused.getAndSet(true) && sql.startsWith("INSERT INTO schematics")) {
+            if (sql.startsWith("INSERT INTO schematics") && !paused.getAndSet(true)) {
                 inTransactionWrite.countDown();
                 try {
                     releaseWrite.await(5, TimeUnit.SECONDS);
@@ -505,7 +648,7 @@ public class LegacySchematicIngestTest {
         when(owner.database()).thenReturn(spyDb);
 
         LegacySchematicIngest.Job job = ingest.submit(
-                metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
+                metadata("s1", "hash2", file, LegacySchematicIngest.Source.WATCHER, false));
         assertTrue(inTransactionWrite.await(5, TimeUnit.SECONDS), "提交事务应在写 schematics 前暂停");
 
         // 租约已由提交线程持有：取消不能回滚本次提交，但随后的删除任务必须获胜。
@@ -518,6 +661,7 @@ public class LegacySchematicIngestTest {
         assertTrue(job.completion().isDone(), "事务结束后提交句柄才完成");
         assertEquals(List.of("s1"), removed);
         assertTrue(changed.isEmpty(), "取消后不得再发布 changed");
+        verify(collaboration).forgetMaterials(Set.of(oldMaterialId));
     }
 
     @Test
@@ -660,6 +804,55 @@ public class LegacySchematicIngestTest {
 
     // ========== 辅助 ==========
 
+    private CollaborationManager useRealCollaboration() {
+        collaboration = new CollaborationManager(db);
+        when(owner.collaboration()).thenReturn(collaboration);
+        return collaboration;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Integer, Integer> cachedInventory(CollaborationManager collaboration) throws Exception {
+        var field = CollaborationManager.class.getDeclaredField("playerInventories");
+        field.setAccessible(true);
+        var inventories = (Map<String, Map<Integer, Integer>>) field.get(collaboration);
+        return inventories.getOrDefault("Player", Map.of());
+    }
+
+    /** 代理真实连接，只在物理 commit 后的 autoCommit 恢复点失败一次。 */
+    private void failNextAutoCommitRestore() throws Exception {
+        var field = SchematicDatabase.class.getDeclaredField("connection");
+        field.setAccessible(true);
+        Connection actual = (Connection) field.get(db);
+        AtomicBoolean failRestore = new AtomicBoolean(true);
+        Connection proxy = (Connection) Proxy.newProxyInstance(db.getClass().getClassLoader(),
+                new Class<?>[]{Connection.class}, (ignored, method, arguments) -> {
+                    if ("setAutoCommit".equals(method.getName()) && Boolean.TRUE.equals(arguments[0])
+                            && failRestore.compareAndSet(true, false)) {
+                        throw new SQLException("injected post-commit restore failure");
+                    }
+                    try {
+                        return method.invoke(actual, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException error) {
+                        throw error.getCause();
+                    }
+                });
+        field.set(db, proxy);
+    }
+
+    /** 所属连接已 fail-closed 后，通过独立 JDBC 连接核验真实持久结果。 */
+    private Object committedColumn(String sql, Object... parameters) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                "jdbc:sqlite:" + tempDir.resolve("ingest-test.db"));
+             var statement = connection.prepareStatement(sql)) {
+            for (int index = 0; index < parameters.length; index++) {
+                statement.setObject(index + 1, parameters[index]);
+            }
+            try (var rows = statement.executeQuery()) {
+                return rows.next() ? rows.getObject(1) : null;
+            }
+        }
+    }
+
     private Path writeLitematic(String hash) {
         try {
             Path folder = Files.createDirectories(tempDir.resolve("syncmatics"));
@@ -693,6 +886,15 @@ public class LegacySchematicIngestTest {
             assertEquals(hash, rows.getString("file_hash"));
         } catch (Exception error) {
             fail(error);
+        }
+    }
+
+    private int onlyMaterialId(String schematicId) throws Exception {
+        try (var rows = db.executeQuery("SELECT id FROM material_entries WHERE schematic_id = ?", schematicId)) {
+            assertTrue(rows.next(), "应存在材料行: " + schematicId);
+            int id = rows.getInt(1);
+            assertFalse(rows.next(), "测试夹具应只有一种材料: " + schematicId);
+            return id;
         }
     }
 

@@ -153,6 +153,8 @@ SUITE_TEST_TITLES = {
     "StagingAreaDimensionChangeClientGameTest": "换维度后的区域状态",
     "LegacyPickupRefRefreshClientGameTest": "旧客户端引用变化即时刷新",
     "ProjectPreviewSwitchClientGameTest": "双项目只读预览与显式切换",
+    "LegacyProjectDeletionClientGameTest": "旧后端真实项目删除与订阅隔离",
+    "LegacyDimensionPickupClientGameTest": "旧后端跨维度取货与线框恢复",
     "FoundationProjectPreviewSwitchClientGameTest": "双项目只读预览与显式切换",
 }
 

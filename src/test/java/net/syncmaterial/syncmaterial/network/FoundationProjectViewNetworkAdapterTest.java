@@ -119,7 +119,7 @@ class FoundationProjectViewNetworkAdapterTest {
         net.syncmaterial.syncmaterial.server.area.AreaScanService areas =
                 mock(net.syncmaterial.syncmaterial.server.area.AreaScanService.class);
         when(runtime.areas()).thenReturn(areas);
-        when(areas.isInventoryCurrent(anyString(), any())).thenReturn(true);
+        when(areas.isInventoryCurrent(anyString(), any(), anyString())).thenReturn(true);
         when(store.areaInventoryView(PROJECT)).thenReturn(CompletableFuture.completedFuture(
                 new AreaInventoryView(Map.of(), Map.of(), List.of(), true, false, 4)));
         when(store.warehouseContents(anyString(), anyString())).thenAnswer(invocation -> {
@@ -302,7 +302,7 @@ class FoundationProjectViewNetworkAdapterTest {
     void staleWarehouseInventorySendsUnsuccessfulComplete() {
         when(store.warehouseContainers(PROJECT, "minecraft:overworld"))
                 .thenReturn(CompletableFuture.completedFuture(List.of()));
-        when(runtime.areas().isInventoryCurrent(anyString(), any())).thenReturn(false);
+        when(runtime.areas().isInventoryCurrent(anyString(), any(), anyString())).thenReturn(false);
         receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN,
                 InterestKind.WAREHOUSE_CONTENTS.bit()));
         assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
@@ -313,6 +313,32 @@ class FoundationProjectViewNetworkAdapterTest {
         assertTrue(packets.stream().noneMatch(packet -> packet instanceof ProjectViewS2CPacket result
                 && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE && result.success()),
                 "stale inventory must not claim a usable snapshot");
+    }
+
+    @Test
+    void staleOtherDimensionDoesNotBlockCurrentWorldPickup() {
+        String world = "minecraft:the_nether";
+        var observation = new net.syncmaterial.syncmaterial.core.ContainerObservation(
+                new net.syncmaterial.syncmaterial.core.ContainerKey(world, 1, 64, 1),
+                Map.of("minecraft:stone", 32L), "");
+        when(store.warehouseContainers(PROJECT, world))
+                .thenReturn(CompletableFuture.completedFuture(List.of(observation)));
+        ServerLevel nether = mock(ServerLevel.class);
+        when(nether.dimension()).thenReturn(net.minecraft.world.level.Level.NETHER);
+        when(nether.getServer()).thenReturn(server);
+        when(player.level()).thenReturn(nether);
+
+        receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN,
+                InterestKind.WAREHOUSE_CONTENTS.bit()));
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE
+                && result.success() && result.warehouse().filter(observation::equals).isPresent()));
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.WAREHOUSE
+                && result.success() && "COMPLETE".equals(result.message())));
+        verify(runtime.areas()).isInventoryCurrent(eq(PROJECT), any(), eq(world));
+        verify(runtime.areas(), never()).isInventoryCurrent(anyString(), any());
     }
 
     @Test
@@ -415,7 +441,7 @@ class FoundationProjectViewNetworkAdapterTest {
         CompletableFuture<List<net.syncmaterial.syncmaterial.core.ContainerObservation>> second =
                 new CompletableFuture<>();
         when(store.warehouseContainers(PROJECT, "minecraft:overworld")).thenReturn(first, second);
-        when(runtime.areas().isInventoryCurrent(anyString(), any())).thenReturn(false, true);
+        when(runtime.areas().isInventoryCurrent(anyString(), any(), anyString())).thenReturn(false, true);
         receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN,
                 InterestKind.WAREHOUSE_CONTENTS.bit()));
         when(runtime.readProgress(PROJECT)).thenReturn(

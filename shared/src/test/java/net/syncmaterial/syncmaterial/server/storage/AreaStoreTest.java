@@ -314,6 +314,30 @@ class AreaStoreTest {
         assertEquals(List.of("minecraft:overworld/1/1/1"), containerKeys());
     }
 
+    @Test
+    void missingProjectDeleteSkipsGcEvenWithAnOrphanedContainer() throws Exception {
+        project("p1");
+        AreaDefinition staging = await(store.addArea("p1", AreaKind.STAGING_AREA, spec("Staging", 0, 0, 15, 15)));
+        scan(staging, new ChunkKey(WORLD, 0, 0), container(1, 1, STONE, 3));
+        await(store.runTestSupport(connection -> {
+            try (var statement = connection.createStatement()) {
+                // Leave a real orphan for gcContainers to attempt to delete. If a no-op
+                // project removal still calls GC, the trigger makes that mistake visible.
+                statement.executeUpdate("DELETE FROM area_chunk_containers");
+                statement.execute("CREATE TRIGGER reject_container_gc BEFORE DELETE ON containers "
+                        + "BEGIN SELECT RAISE(ABORT, 'injected gc failure'); END");
+            }
+            return null;
+        }));
+        assertEquals(List.of("minecraft:overworld/1/1/1"), containerKeys());
+
+        await(store.removeProject("missing"));
+
+        assertEquals(List.of("minecraft:overworld/1/1/1"), containerKeys(),
+                "a missing project must not run the all-table container GC");
+        assertTrue((await(store.areaCatalog()).projectNames().containsKey("p1")));
+    }
+
     // ========== Projection and warehouse containers ==========
 
     @Test
@@ -427,8 +451,12 @@ class AreaStoreTest {
         assertTrue(await(store.warehouseContainers("p1", "minecraft:the_end")).isEmpty());
         WarehouseContentsRead combined = await(store.warehouseContents("p1", WORLD));
         assertEquals(containers, combined.containers());
-        assertEquals(snapshot("p1").inventory(), combined.inventory(),
-                "containers and freshness must come from the same SQLite read transaction");
+        AreaInventoryView full = snapshot("p1").inventory();
+        assertEquals(new AreaInventoryView(Map.of(DIRT, 7L), Map.of(STONE, 5L), List.of(),
+                        true, true, full.revision()), combined.inventory(),
+                "pickup must expose only overworld counts while retaining the global revision");
+        assertEquals(Map.of(STONE, 14L), full.warehouse(),
+                "the original full-project projection must still include the nether warehouse");
         assertInstanceOf(StorageException.class, failureOf(
                 store.warehouseContainers("missing", WORLD)));
 
@@ -438,6 +466,46 @@ class AreaStoreTest {
         assertTrue(emptyWorld.isPresent());
         assertTrue(emptyWorld.get().isEmpty());
         assertTrue(await(store.warehouseContainersIfPresent("missing", WORLD)).isEmpty());
+    }
+
+    @Test
+    void warehouseContentsFreshnessAndCountsAreIsolatedByDimension() throws Exception {
+        project("p1");
+        AreaDefinition overworld = await(store.addArea(null, AreaKind.WAREHOUSE,
+                new AreaSpec("Overworld", WORLD, new AreaBounds(0, 0, 0, 15, 15, 15))));
+        AreaDefinition nether = await(store.addArea(null, AreaKind.WAREHOUSE,
+                new AreaSpec("Nether", NETHER, new AreaBounds(0, 0, 0, 15, 15, 15))));
+        assertTrue(await(store.addWarehouseReference("p1", overworld.id())));
+        assertTrue(await(store.addWarehouseReference("p1", nether.id())));
+        scan(overworld, new ChunkKey(WORLD, 0, 0), container(1, 1, STONE, 5));
+        scan(nether, new ChunkKey(NETHER, 0, 0), container(NETHER, 1, 1, STONE, 32));
+        await(store.areaScanStore().markChunkStale(new ChunkKey(WORLD, 0, 0)));
+
+        WarehouseContentsRead netherContents = await(store.warehouseContents("p1", NETHER));
+
+        assertTrue(netherContents.inventory().known(),
+                "an overworld stale chunk must not make fresh nether pickup unknown");
+        assertTrue(netherContents.inventory().freshness().isEmpty(),
+                "the nether view must not inherit overworld stale warnings");
+        assertEquals(Map.of(STONE, 32L), netherContents.inventory().warehouse());
+        assertTrue(netherContents.inventory().staging().isEmpty());
+        assertEquals(1, netherContents.containers().size());
+        assertEquals(new ContainerKey(NETHER, 1, 1, 1), netherContents.containers().getFirst().key());
+        assertEquals(Map.of(STONE, 32L), netherContents.containers().getFirst().counts());
+
+        AreaInventoryView full = snapshot("p1").inventory();
+        assertFalse(full.known(), "the original full-project view must still include overworld staleness");
+        assertTrue(hasWarning(full, overworld.id(), AreaInventoryWarning.STATUS_STALE));
+        assertFalse(hasWarning(full, nether.id(), AreaInventoryWarning.STATUS_STALE));
+        assertEquals(Map.of(STONE, 37L), full.warehouse());
+        assertEquals(full.revision(), netherContents.inventory().revision(),
+                "dimension pickup and the full view must use the same global inventory watermark");
+
+        WarehouseContentsRead overworldContents = await(store.warehouseContents("p1", WORLD));
+        assertFalse(overworldContents.inventory().known());
+        assertTrue(overworldContents.inventory().freshness().stream()
+                .allMatch(warning -> warning.areaId() == overworld.id()));
+        assertEquals(Map.of(STONE, 5L), overworldContents.inventory().warehouse());
     }
 
     @Test

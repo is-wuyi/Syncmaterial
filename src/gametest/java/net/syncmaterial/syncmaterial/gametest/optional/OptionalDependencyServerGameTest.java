@@ -22,6 +22,7 @@ import net.syncmaterial.syncmaterial.adapter.litematica.LitematicMaterialDecoder
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
+import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 import net.syncmaterial.syncmaterial.server.runtime.BackendMode;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
@@ -54,9 +55,16 @@ public class OptionalDependencyServerGameTest {
             helper.assertTrue(runtime.isOpen(), Component.literal("新 runtime 必须处于打开状态"));
             helper.assertTrue(SyncMaterial.getSharedDatabase() == null,
                     Component.literal("foundation 模式不得打开旧数据库"));
+            helper.assertTrue(LegacyServerRegistry.get(server) == null,
+                    Component.literal("foundation 模式不得安装 legacy 上下文"));
         } else {
-            var database = SyncMaterial.getSharedDatabase();
+            var owner = LegacyServerRegistry.get(server);
+            helper.assertTrue(owner != null && owner.server() == server && owner.isOpen() && owner.isCurrent(),
+                    Component.literal("legacy 模式必须安装属于当前 server 的打开上下文"));
+            var database = owner == null ? null : owner.database();
             helper.assertTrue(database != null, Component.literal("legacy 模式必须初始化旧数据库"));
+            helper.assertTrue(SyncMaterial.getSharedDatabase() == database,
+                    Component.literal("legacy 全局数据库必须属于当前 server 上下文"));
             helper.assertTrue(ServerRuntimeRegistry.get(server) == null,
                     Component.literal("legacy 模式不得安装新 runtime"));
             try (var result = database.executeQuery("SELECT 1")) {

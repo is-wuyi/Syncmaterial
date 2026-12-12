@@ -1,7 +1,6 @@
 package net.syncmaterial.syncmaterial.client.session;
 
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,8 +33,7 @@ import net.syncmaterial.syncmaterial.network.ProtocolVersion;
 public final class ClientProjectCoordinator {
     private final ClientConnectionSession session;
     private final ProjectViewClient view;
-    private final Map<Long, ConfigurationSubscription> configurations = new HashMap<>();
-    private final Map<GuiBase, ProjectViewClient.GlobalLease> warehouseLeases = new IdentityHashMap<>();
+    private final ClientScreenBindings screenBindings;
     private SyncMaterialList model;
     private GuiMaterialList materialScreen;
     private String requestedProject;
@@ -50,12 +48,12 @@ public final class ClientProjectCoordinator {
     private String previewLegacyOwnerName = "";
     private List<String> previewLegacyDeputyOwners = List.of();
     private long previewCatalogRevision = -1;
-    private long nextSubscription;
     private boolean closed;
 
     public ClientProjectCoordinator(ClientConnectionSession session) {
         this.session = Objects.requireNonNull(session, "session");
         this.view = session.projectView();
+        this.screenBindings = session.screenBindings();
         this.view.setOpenedListener(this::opened);
         this.view.setStateListener(this::state);
         this.view.setActiveProjectListener(this::projectAccepted);
@@ -502,13 +500,13 @@ public final class ClientProjectCoordinator {
     /** Reconciles third-party setScreen calls as well as the mod's explicit transitions. */
     public void reconcileScreen(Screen visible) {
         if (this.closed) return;
-        this.reconcileWarehouseLeases(visible);
+        this.screenBindings.reconcileWarehouseLeases(visible);
         if (this.autoPromoteProject != null && this.previewModel != null
                 && this.autoPromoteProject.equals(this.previewModel.getSchematicId())
                 && !this.autoPromoteProject.equals(activeProjectId()) && promotePreview()) {
             return;
         }
-        this.reconcileConfigurationSubscriptions(visible);
+        this.screenBindings.reconcileConfigurationSubscriptions(visible);
         if (this.previewScreen != null) {
             if (visible == this.previewScreen) {
                 this.previewScreen.resumeBinding();
@@ -560,7 +558,7 @@ public final class ClientProjectCoordinator {
             store.configuration("LIST_WAREHOUSES").ifPresent(
                     StagingAreaRenderer.getInstance()::applyWarehouseDefinitions);
         }
-        publishConfigurations(store);
+        this.screenBindings.publishConfigurations(store);
         store.progress().ifPresent(progress -> {
             if (this.model != null && progress.projectId().equals(this.model.getSchematicId())
                     && this.model.applyProjectProgress(progress)) {
@@ -785,129 +783,30 @@ public final class ClientProjectCoordinator {
                 InventoryScanner.liveCountsByItemId(Minecraft.getInstance().player));
     }
 
-    /** Hidden screens still receive authoritative snapshots; visibility only gates widgets. */
-    public ConfigurationSubscription subscribeConfigurations(GuiBase owner, ProjectViewScope scope,
+    /** GUI-facing facade; session-owned bindings implement replay and screen lifetime. */
+    public ClientScreenBindings.ConfigurationSubscription subscribeConfigurations(
+            GuiBase owner, ProjectViewScope scope,
             BiConsumer<String, List<net.syncmaterial.syncmaterial.core.AreaDefinition>> listener) {
-        return subscribeConfigurations(owner, scope, listener, true);
+        return this.screenBindings.subscribeConfigurations(owner, scope, listener);
     }
 
-    public ConfigurationSubscription subscribeConfigurations(GuiBase owner, ProjectViewScope scope,
+    public ClientScreenBindings.ConfigurationSubscription subscribeConfigurations(
+            GuiBase owner, ProjectViewScope scope,
             BiConsumer<String, List<net.syncmaterial.syncmaterial.core.AreaDefinition>> listener,
             boolean replayCurrent) {
-        Objects.requireNonNull(owner, "owner");
-        Objects.requireNonNull(scope, "scope");
-        Objects.requireNonNull(listener, "listener");
-        ClientProjectViewStore store = scope.isProject() ? this.view.projectStore().orElse(null)
-                : this.view.globalStore().orElse(null);
-        for (ConfigurationSubscription existing : this.configurations.values()) {
-            if (existing.owner == owner && existing.scope.equals(scope)) {
-                if (replayCurrent && store != null && scope.equals(store.scope()) && store.valid()) {
-                    publish(existing, store);
-                }
-                return existing;
-            }
-        }
-        long id = ++this.nextSubscription;
-        ConfigurationSubscription subscription = new ConfigurationSubscription(id, owner, scope, listener);
-        this.configurations.put(id, subscription);
-        if (replayCurrent && store != null && scope.equals(store.scope()) && store.valid()) {
-            publish(subscription, store);
-        }
-        return subscription;
+        return this.screenBindings.subscribeConfigurations(owner, scope, listener, replayCurrent);
     }
 
-    /** Retain a screen's lease through child dialogs and through its own crosshair selection. */
+    /** Keep the existing GUI acquisition path while the session owns fallback cleanup. */
     public void trackWarehouseLease(GuiBase screen, ProjectViewClient.GlobalLease lease) {
-        if (this.closed) {
-            lease.close();
-            return;
-        }
-        var previous = this.warehouseLeases.put(screen, lease);
-        if (previous != null && previous != lease) previous.close();
-    }
-
-    private void reconcileWarehouseLeases(Screen visible) {
-        if (this.warehouseLeases.isEmpty()) return;
-        Screen selectionReturn = this.session.selector().selectionReturnScreen();
-        this.warehouseLeases.entrySet().removeIf(entry -> {
-            var lease = entry.getValue();
-            if (lease.isHeld() && (isVisibleOrAncestor(entry.getKey(), visible)
-                    || isVisibleOrAncestor(entry.getKey(), selectionReturn))) return false;
-            lease.close();
-            return true;
-        });
-    }
-
-    private void reconcileConfigurationSubscriptions(Screen visible) {
-        for (ConfigurationSubscription subscription : List.copyOf(this.configurations.values())) {
-            if (!isVisibleOrAncestor(subscription, visible)) subscription.close();
-        }
-    }
-
-    private boolean isVisibleOrAncestor(ConfigurationSubscription subscription, Screen visible) {
-        if (visible == null) {
-            var selector = this.session.selector();
-            var selection = selector.getScope();
-            if (selector.isActive() && selection != null) {
-                return subscription.scope.global() ? selection.global()
-                        : subscription.scope.isProject()
-                        && subscription.scope.projectId().equals(selection.projectId());
-            }
-        }
-        return isVisibleOrAncestor(subscription.owner, visible);
-    }
-
-    private static boolean isVisibleOrAncestor(GuiBase owner, Screen visible) {
-        Screen cursor = visible;
-        while (cursor instanceof GuiBase gui) {
-            if (cursor == owner) return true;
-            cursor = gui.getParent();
-        }
-        return false;
-    }
-
-    private void publishConfigurations(ClientProjectViewStore store) {
-        ProjectViewScope scope = store.scope();
-        if (scope == null || !store.valid()) return;
-        for (ConfigurationSubscription subscription : List.copyOf(this.configurations.values())) {
-            if (!subscription.scope.equals(scope)) continue;
-            publish(subscription, store);
-        }
-    }
-
-    private static void publish(ConfigurationSubscription subscription, ClientProjectViewStore store) {
-        for (String action : List.of("LIST", "LIST_WAREHOUSE_REFS", "LIST_WAREHOUSES")) {
-            store.configuration(action).ifPresent(areas -> subscription.listener.accept(action, areas));
-        }
-    }
-
-    public final class ConfigurationSubscription implements AutoCloseable {
-        private final long id;
-        private final GuiBase owner;
-        private final ProjectViewScope scope;
-        private final BiConsumer<String, List<net.syncmaterial.syncmaterial.core.AreaDefinition>> listener;
-
-        private ConfigurationSubscription(long id, GuiBase owner, ProjectViewScope scope,
-                BiConsumer<String, List<net.syncmaterial.syncmaterial.core.AreaDefinition>> listener) {
-            this.id = id;
-            this.owner = owner;
-            this.scope = scope;
-            this.listener = listener;
-        }
-
-        @Override
-        public void close() {
-            ClientProjectCoordinator.this.configurations.remove(this.id, this);
-        }
+        this.screenBindings.trackWarehouseLease(screen, lease);
     }
 
     public void close() {
         if (this.closed) return;
         this.closed = true;
         TeamManagementClient.onMaterialListClosed(this.materialScreen);
-        this.configurations.clear();
-        this.warehouseLeases.values().forEach(ProjectViewClient.GlobalLease::close);
-        this.warehouseLeases.clear();
+        this.screenBindings.close();
         if (this.materialScreen != null) this.materialScreen.suspendBinding();
         this.materialScreen = null;
         if (this.previewScreen != null) this.previewScreen.suspendBinding();

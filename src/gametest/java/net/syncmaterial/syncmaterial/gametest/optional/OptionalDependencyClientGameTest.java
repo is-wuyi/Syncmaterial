@@ -10,6 +10,7 @@ import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolHandshake;
+import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 import net.syncmaterial.syncmaterial.server.runtime.BackendMode;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
@@ -59,9 +60,16 @@ public class OptionalDependencyClientGameTest implements FabricClientGameTest {
                     if (SyncMaterial.getSharedDatabase() != null) {
                         throw new AssertionError("foundation 模式不得打开旧数据库");
                     }
+                    if (LegacyServerRegistry.get(instance) != null) {
+                        throw new AssertionError("foundation 模式不得安装 legacy 上下文");
+                    }
                 } else {
-                    if (SyncMaterial.getSharedDatabase() == null) {
-                        throw new AssertionError("legacy 模式必须初始化旧数据库");
+                    var owner = LegacyServerRegistry.get(instance);
+                    if (owner == null || owner.server() != instance || !owner.isOpen() || !owner.isCurrent()) {
+                        throw new AssertionError("legacy 模式必须安装属于当前 server 的打开上下文");
+                    }
+                    if (owner.database() == null || SyncMaterial.getSharedDatabase() != owner.database()) {
+                        throw new AssertionError("legacy 全局数据库必须属于当前 server 上下文");
                     }
                     if (ServerRuntimeRegistry.get(instance) != null) {
                         throw new AssertionError("legacy 模式不得安装新 runtime");

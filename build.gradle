@@ -270,7 +270,7 @@ afterEvaluate {
                 property 'fabric.client.gametest.testModResourcesPath', optionalResources.absolutePath
             } else {
                 property 'fabric-api.gametest', ''
-                property 'fabric-api.gametest.filter', 'syncmaterial-optional-test:optional_dependency_server_game_test_*'
+                property 'fabric-api.gametest.filter', 'syncmaterial-optional-test:optional_*'
             }
             runDir = new File(runRoot, directory).absolutePath
         }

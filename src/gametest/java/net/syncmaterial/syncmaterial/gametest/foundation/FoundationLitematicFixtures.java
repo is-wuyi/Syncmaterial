@@ -18,11 +18,12 @@ import net.minecraft.nbt.NbtUtils;
 import net.minecraft.world.level.block.Block;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
-/** Real compressed litematic fixtures shared by Foundation discovery/lifecycle tests. */
-final class FoundationLitematicFixtures {
+/** Real compressed litematic fixtures shared by discovery/lifecycle and optional-absence tests. */
+public final class FoundationLitematicFixtures {
     private FoundationLitematicFixtures() {}
 
-    static void writeSchematic(Path file, Block block, int count) throws IOException {
+    /** Writes native compressed NBT only; safe for runtimes without optional mods. */
+    public static void writeSchematic(Path file, Block block, int count) throws IOException {
         SharedConstants.tryDetectVersion();
         ListTag palette = new ListTag();
         palette.add(NbtUtils.writeBlockState(block.defaultBlockState()));

@@ -9,7 +9,8 @@
     },
     "entrypoints": {
         "fabric-gametest": [
-            "net.syncmaterial.syncmaterial.gametest.optional.OptionalDependencyServerGameTest"
+            "net.syncmaterial.syncmaterial.gametest.optional.OptionalDependencyServerGameTest",
+            "net.syncmaterial.syncmaterial.gametest.optional.OptionalTrustedManifestServerGameTest"
         ],
         "fabric-client-gametest": [
             {"adapter": "syncmaterial-optional-test-report", "value": "net.syncmaterial.syncmaterial.gametest.optional.OptionalDependencyClientGameTest"}

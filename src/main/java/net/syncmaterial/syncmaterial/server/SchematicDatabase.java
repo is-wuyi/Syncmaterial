@@ -504,7 +504,15 @@ public class SchematicDatabase implements AutoCloseable {
             endTransactionAfterCleanup(commitFailure);
             throw commitFailure;
         }
-        endOutermostTransaction();
+        try {
+            endOutermostTransaction();
+        } catch (SQLException restoreFailure) {
+            // commit 已经成功，绝不能按普通失败回滚或让调用方重放 action。
+            // 连接状态无法确认恢复，仍按 fail-closed 封存并物理关闭。
+            sealAfterFailedCleanup(conn, "提交成功后 autoCommit 恢复失败");
+            throw new TransactionCommittedException(
+                    "事务已提交，但 autoCommit 恢复失败", restoreFailure, null);
+        }
     }
 
     /**
@@ -547,8 +555,7 @@ public class SchematicDatabase implements AutoCloseable {
             if (transactionDepth == 0 || transactionOwner != Thread.currentThread()) {
                 throw new SQLException("事务在回调期间被提前结束，拒绝确认提交");
             }
-            commitTransaction();
-            return result;
+            return commitWithResult(result);
         } catch (SQLException e) {
             rollbackAfterFailure(e);
             throw e;
@@ -561,11 +568,43 @@ public class SchematicDatabase implements AutoCloseable {
         }
     }
 
+    private <T> T commitWithResult(T result) throws SQLException {
+        try {
+            commitTransaction();
+            return result;
+        } catch (TransactionCommittedException committed) {
+            throw committed.withResult(result);
+        }
+    }
+
     private void rollbackAfterFailure(Throwable failure) {
         try {
             rollbackTransaction();
         } catch (SQLException rollbackFailure) {
             failure.addSuppressed(rollbackFailure);
+        }
+    }
+
+    /**
+     * 物理提交已成功、但事务连接收尾失败的受检结果。调用方可以完成已提交的派生
+     * 副作用，但不得把该异常当成未提交失败并重放 action。public commitTransaction
+     * 没有 action 结果，因此其 {@link #actionResult()} 为 {@code null}。
+     */
+    public static final class TransactionCommittedException extends SQLException {
+        private static final long serialVersionUID = 1L;
+        private final transient Object actionResult;
+
+        private TransactionCommittedException(String message, SQLException cause, Object actionResult) {
+            super(message, cause);
+            this.actionResult = actionResult;
+        }
+
+        public Object actionResult() {
+            return actionResult;
+        }
+
+        private TransactionCommittedException withResult(Object result) {
+            return new TransactionCommittedException(getMessage(), (SQLException) getCause(), result);
         }
     }
 

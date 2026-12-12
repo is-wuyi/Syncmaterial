@@ -12,20 +12,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.mojang.authlib.GameProfile;
-
 import net.minecraft.SharedConstants;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
 import net.syncmaterial.syncmaterial.server.CollaborationManager;
 import net.syncmaterial.syncmaterial.server.DatabaseQueryService;
@@ -61,10 +56,10 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
     final AtomicBoolean open = new AtomicBoolean(true);
     final AtomicReference<LegacyServerContext> installed = new AtomicReference<>();
     final AtomicBoolean deferOwnerExecution = new AtomicBoolean(false);
-    final AtomicBoolean deferServerExecution = new AtomicBoolean(false);
     final List<Runnable> queued = new ArrayList<>();
-    final List<Runnable> queuedServerTasks = new ArrayList<>();
 
+    private final NetworkConnectionTestSupport connection;
+    final AtomicBoolean deferServerExecution;
     final MinecraftServer server;
     final ServerLevel level;
     final PlayerList playerList;
@@ -72,36 +67,12 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
     final LegacyServerContext owner;
 
     LegacyNetworkTestSupport(String playerName) {
-        server = mock(MinecraftServer.class);
-        level = mock(ServerLevel.class);
-        playerList = mock(PlayerList.class);
-        player = mock(ServerPlayer.class);
-
-        UUID playerId = UUID.randomUUID();
-        when(player.getGameProfile()).thenReturn(new GameProfile(playerId, playerName));
-        when(player.getName()).thenReturn(Component.literal(playerName));
-        when(player.getUUID()).thenReturn(playerId);
-        when(player.level()).thenReturn(level);
-        when(level.dimension()).thenReturn(net.minecraft.world.level.Level.OVERWORLD);
-        when(level.getServer()).thenReturn(server);
-        when(server.getPlayerList()).thenReturn(playerList);
-        when(playerList.getPlayers()).thenReturn(List.of(player));
-        when(playerList.getPlayer(any(UUID.class))).thenAnswer(inv -> {
-            UUID id = inv.getArgument(0);
-            return player.getUUID().equals(id) ? player : null;
-        });
-        player.connection = mock(ServerGamePacketListenerImpl.class);
-
-        // MinecraftServer.execute 默认同步执行，模拟主线程调度。
-        doAnswer(inv -> {
-            Runnable task = inv.getArgument(0);
-            if (deferServerExecution.get()) {
-                queuedServerTasks.add(task);
-            } else {
-                task.run();
-            }
-            return CompletableFuture.completedFuture(null);
-        }).when(server).execute(any(Runnable.class));
+        connection = new NetworkConnectionTestSupport(playerName);
+        deferServerExecution = connection.deferServerExecution;
+        server = connection.server;
+        level = connection.level;
+        playerList = connection.playerList;
+        player = connection.player;
 
         owner = mock(LegacyServerContext.class);
         installed.set(owner);
@@ -211,7 +182,6 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
         }).when(owner).execute(any(ServerPlayer.class), any(Runnable.class));
 
         placementNames.put("s1", DEFAULT_SCHEMATIC_NAME);
-        ProtocolHandshake.registerServer(server);
     }
 
     private void runOwned(ServerPlayer target, Runnable action, Object originalConnection) {
@@ -256,11 +226,7 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
     }
 
     void flushQueuedServerTasks() {
-        List<Runnable> copy = List.copyOf(queuedServerTasks);
-        queuedServerTasks.clear();
-        for (Runnable task : copy) {
-            task.run();
-        }
+        connection.flushQueuedServerTasks();
     }
 
     @Override
@@ -268,12 +234,11 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
         open.set(false);
         installed.set(null);
         queued.clear();
-        queuedServerTasks.clear();
         projectViews.close();
         views.close();
         interests.close();
         onlineInventories.clear();
-        ProtocolHandshake.clear(server);
+        connection.close();
     }
 
     static void bootstrap() {

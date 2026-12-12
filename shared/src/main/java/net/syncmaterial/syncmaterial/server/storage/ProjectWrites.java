@@ -173,7 +173,7 @@ final class ProjectWrites {
         }
     }
 
-    static void removeProject(Connection connection, String projectId) throws SQLException {
+    static boolean removeProject(Connection connection, String projectId) throws SQLException {
         int removed;
         try (PreparedStatement delete = connection.prepareStatement("DELETE FROM projects WHERE id = ?")) {
             delete.setString(1, projectId);
@@ -182,7 +182,9 @@ final class ProjectWrites {
         if (removed > 0) {
             // Project names and any cascaded project-owned areas/references changed.
             StoreState.bumpConfigAndInventory(connection);
+            return true;
         }
+        return false;
     }
 
     private static void upsertMaterials(Connection connection, String projectId, Map<String, Long> counts)

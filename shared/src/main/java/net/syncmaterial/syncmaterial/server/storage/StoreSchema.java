@@ -345,6 +345,8 @@ final class StoreSchema {
         boolean restoreAutoCommit = connection.getAutoCommit();
         connection.setAutoCommit(false);
 
+        boolean migrationCommitted = false;
+        boolean rolledBack = false;
         try {
             try (Statement statement = connection.createStatement()) {
                 for (String ddl : DDL) {
@@ -377,15 +379,19 @@ final class StoreSchema {
                                 + " (from " + startingVersion + ")");
             }
             connection.commit();
+            migrationCommitted = true;
         } catch (SQLException | RuntimeException | Error failure) {
             try {
                 connection.rollback();
+                rolledBack = true;
             } catch (SQLException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
             throw failure;
         } finally {
-            if (restoreAutoCommit) {
+            // Restoring autoCommit after a failed rollback can commit residual DDL.
+            // Leave it disabled so the caller closes and rolls back the connection instead.
+            if (restoreAutoCommit && (migrationCommitted || rolledBack)) {
                 try {
                     connection.setAutoCommit(true);
                 } catch (SQLException ignored) {

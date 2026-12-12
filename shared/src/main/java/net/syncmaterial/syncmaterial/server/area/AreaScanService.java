@@ -87,7 +87,7 @@ public final class AreaScanService implements AutoCloseable {
     private ScanOp activeScan;
     private final List<RescanRequest> rescans = new ArrayList<>();
 
-    private final Map<Long, Set<String>> reasons = new HashMap<>();
+    private final Map<Long, PendingReason> reasons = new HashMap<>();
     private final Map<String, Set<Long>> projectReasons = new HashMap<>();
     private final Map<String, Long> requiredRevision = new HashMap<>();
     private long nextReasonId;
@@ -1331,13 +1331,33 @@ public final class AreaScanService implements AutoCloseable {
     // Fence / reasons
     // ==================================================================
 
+    /** Full-project readiness: pending work in any dimension blocks the view. */
     public boolean isInventoryCurrent(String projectId, AreaInventoryView view) {
-        if (!open.get() || !catalogApplied || projectId == null || view == null || !view.known()) {
+        return isInventoryCurrent(projectId, view, null, false);
+    }
+
+    /** Dimension pickup readiness with the same global revision fence as the full-project view. */
+    public boolean isInventoryCurrent(String projectId, AreaInventoryView view, String world) {
+        return isInventoryCurrent(projectId, view, world, true);
+    }
+
+    private boolean isInventoryCurrent(String projectId, AreaInventoryView view, String world,
+                                       boolean dimensionOnly) {
+        if (!open.get() || !catalogApplied || projectId == null || view == null || !view.known()
+                || (dimensionOnly && (world == null || world.isBlank()))) {
             return false;
         }
         Set<Long> pending = projectReasons.get(projectId);
         if (pending != null && !pending.isEmpty()) {
-            return false;
+            if (!dimensionOnly) {
+                return false;
+            }
+            for (long reasonId : pending) {
+                PendingReason reason = reasons.get(reasonId);
+                if (reason != null && reason.world().equals(world)) {
+                    return false;
+                }
+            }
         }
         Long required = requiredRevision.get(projectId);
         return required == null || view.revision() >= required;
@@ -1422,13 +1442,13 @@ public final class AreaScanService implements AutoCloseable {
             endReason(state.reasonId);
         }
         state.projects = new LinkedHashSet<>(projects);
-        state.reasonId = beginReason(projects);
+        state.reasonId = beginReason(state.chunk, projects);
     }
 
-    private long beginReason(Set<String> projects) {
+    private long beginReason(ChunkKey chunk, Set<String> projects) {
         long id = ++nextReasonId;
         Set<String> copy = Set.copyOf(projects);
-        reasons.put(id, copy);
+        reasons.put(id, new PendingReason(chunk.world(), copy));
         for (String projectId : copy) {
             projectReasons.computeIfAbsent(projectId, ignored -> new LinkedHashSet<>()).add(id);
         }
@@ -1439,11 +1459,11 @@ public final class AreaScanService implements AutoCloseable {
         if (id == 0) {
             return;
         }
-        Set<String> projects = reasons.remove(id);
-        if (projects == null) {
+        PendingReason reason = reasons.remove(id);
+        if (reason == null) {
             return;
         }
-        for (String projectId : projects) {
+        for (String projectId : reason.projects()) {
             Set<Long> ids = projectReasons.get(projectId);
             if (ids != null) {
                 ids.remove(id);
@@ -1632,6 +1652,9 @@ public final class AreaScanService implements AutoCloseable {
 
     private enum DirtyPhase {
         BEGINS, APPLY
+    }
+
+    private record PendingReason(String world, Set<String> projects) {
     }
 
     private static final class ChunkState {

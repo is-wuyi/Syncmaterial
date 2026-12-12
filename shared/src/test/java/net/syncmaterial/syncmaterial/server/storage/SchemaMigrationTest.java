@@ -221,6 +221,58 @@ class SchemaMigrationTest {
     }
 
     @Test
+    void rollbackFailureNeverRestoresAutoCommitAndPreservesHistoricSchema() throws Exception {
+        Path db = directory.resolve("v2-rollback-failure.sqlite");
+        createV2Fixture(db);
+
+        try (Connection actual = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            Connection failingRollback = (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("rollback")) {
+                            throw new SQLException("injected rollback failure");
+                        }
+                        try {
+                            return method.invoke(actual, args);
+                        } catch (java.lang.reflect.InvocationTargetException error) {
+                            throw error.getCause();
+                        }
+                    });
+            AssertionError failure = assertThrows(AssertionError.class,
+                    () -> StoreSchema.migrateSchema(failingRollback, () -> {
+                        throw new AssertionError("injected migration error");
+                    }));
+
+            assertEquals("injected migration error", failure.getMessage());
+            assertEquals(1, failure.getSuppressed().length);
+            assertEquals("injected rollback failure", failure.getSuppressed()[0].getMessage());
+            assertFalse(actual.getAutoCommit(), "failed rollback must never re-enable autoCommit");
+            // A second connection distinguishes durable history from the uncommitted DDL
+            // still visible to the connection whose rollback failed.
+            try (Connection verification = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+                assertEquals(2, StoreSchema.readUserVersion(verification));
+                for (String table : HistoricSchemaFixtures.V3_TABLES) {
+                    assertFalse(tableExists(verification, table),
+                            "rollback failure must not commit table: " + table);
+                }
+                for (String column : HistoricSchemaFixtures.V3_AREA_COLUMNS) {
+                    assertFalse(hasColumn(verification, "areas", column),
+                            "rollback failure must not commit column: " + column);
+                }
+                try (Statement statement = verification.createStatement()) {
+                    try (ResultSet resultSet = statement.executeQuery("SELECT COUNT(*) FROM areas")) {
+                        assertTrue(resultSet.next());
+                        assertEquals(2, resultSet.getInt(1));
+                    }
+                    try (ResultSet resultSet = statement.executeQuery("SELECT COUNT(*) FROM warehouse_refs")) {
+                        assertTrue(resultSet.next());
+                        assertEquals(1, resultSet.getInt(1));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void errorDuringMigrationRollsBackBeforeAutoCommitIsRestored() throws Exception {
         Path db = directory.resolve("v2-error-rollback.sqlite");
         createV2Fixture(db);

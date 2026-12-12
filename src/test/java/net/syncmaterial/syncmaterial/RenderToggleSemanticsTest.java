@@ -3,9 +3,15 @@ package net.syncmaterial.syncmaterial;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import fi.dy.masa.malilib.util.FileUtils;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
@@ -23,6 +29,10 @@ class RenderToggleSemanticsTest {
 
     private static final String SERVER = "semantics-test-server";
 
+    @TempDir
+    Path configDirectory;
+    private MockedStatic<FileUtils> configFiles;
+
     @BeforeAll
     static void setup() {
         SharedConstants.tryDetectVersion();
@@ -30,11 +40,25 @@ class RenderToggleSemanticsTest {
         net.syncmaterial.syncmaterial.TestGameBootstrap.bindDataComponents();
     }
 
+    @BeforeEach
+    void isolateConfiguration() {
+        this.configFiles = mockStatic(FileUtils.class, CALLS_REAL_METHODS);
+        this.configFiles.when(FileUtils::getConfigDirectoryAsPath).thenReturn(this.configDirectory);
+        Configs.Generic.HUD_ENABLED.setBooleanValue(true);
+        Configs.Generic.WAREHOUSE_RENDER_ENABLED.setBooleanValue(true);
+        Configs.clearHiddenWarehouses();
+    }
+
     @AfterEach
     void tearDown() {
         Configs.Generic.HUD_ENABLED.setBooleanValue(true);
         Configs.Generic.WAREHOUSE_RENDER_ENABLED.setBooleanValue(true);
         Configs.clearHiddenWarehouses();
+        this.configFiles.close();
+    }
+
+    private Path configFile() {
+        return this.configDirectory.resolve(SyncMaterial.MOD_ID + ".json");
     }
 
     private static MaterialListHudRenderer hudRenderer() {
@@ -127,5 +151,48 @@ class RenderToggleSemanticsTest {
         assertTrue(Configs.isWarehouseHidden(SERVER, 3));
         assertFalse(Configs.isWarehouseHidden("another-server", 3),
             "仓库 ID 是服务端自增值，跨服不得互相影响");
+    }
+
+    @Test
+    void hiddenWarehousesJsonDropsLegacyKeysAndRoundTripsScopedWorlds() throws Exception {
+        String alpha = net.syncmaterial.syncmaterial.client.WarehouseVisibility
+                .singleplayerServerKey("Alpha");
+        String beta = net.syncmaterial.syncmaterial.client.WarehouseVisibility
+                .singleplayerServerKey("Beta");
+        var root = new com.google.gson.JsonObject();
+        root.addProperty("UnknownRootKey", "preserve-me");
+        var hidden = new com.google.gson.JsonArray();
+        hidden.add("singleplayer#7");
+        hidden.add(alpha + "#7");
+        hidden.add(beta + "#8");
+        root.add("HiddenWarehouses", hidden);
+        Files.writeString(configFile(), root.toString());
+
+        Configs.loadFromFile();
+
+        assertFalse(Configs.isWarehouseHidden("singleplayer", 7), "旧单人模糊键必须丢弃");
+        assertTrue(Configs.isWarehouseHidden(alpha, 7));
+        assertFalse(Configs.isWarehouseHidden(beta, 7), "相同仓库 ID 不得跨单人世界串联");
+        assertFalse(Configs.isWarehouseHidden(alpha, 8));
+        assertTrue(Configs.isWarehouseHidden(beta, 8));
+
+        Configs.saveToFile();
+        var saved = com.google.gson.JsonParser.parseString(Files.readString(configFile())).getAsJsonObject();
+        assertEquals("preserve-me", saved.get("UnknownRootKey").getAsString(), "未知 root key 必须原样保留");
+        assertEquals(java.util.Set.of(alpha + "#7", beta + "#8"), storedHiddenKeys(saved),
+                "保存后只能留下可确定来源的新键");
+
+        Configs.clearHiddenWarehouses();
+        Configs.loadFromFile();
+        assertFalse(Configs.isWarehouseHidden("singleplayer", 7));
+        assertTrue(Configs.isWarehouseHidden(alpha, 7));
+        assertFalse(Configs.isWarehouseHidden(beta, 7));
+        assertTrue(Configs.isWarehouseHidden(beta, 8));
+    }
+
+    private static java.util.Set<String> storedHiddenKeys(com.google.gson.JsonObject root) {
+        var keys = new java.util.HashSet<String>();
+        for (var element : root.getAsJsonArray("HiddenWarehouses")) keys.add(element.getAsString());
+        return keys;
     }
 }

@@ -81,6 +81,25 @@ class ProjectViewGuiLifecycleTest {
     }
 
     @Test
+    void managerLeaseUsesSessionFallbackWithoutChangingExplicitRelease() {
+        GuiWarehouseManager manager = mock(GuiWarehouseManager.class, CALLS_REAL_METHODS);
+        manager.ensureGlobalLease();
+        var coordinator = net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current()
+                .orElseThrow().projectCoordinator();
+        assertEquals(ProjectViewAction.OPEN, lastCommand().action());
+
+        coordinator.reconcileScreen(manager);
+        assertEquals(1, sent.size(), "可见 owner 不得被会话兜底回收");
+
+        coordinator.reconcileScreen(mock(net.minecraft.client.gui.screens.Screen.class));
+        assertEquals(ProjectViewAction.CLOSE, lastCommand().action(),
+                "owner 离开可见父链后会话必须兜底关闭 GUI 租约");
+        int afterFallbackClose = sent.size();
+        manager.releaseGlobalLease();
+        assertEquals(afterFallbackClose, sent.size(), "GUI 自身的 close 在兜底回收后仍应幂等");
+    }
+
+    @Test
     void managerListReadIsIdempotentAcrossResizeButExplicitRefreshReadsAgain() {
         GuiWarehouseManager manager = mock(GuiWarehouseManager.class, CALLS_REAL_METHODS);
 

@@ -6,6 +6,8 @@ import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import net.syncmaterial.syncmaterial.core.TeamOutcome;
 import net.syncmaterial.syncmaterial.core.TeamState;
+import net.syncmaterial.syncmaterial.server.ingest.IngestService;
+import net.syncmaterial.syncmaterial.server.ingest.PlacementsDiscovery;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -304,6 +307,112 @@ class TransactionLifecycleTest {
             assertTrue(await(reopened.findProject("p1")).isPresent());
             assertTrue(await(reopened.findProject("p2")).isPresent(),
                     "the already successful commit stays durable; only the restore failed");
+        }
+    }
+
+    @Test
+    void committedIngestIsSuccessfulWithoutReplayingDurableWrite() throws Exception {
+        FaultHandler faults = installFaultConnection();
+        // findProject commits its read first; fail only after the subsequent ingest write.
+        faults.failAutoCommitRestoreAtCommit.set(2);
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount(STONE, 4)), executor)) {
+            await(ingest.ingest(metadata("p2", "h2", named("Bob"))));
+            assertEquals(2, faults.commitCalls.get(),
+                    "one read commit and exactly one ingest write commit are expected");
+            assertEquals(0, faults.rollbackCalls.get());
+            assertTrue(faults.delegate.isClosed());
+        }
+
+        SqliteProjectStore sealedStore = store;
+        store = null;
+        sealedStore.close();
+        try (SqliteProjectStore reopened = SqliteProjectStore.open(dbPath)) {
+            ProjectSnapshot persisted = await(reopened.findProject("p2")).orElseThrow();
+            assertEquals("h2", persisted.hash());
+            assertEquals(4, persisted.materials().getFirst().required());
+        }
+    }
+
+    @Test
+    void committedRemovalCompletesDiscoveryAndReappearanceIsNotSkipped() throws Exception {
+        Path schematics = Files.createDirectories(tempDir.resolve("syncmatics"));
+        Path schematic = Files.writeString(schematics.resolve("h1.litematic"), "fixture").toRealPath();
+        SchematicMetadata original = new SchematicMetadata(
+                "p1", "Project p1", schematic, "h1", named("Alice"));
+        await(store.ingest(original, List.of(new MaterialCount(STONE, 10))));
+        Path placements = Files.writeString(tempDir.resolve("placements.json"), "{\"placements\":[]}");
+        FaultHandler faults = installFaultConnection();
+        // The initial metadata read commits first; fail after removeProject commits second.
+        faults.failAutoCommitRestoreAtCommit.set(2);
+        var changed = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var errors = new java.util.concurrent.CopyOnWriteArrayList<Throwable>();
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount(STONE, 10)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, schematics, ingest,
+                    changed::add, errors::add, recoveries::incrementAndGet);
+            discovery.scan();
+            awaitCondition(() -> changed.contains("p1"));
+            assertTrue(errors.isEmpty(), "a committed removal is not a failed removal");
+            assertTrue(recoveries.get() > 0);
+            int recoveredAfterRemoval = recoveries.get();
+            assertEquals(2, faults.commitCalls.get(),
+                    "one metadata-read commit and exactly one removal write commit are expected");
+            assertEquals(0, faults.rollbackCalls.get());
+
+            Files.writeString(placements, "{\"placements\":[{\"id\":\"p1\",\"hash\":\"h1\""
+                    + ",\"display_name\":\"Project p1\",\"owner\":{\"name\":\"Alice\"}}]}");
+            discovery.scan();
+
+            // The sealed connection rejects this new ingest, proving that discovery did
+            // schedule it instead of skipping a supposedly still-committed project.
+            awaitCondition(() -> errors.size() == 1);
+            assertEquals(recoveredAfterRemoval, recoveries.get());
+        }
+
+        SqliteProjectStore sealedStore = store;
+        store = null;
+        sealedStore.close();
+        try (SqliteProjectStore reopened = SqliteProjectStore.open(dbPath)) {
+            assertTrue(await(reopened.findProject("p1")).isEmpty(),
+                    "the removal must remain durable across reopen");
+        }
+    }
+
+    @Test
+    void failedRemovalOfUncommittedRetryIsRetriedUntilQuiet() throws Exception {
+        Path schematics = Files.createDirectories(tempDir.resolve("syncmatics"));
+        Files.writeString(schematics.resolve("broken.litematic"), "broken fixture");
+        Path placements = Files.writeString(tempDir.resolve("placements.json"),
+                "{\"placements\":[{\"id\":\"broken\",\"hash\":\"broken\"}]}");
+        var errors = new java.util.concurrent.CopyOnWriteArrayList<Throwable>();
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> {
+                 throw new java.io.IOException("injected first-ingest failure");
+             }, executor)) {
+            var discovery = new PlacementsDiscovery(placements, schematics, ingest,
+                    ignored -> {}, errors::add, recoveries::incrementAndGet);
+            discovery.scan();
+            awaitCondition(() -> errors.size() == 1);
+
+            Files.writeString(placements, "{\"placements\":[]}");
+            FaultHandler faults = installFaultConnection();
+            faults.failNextCommit.set(true);
+            discovery.scan();
+            awaitCondition(() -> errors.size() == 2);
+            assertEquals(0, recoveries.get());
+            assertEquals(1, faults.rollbackCalls.get());
+
+            // The first deletion never had a committed project row and failed before
+            // commit. Only failedRemovals can schedule its required second attempt.
+            discovery.scan();
+            awaitCondition(() -> recoveries.get() > 0);
+            assertEquals(2, errors.size());
+            assertEquals(2, faults.commitCalls.get());
+            assertEquals(1, faults.rollbackCalls.get());
+            assertTrue(await(store.findProject("broken")).isEmpty());
         }
     }
 
@@ -816,6 +925,7 @@ class TransactionLifecycleTest {
         private final AtomicBoolean failNextCommit = new AtomicBoolean();
         private final AtomicBoolean failRollback = new AtomicBoolean();
         private final AtomicBoolean failAutoCommitRestore = new AtomicBoolean();
+        private final AtomicInteger failAutoCommitRestoreAtCommit = new AtomicInteger();
         private final AtomicBoolean failGetAutoCommit = new AtomicBoolean();
         private final AtomicBoolean failNextAutoCommitFalse = new AtomicBoolean();
         private final AtomicBoolean failClose = new AtomicBoolean();
@@ -850,6 +960,9 @@ class TransactionLifecycleTest {
             switch (method.getName()) {
                 case "commit" -> {
                     commitCalls.incrementAndGet();
+                    if (failAutoCommitRestoreAtCommit.compareAndSet(commitCalls.get(), 0)) {
+                        failAutoCommitRestore.set(true);
+                    }
                     if (failNextCommit.getAndSet(false)) {
                         commitEntered.countDown();
                         if (blockInjectedCommit) {
@@ -926,6 +1039,14 @@ class TransactionLifecycleTest {
 
     private static PlayerIdentity named(String name) {
         return new PlayerIdentity(null, name);
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) throw new AssertionError("condition did not settle");
+            Thread.sleep(5);
+        }
     }
 
     private static <T> T await(CompletableFuture<T> future) throws Exception {

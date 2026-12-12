@@ -344,6 +344,190 @@ class ClientProjectCoordinatorTest {
     }
 
     @Test
+    void configurationCallbacksMayCloseAndSubscribeDuringPublication() {
+        this.session.handshake().response(5, "server", true);
+        var lease = this.session.projectView().acquireGlobalWarehouse(
+                net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit());
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .findFirst().orElseThrow();
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
+                        open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+        GuiBase firstOwner = mock(GuiBase.class);
+        GuiBase secondOwner = mock(GuiBase.class);
+        var firstCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var secondCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var first = new java.util.concurrent.atomic.AtomicReference<ClientScreenBindings.ConfigurationSubscription>();
+        first.set(this.coordinator.subscribeConfigurations(firstOwner, open.scope(), (action, areas) -> {
+            firstCalls.incrementAndGet();
+            first.get().close();
+            this.coordinator.subscribeConfigurations(secondOwner, open.scope(),
+                    (nextAction, nextAreas) -> secondCalls.incrementAndGet(), false);
+        }, false));
+
+        pushGlobalConfiguration(open, 1);
+        assertEquals(1, firstCalls.get());
+        assertEquals(0, secondCalls.get(), "发布快照期间新增的订阅不得被同一轮重入调用");
+        pushGlobalConfiguration(open, 2);
+        assertEquals(1, firstCalls.get(), "回调内关闭必须立即停止后续快照投递");
+        assertEquals(1, secondCalls.get());
+        lease.close();
+    }
+
+    @Test
+    void closingSubscriptionDuringFirstActionSkipsRemainingConfigurationsInSamePublication() {
+        var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project");
+        List<net.syncmaterial.syncmaterial.core.AreaDefinition> areas = List.of();
+        var store = mock(net.syncmaterial.syncmaterial.client.ClientProjectViewStore.class);
+        when(store.scope()).thenReturn(scope);
+        when(store.valid()).thenReturn(true);
+        when(store.configuration("LIST")).thenReturn(java.util.Optional.of(areas));
+        when(store.configuration("LIST_WAREHOUSE_REFS")).thenReturn(java.util.Optional.of(areas));
+        when(store.configuration("LIST_WAREHOUSES")).thenReturn(java.util.Optional.of(areas));
+        var received = new ArrayList<String>();
+        var subscription = new java.util.concurrent.atomic.AtomicReference<
+                ClientScreenBindings.ConfigurationSubscription>();
+        subscription.set(this.coordinator.subscribeConfigurations(mock(GuiBase.class), scope, (action, value) -> {
+            received.add(action);
+            subscription.get().close();
+        }, false));
+
+        this.session.screenBindings().publishConfigurations(store);
+
+        assertEquals(List.of("LIST"), received,
+                "LIST 内关闭后不得继续调用 LIST_WAREHOUSE_REFS/LIST_WAREHOUSES");
+        this.session.screenBindings().publishConfigurations(store);
+        assertEquals(List.of("LIST"), received, "已关闭订阅也不得参与后续发布快照");
+    }
+
+    @Test
+    void subscribeAfterBindingsCloseReturnsDetachedSubscriptionWithoutReplay() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        pushProjectConfiguration("project", 1, "LIST");
+        pushProjectConfiguration("project", 1, "LIST_WAREHOUSE_REFS");
+        var store = this.session.projectView().projectStore().orElseThrow();
+        assertTrue(store.valid());
+        assertTrue(store.configuration("LIST").isPresent());
+        this.session.screenBindings().close();
+        var received = new ArrayList<String>();
+
+        var subscription = this.coordinator.subscribeConfigurations(mock(GuiBase.class), store.scope(),
+                (action, areas) -> received.add(action));
+
+        assertNotNull(subscription);
+        assertTrue(received.isEmpty(), "关闭后的 subscribe 不得 replay 旧 store");
+        this.session.screenBindings().publishConfigurations(store);
+        assertTrue(received.isEmpty(), "关闭后的 subscribe 不得重新注册回调");
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> {
+            subscription.close();
+            subscription.close();
+        }, "未注册订阅必须可幂等关闭");
+    }
+
+    @Test
+    void selectorScopeFallbackAppliesOnlyWithoutAVisibleScreen() {
+        this.session.handshake().response(5, "server", true);
+        var lease = this.session.projectView().acquireGlobalWarehouse(
+                net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit());
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .findFirst().orElseThrow();
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
+                        open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+        GuiBase owner = mock(GuiBase.class);
+        var received = new java.util.concurrent.atomic.AtomicInteger();
+        this.coordinator.subscribeConfigurations(owner, open.scope(),
+                (action, areas) -> received.incrementAndGet(), false);
+        this.session.selector().start((boxName, pos1, pos2) -> { }, owner, null, null, null,
+                net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector.TargetType.WAREHOUSE, null, 1);
+
+        this.coordinator.reconcileScreen(null);
+        pushGlobalConfiguration(open, 1);
+        assertEquals(1, received.get(), "无可见界面时按 active selector 的同 scope 保留订阅");
+
+        this.coordinator.reconcileScreen(mock(Screen.class));
+        pushGlobalConfiguration(open, 2);
+        assertEquals(1, received.get(), "存在可见界面时不得退回 selector scope 或 returnScreen");
+        this.session.selector().discard();
+        lease.close();
+    }
+
+    @Test
+    void warehouseLeaseSurvivesUnrelatedVisibleScreenThroughSelectionReturnPath() {
+        GuiBase owner = mock(GuiBase.class);
+        GuiBase selectionReturn = mock(GuiBase.class);
+        when(selectionReturn.getParent()).thenReturn(owner);
+        var lease = mock(net.syncmaterial.syncmaterial.client.ProjectViewClient.GlobalLease.class);
+        when(lease.isHeld()).thenReturn(true);
+        this.coordinator.trackWarehouseLease(owner, lease);
+        this.session.selector().start((boxName, pos1, pos2) -> { }, selectionReturn, null, null, null,
+                net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector.TargetType.WAREHOUSE, null, 1);
+
+        this.coordinator.reconcileScreen(mock(Screen.class));
+
+        verify(lease, org.mockito.Mockito.never()).close();
+        this.session.selector().discard();
+        this.coordinator.reconcileScreen(mock(Screen.class));
+        verify(lease).close();
+    }
+
+    @Test
+    void replacementLeaseIsInstalledBeforeThePreviousOneCloses() {
+        GuiBase owner = mock(GuiBase.class);
+        var first = mock(net.syncmaterial.syncmaterial.client.ProjectViewClient.GlobalLease.class);
+        var replacement = mock(net.syncmaterial.syncmaterial.client.ProjectViewClient.GlobalLease.class);
+        var reentrant = mock(net.syncmaterial.syncmaterial.client.ProjectViewClient.GlobalLease.class);
+        when(replacement.isHeld()).thenReturn(true);
+        when(reentrant.isHeld()).thenReturn(true);
+        this.coordinator.trackWarehouseLease(owner, first);
+        org.mockito.Mockito.doAnswer(ignored -> {
+            this.coordinator.trackWarehouseLease(owner, reentrant);
+            return null;
+        }).when(first).close();
+
+        this.coordinator.trackWarehouseLease(owner, replacement);
+
+        verify(replacement).close();
+        verify(reentrant, org.mockito.Mockito.never()).close();
+        this.coordinator.reconcileScreen(mock(Screen.class));
+        verify(reentrant).close();
+    }
+
+    @Test
+    void subscriptionReplaysOnlyConfigurationsFromItsValidScope() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        pushProjectConfiguration("project", 1, "LIST");
+        pushProjectConfiguration("project", 1, "LIST_WAREHOUSE_REFS");
+        var globalLease = this.session.projectView().acquireGlobalWarehouse(
+                net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit());
+        var globalOpen = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.scope().global()).findFirst().orElseThrow();
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(globalOpen.scope(), globalOpen.requestId(),
+                        globalOpen.viewId(), globalOpen.generation(), java.util.UUID.randomUUID()));
+        pushGlobalConfiguration(globalOpen, 1);
+
+        var projectActions = new ArrayList<String>();
+        this.coordinator.subscribeConfigurations(mock(GuiBase.class),
+                net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project"),
+                (action, areas) -> projectActions.add(action));
+        var globalActions = new ArrayList<String>();
+        this.coordinator.subscribeConfigurations(mock(GuiBase.class), globalOpen.scope(),
+                (action, areas) -> globalActions.add(action));
+
+        assertEquals(List.of("LIST", "LIST_WAREHOUSE_REFS"), projectActions);
+        assertEquals(List.of("LIST_WAREHOUSES"), globalActions);
+        globalLease.close();
+    }
+
+    @Test
     void onlyAcceptedViewCanReplaceWorldProjection() {
         this.session.handshake().response(5, "server", true);
         this.session.projectView().openEditor("project");
@@ -358,6 +542,10 @@ class ClientProjectCoordinatorTest {
     }
 
     private void pushAreaConfiguration(String projectId, long sequence) {
+        pushProjectConfiguration(projectId, sequence, "LIST");
+    }
+
+    private void pushProjectConfiguration(String projectId, long sequence, String configurationAction) {
         var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project(projectId);
         var token = this.session.projectView().viewToken(scope);
         var area = new net.syncmaterial.syncmaterial.core.AreaDefinition(1, projectId,
@@ -369,7 +557,7 @@ class ClientProjectCoordinatorTest {
                         token.viewId(), token.generation(), sequence,
                         net.syncmaterial.syncmaterial.core.ProjectViewAction.AREA_CONFIG, true, "",
                         new net.syncmaterial.syncmaterial.network.ProjectViewS2CPacket.AreaConfigData(
-                                "LIST", List.of(area))));
+                                configurationAction, List.of(area))));
     }
 
     @Test
