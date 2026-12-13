@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-13 |
-| 当前阶段 | WP9 beta.16维护与WP10准入复核本地验收通过；验证分支及线上CI待完成，WP10旧业务退场／WP11终态验收未开始 |
-| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta16-wp9-closeout` |
-| 最新已验收实现 | [`d858bb8`](https://github.com/is-wuyi/Syncmaterial/commit/d858bb8197b2706d3d32798cbb5596f399e1275c)：beta.15生命周期与可信清单修复，验证CI与主分支测试通过，详见§4Y；beta.16本地候选详见§4Z |
+| 当前阶段 | WP9 beta.16维护与WP10准入复核已集成主开发分支，本地与线上验收及离线演示通过；WP10旧业务退场／WP11终态验收未开始 |
+| 开发分支 | `rewrite/backend-foundation`；本批验证于 `validation/beta16-wp9-closeout` |
+| 最新已验收实现 | [`1af32a3`](https://github.com/is-wuyi/Syncmaterial/commit/1af32a37925ef9f27cd12c3164d7622450557d4a)：beta.16生命周期维护与跨维度取货修复，验证CI与主分支全部10项通过，详见§4Z |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.16本地验收通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.16本地与线上验收通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
 | 本批范围 | 测试夹具解耦、服务端维护、客户端职责拆分、真实场景补证；验证后复核WP10准入 |
 | 当前边界 | 旧实现退场、默认后端切换及旧库策略需另行批准；本批不进入WP10／WP11 |
-| 发布状态 | beta.15已集成主开发分支；该次Pages停止发布。未打tag、未release、未部署正式服 |
+| 发布状态 | beta.16已集成主开发分支并发布离线演示；未打tag、未release、未部署正式服，WP10未开始 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -428,7 +428,7 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
-## 4Z. beta.16 WP9维护与WP10准入复核（本地验收通过，验证CI待完成）
+## 4Z. beta.16 WP9维护与WP10准入复核（本地与CI验收通过）
 
 以beta.15主线`d858bb8`为基线。本批四条工作线独立实施、统一整合，并在主线程终审后补齐提交后异常与删除重试边界。协议5、最低兼容1、schema3、默认legacy、旧库备份和被动扫描边界不变；不删旧业务、不切换默认后端，也不重试beta.15的Pages。
 
@@ -439,7 +439,10 @@
 - **真实场景与测试选择**：legacy删除通过生产材料预览建立无关项目订阅，再经`LegacySchematicIngest.remove`提交删除，核对目标订阅失效、无关预览与global视图保留及SQLite结果；跨维度取货使用真实容器、生产取货按钮、传送及旧世界脏事件隔离。无Syncmatica时以真实压缩NBT和placements轮询验证Foundation发现、解码和入库。Fabric测试ID包含类名，optional过滤已统一为`syncmaterial-optional-test:optional_*`；静态守卫先证明旧规则只选2／3，修正后双后端各3／3通过。
 - **跨维度新鲜度**：26.2完整验收连续暴露旧主世界卸载后全项目known／pending误撤下界取货的问题，详细诊断确认warehouseUnavailable而非项目切换。`warehouseContents`改为同事务的当前维度库存与新鲜度，pending reason记录chunk.world；材料总览保持全项目口径，两个接口都保留全局revision拒绝旧快照。共享存储／扫描与适配器回归覆盖同维度阻断、异维度隔离和旧revision拒绝，修复后26.2 Foundation真实场景19／19通过。
 - **定向证据与边界**：1.21.8 legacy客户端35／35、Foundation客户端19／19及缺依赖严格守卫7／7先行通过。Fabric NetworkSynchronizer冲突和专服启动超时各有一次失败记录，日志与崩溃报告已保留，未关闭同步器或裁剪套件；本机资源争用时按CI的2核／Mesa线程口径运行，不修改测试断言或生产超时。独立终审发现的提交后异常和失败删除重试均已补真实回归。
-- **最终本地验收**：2026-12-13最终候选完成clean、三节点构建、共享／平台测试、双后端服务端和162个客户端入口后，optional真实轮询在加速tick下提前到期；随后改为每5 tick限频查询和明确10秒墙钟期限，生产发现／解码与断言不变，三节点`testOptionalDependencies`重跑退出0。统一严格守卫50／50通过，0警告／0缺证据／0失败；112项Python合同测试通过。shared 585项，平台1092／1092／1089项，每节点服务端41＋19、legacy客户端35＋Foundation客户端19，缺依赖每节点双后端服务端3＋3及客户端1＋1。SpotBugs shared 0、平台各6且无新增。三个beta.16 jar版本、Java 65／65／69、shared／SQLite嵌套与测试隔离通过；544份受控代码与构建输入指纹为`2731fc3bbbe583dc06a4e339daf07b569ba3988703575ee12073f2ecb925d5f7`。提交推送和线上CI待完成，不据此宣称WP10放行、旧实现可删除或默认可切换。
+- **最终本地验收**：2026-12-13最终候选完成clean、三节点构建、共享／平台测试、双后端服务端和162个客户端入口后，optional真实轮询在加速tick下提前到期；随后改为每5 tick限频查询和明确10秒墙钟期限，生产发现／解码与断言不变，三节点`testOptionalDependencies`重跑退出0。统一严格守卫50／50通过，0警告／0缺证据／0失败；112项Python合同测试通过。shared 585项，平台1092／1092／1089项，每节点服务端41＋19、legacy客户端35＋Foundation客户端19，缺依赖每节点双后端服务端3＋3及客户端1＋1。SpotBugs shared 0、平台各6且无新增。三个beta.16 jar版本、Java 65／65／69、shared／SQLite嵌套与测试隔离通过；544份受控代码与构建输入指纹为`2731fc3bbbe583dc06a4e339daf07b569ba3988703575ee12073f2ecb925d5f7`。不据此宣称WP10放行、旧实现可删除或默认可切换。
+- **提交与线上验收**：实现`1af32a3`推送验证分支，[验证CI 49001386914](https://github.com/is-wuyi/Syncmaterial/actions/runs/49001386914)的preflight、shared、三节点平台／客户端和统一summary全部成功，demo-pages按分支规则跳过。受控快进并推送主开发分支后，[主分支CI 49002853141](https://github.com/is-wuyi/Syncmaterial/actions/runs/49002853141)上述作业、统一summary和demo-pages全部成功。
+- **公开离线演示**：完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/49002853141/)为1.21.8 legacy **35／35 PASS**，commit `1af32a3`与beta.16正确，原速suite录制271.774秒，`media.status=ok`且warnings为空。原始MP4（42,132,278字节）、标注MP4（14,129,220字节）、GIF（4,009,375字节）及poster（519,521字节）的公开大小与CI manifest一致，Range请求均返回206；下载文件的SHA-256与manifest逐一匹配。公开素材仅含离线Player0／测试世界，录制和发布没有改变真实测试结论。
+- **准入边界与临时副本**：beta.15基线的迁移双故障、测试解耦、legacy删除／跨维度及无Syncmatica发现证据均已补齐，但默认后端时点、旧数据告知／迁移策略和旧实现删除授权仍需另行决定。四个临时工作树在独有差异复核后已清理，活动源码、诊断证据与媒体产物保留；未进入WP10／WP11，未打tag、未release、未部署正式服。
 
 ## 4Y. beta.15生命周期与可信清单修复（本地与CI验收通过，Pages停止发布）
 
