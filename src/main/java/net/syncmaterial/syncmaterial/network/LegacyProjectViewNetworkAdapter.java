@@ -284,6 +284,12 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
             if (state == null || connection != null && state.connection != connection) {
                 return;
             }
+            if (connection == null) {
+                var current = owner.server().getPlayerList().getPlayer(playerId);
+                if (current != null && (current != player || current.connection != null)) {
+                    return;
+                }
+            }
             connections.remove(playerId, state);
             viewDimensions.keySet().removeIf(key -> key.playerId().equals(playerId));
         }

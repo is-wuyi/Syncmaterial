@@ -7,8 +7,8 @@ import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorNormal;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
@@ -109,7 +109,7 @@ public class StagingAreaEditorClientGameTest implements FabricClientGameTest {
     private <T> T onDatabase(TestDedicatedServerContext server, SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

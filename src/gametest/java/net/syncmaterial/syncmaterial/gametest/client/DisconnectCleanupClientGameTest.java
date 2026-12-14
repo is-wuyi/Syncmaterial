@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.PickupModeState;
@@ -38,7 +39,7 @@ public class DisconnectCleanupClientGameTest implements FabricClientGameTest {
 
                 server.runOnServer(instance -> {
                     try {
-                        var database = net.syncmaterial.syncmaterial.SyncMaterial.getSharedDatabase();
+                        var database = net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture.database();
                         database.executeUpdate(
                                 "INSERT INTO schematics (id, name, file_path, uploaded_by) VALUES (?, ?, ?, ?)",
                                 schematicId, "Disconnect Cleanup Test", "/disconnect-test.litematic", "Player0");

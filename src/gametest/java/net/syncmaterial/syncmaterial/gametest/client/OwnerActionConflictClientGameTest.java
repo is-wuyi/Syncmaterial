@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
 /**
@@ -89,14 +89,14 @@ public class OwnerActionConflictClientGameTest implements FabricClientGameTest {
                 var adder = pool.submit(() -> {
                     try {
                         for (int i = 0; i < 50; i++) {
-                            SyncMaterial.getSharedDatabase().addDeputyOwner(schematicId, "RaceTarget");
+                            LegacyDatabaseFixture.database().addDeputyOwner(schematicId, "RaceTarget");
                         }
                     } catch (Throwable e) { raceFailure.compareAndSet(null, e); }
                 });
                 var remover = pool.submit(() -> {
                     try {
                         for (int i = 0; i < 50; i++) {
-                            SyncMaterial.getSharedDatabase().removeDeputyOwner(schematicId, "RaceTarget");
+                            LegacyDatabaseFixture.database().removeDeputyOwner(schematicId, "RaceTarget");
                         }
                     } catch (Throwable e) { raceFailure.compareAndSet(null, e); }
                 });
@@ -155,7 +155,7 @@ public class OwnerActionConflictClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (Exception e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

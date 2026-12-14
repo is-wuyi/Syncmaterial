@@ -140,13 +140,13 @@ class FoundationTeamNetworkAdapterTest {
         FoundationTeamNetworkAdapter.register();
         assertTrue(ProtocolHandshake.supports(player, ProtocolVersion.SCOPED_TEAM_MANAGEMENT),
                 "测试前置：协议 4 必须已握手");
-        assertTrue(ModNetworkHandler.validateHandshakedPlayer(player), "测试前置：业务准入必须通过");
+        assertTrue(NetworkValidation.validateHandshakedPlayer(player), "测试前置：业务准入必须通过");
         assertTrue(runtime.isOpen(), "测试前置：runtime 必须打开");
         assertEquals(1L, runtime.connection(playerId), "测试前置：连接代次必须存在");
         assertSame(runtime, ServerRuntimeRegistry.get(server), "测试前置：静态 runtime 必须匹配");
         assertNotNull(handlers.get(TeamCommandC2SPacket.ID), "测试前置：团队 receiver 必须注册");
         assertNotNull(handlers.get(OwnerActionC2SPacket.ID), "测试前置：旧版负责人 receiver 必须注册");
-        assertSame(server, LegacyNetworkDispatch.serverOf(player), "测试前置：玩家服务端必须匹配");
+        assertSame(server, ServerIdentity.serverOf(player), "测试前置：玩家服务端必须匹配");
         assertSame(player, server.getPlayerList().getPlayer(playerId), "测试前置：玩家必须在线");
     }
 

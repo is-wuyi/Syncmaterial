@@ -10,7 +10,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.level.block.Blocks;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase.QueryResult;
 import net.syncmaterial.syncmaterial.server.CollaborationManager;
@@ -28,7 +27,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void serverStartsSuccessfully(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         ctx.assertTrue(db != null, Component.literal("数据库应该已初始化"));
         ctx.succeed();
     }
@@ -36,7 +35,7 @@ public class SyncMaterialGameTest {
     @GameTest(structure = "empty")
     public void stagingAreaManagerInitialized(GameTestHelper ctx) {
         ctx.assertTrue(
-            SyncMaterial.getServerStagingAreaManager() != null,
+            LegacyDatabaseFixture.staging() != null,
             Component.literal("备货区管理器应该已初始化")
         );
         ctx.succeed();
@@ -46,7 +45,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void collaboration_joinAndLeave(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         CollaborationManager cm = new CollaborationManager(db);
         String testId = "gt-collab-" + System.currentTimeMillis();
 
@@ -92,7 +91,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void collaboration_updateInventory(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         CollaborationManager cm = new CollaborationManager(db);
         String testId = "gt-inv-" + System.currentTimeMillis();
 
@@ -137,7 +136,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void collaboration_joinNonexistentMaterial_fails(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         CollaborationManager cm = new CollaborationManager(db);
 
         // 尝试加入不存在的材料
@@ -148,7 +147,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void collaboration_multiplePlayersSameMaterial(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         CollaborationManager cm = new CollaborationManager(db);
         String testId = "gt-multi-" + System.currentTimeMillis();
 
@@ -187,8 +186,8 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void collaboration_getStatus_returnsCorrectData(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
-        StagingAreaManager sam = SyncMaterial.getServerStagingAreaManager();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
+        StagingAreaManager sam = LegacyDatabaseFixture.staging();
         CollaborationManager cm = new CollaborationManager(db);
         cm.setStagingAreaManager(sam);
         String testId = "gt-status-" + System.currentTimeMillis();
@@ -230,7 +229,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void queryService_getMaterials_returnsCorrectData(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         DatabaseQueryService qs = new DatabaseQueryService(db);
         String testId = "gt-query-" + System.currentTimeMillis();
 
@@ -275,7 +274,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void queryService_getMaterials_emptySchematic(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         DatabaseQueryService qs = new DatabaseQueryService(db);
         String testId = "gt-empty-" + System.currentTimeMillis();
 
@@ -299,8 +298,8 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_addAndRemove(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
-        StagingAreaManager sam = SyncMaterial.getServerStagingAreaManager();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
+        StagingAreaManager sam = LegacyDatabaseFixture.staging();
         String testId = "gt-staging-" + System.currentTimeMillis();
 
         try {
@@ -339,8 +338,8 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_multipleAreasForSchematic(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
-        StagingAreaManager sam = SyncMaterial.getServerStagingAreaManager();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
+        StagingAreaManager sam = LegacyDatabaseFixture.staging();
         String testId = "gt-multi-area-" + System.currentTimeMillis();
 
         try {
@@ -368,8 +367,8 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_cascadeDeleteOnSchematic(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
-        StagingAreaManager sam = SyncMaterial.getServerStagingAreaManager();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
+        StagingAreaManager sam = LegacyDatabaseFixture.staging();
         String testId = "gt-cascade-staging-" + System.currentTimeMillis();
 
         try {
@@ -401,7 +400,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void owner_isMainOwner(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         String testId = "gt-owner-" + System.currentTimeMillis();
 
         try {
@@ -423,7 +422,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void owner_addAndRemoveDeputy(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         String testId = "gt-deputy-" + System.currentTimeMillis();
 
         try {
@@ -457,7 +456,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void owner_transferOwnership(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         String testId = "gt-transfer-" + System.currentTimeMillis();
 
         try {
@@ -484,7 +483,7 @@ public class SyncMaterialGameTest {
 
     @GameTest(structure = "empty")
     public void owner_toggleSelfClaim(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         String testId = "gt-claim-" + System.currentTimeMillis();
 
         try {

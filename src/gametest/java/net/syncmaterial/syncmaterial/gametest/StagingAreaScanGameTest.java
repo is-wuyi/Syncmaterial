@@ -14,7 +14,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.core.BlockPos;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 import net.syncmaterial.syncmaterial.server.StagingAreaManager;
 
@@ -40,7 +39,7 @@ public class StagingAreaScanGameTest {
     }
 
     private StagingAreaManager manager() {
-        return SyncMaterial.getServerStagingAreaManager();
+        return LegacyDatabaseFixture.staging();
     }
 
     /** 从数据库最新读取某备货区当前名称；不存在返回 null */
@@ -62,7 +61,7 @@ public class StagingAreaScanGameTest {
      */
     @GameTest(structure = "empty")
     public void renameStagingArea_isScopedToSchematic(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String idA = "gt-rnA-" + System.currentTimeMillis();
         String idB = "gt-rnB-" + System.currentTimeMillis();
@@ -114,7 +113,7 @@ public class StagingAreaScanGameTest {
      */
     @GameTest(structure = "empty")
     public void rescan_preservesCountWhenChunksUnloaded(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-unload-" + System.currentTimeMillis();
         int areaId = -1;
@@ -151,7 +150,7 @@ public class StagingAreaScanGameTest {
     /** 回归：备货区 world 字段非法时，重扫不得抛异常（否则脏容器事件会崩服循环）。 */
     @GameTest(structure = "empty")
     public void rescan_invalidWorldDoesNotThrow(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-badworld-" + System.currentTimeMillis();
         int areaId = -1;
@@ -188,7 +187,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_rescanChestContents(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-scan-" + System.currentTimeMillis();
         int areaId = -1;
@@ -231,7 +230,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_shulkerInChest_counted(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-shulker-" + System.currentTimeMillis();
         int areaId = -1;
@@ -278,7 +277,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_chestRemoved_countDrops(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-remove-" + System.currentTimeMillis();
         int areaId = -1;
@@ -319,7 +318,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void warehouse_scanAggregates(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-whscan-" + System.currentTimeMillis();
         int warehouseId = -1;
@@ -361,7 +360,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void warehouse_dirtyPipeline_updatesContainerDetail(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-dirty-" + System.currentTimeMillis();
         final int warehouseId[] = {-1};
@@ -425,7 +424,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_autoPipeline_detectsItemAddition(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-auto-" + System.currentTimeMillis();
         final int[] areaId = {-1};
@@ -482,7 +481,7 @@ public class StagingAreaScanGameTest {
      */
     @GameTest(structure = "empty")
     public void stagingArea_chunkLoadScan_crossChunk_keepsBothChunksItems(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-cross-" + System.currentTimeMillis();
         final int[] areaId = {-1};
@@ -555,7 +554,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_partialChunks_freshnessWarningUntilComplete(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-fresh-" + System.currentTimeMillis();
         final int[] areaId = {-1};
@@ -613,7 +612,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_resize_resetsInitialization(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-resize-" + System.currentTimeMillis();
         final int[] areaId = {-1};
@@ -663,7 +662,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void areaAndWarehouse_remove_clearsInitState(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-rminit-" + System.currentTimeMillis();
         final int[] areaId = {-1};
@@ -720,7 +719,7 @@ public class StagingAreaScanGameTest {
      */
     @GameTest(structure = "empty")
     public void warehouse_idCollision_independentFromStagingArea(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-collide-" + System.currentTimeMillis();
         final int[] areaId = {-1};
@@ -767,7 +766,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void warehouse_chunkLoadScan_crossChunk_keepsBothChunksItems(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-whcross-" + System.currentTimeMillis();
         final int[] warehouseId = {-1};
@@ -836,7 +835,7 @@ public class StagingAreaScanGameTest {
      */
     @GameTest(structure = "empty")
     public void warehouse_createdInLoadedChunk_immediatelyInitializedAndCounted(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-wh-create-" + System.currentTimeMillis();
         final int[] warehouseId = {-1};
@@ -894,7 +893,7 @@ public class StagingAreaScanGameTest {
 
     @GameTest(structure = "empty")
     public void stagingArea_doubleChest_bothHalvesCounted(GameTestHelper ctx) {
-        SchematicDatabase db = SyncMaterial.getSharedDatabase();
+        SchematicDatabase db = LegacyDatabaseFixture.database();
         StagingAreaManager sam = manager();
         String testId = "gt-dchest-" + System.currentTimeMillis();
         final int[] areaId = {-1};

@@ -7,8 +7,8 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.syncmaterial.syncmaterial.SyncMaterial;
-import net.syncmaterial.syncmaterial.gametest.ClientTestInput;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
+import net.syncmaterial.syncmaterial.gametest.common.ClientTestInput;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.TeamManagementClient;
@@ -290,7 +290,7 @@ public class ClaimIntentClosedLoopClientGameTest implements FabricClientGameTest
                                     SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException failure) {
                 throw new RuntimeException("测试数据库操作失败", failure);
             }

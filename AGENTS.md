@@ -33,13 +33,15 @@ JAVA_HOME=<Java25> ./gradlew :1.21.8:runServer        # 单节点专服调试
 
 ```bash
 ./gradlew :shared:test                              # 无 Minecraft 的纯业务测试
-./gradlew :26.2:test :26.2:runGameTest                # 平台单测 + 旧后端 GameTest
+./gradlew :26.2:test :26.2:legacyTest                 # 公共／Foundation + legacy 平台单测
+./gradlew :26.2:runGameTest                          # 旧后端 GameTest
 ./gradlew :26.2:runFoundationGameTest                 # 独立新后端 GameTest
 ./gradlew :26.2:runClientGameTest :26.2:runFoundationClientGameTest
 ```
 
-- 纯业务测试在 `shared/src/test/java`，不得加载 Minecraft/Fabric；平台测试在根 `src/test/java`，各节点生成后执行。需要注册表的测试用该节点 `Bootstrap.bootStrap()` 与版本化测试垫片。
-- GameTest 在 `src/gametest/java`。旧后端注册到 `src/gametest/resources/fabric.mod.json`，Foundation 注册到 `src/foundationtest/resources/fabric.mod.json`，缺依赖测试注册到 `src/optionaltest/resources/fabric.mod.json`；新类未注册不得当作已运行。
+- 纯业务测试在 `shared/src/test/java`，不得加载 Minecraft/Fabric；公共／Foundation 平台单测在根 `src/test/java`，legacy 专属单测在 `src/legacytest/java`，分别由 `test`／`legacyTest` 执行。需要注册表的测试用该节点 `Bootstrap.bootStrap()` 与版本化测试垫片。
+- 旧后端 GameTest 在 `src/gametest/java`，Foundation 在 `src/foundationtest/java`，缺依赖测试在 `src/optionaltest/java`，分别注册到对应源码组的 `resources/fabric.mod.json`；新类未注册不得当作已运行。
+- 双后端公共 GameTest 场景位于 `src/gametestcommon/java` 的 `gametest.common` 包，按 legacy／Foundation／optional 各自 test mod 输出复用；Foundation／optional run 不得依赖 `gametestClasses` 或其 class 输出。公共单测夹具位于 `src/testcommon/java`，legacy 专属单测位于 `src/legacytest/java` 并由独立 `legacyTest` 任务执行，合并计数时不得遗漏或重复。
 - Fabric 服务端 GameTest ID 同时包含类名与方法名；缺依赖过滤统一使用 `syncmaterial-optional-test:optional_*`，不能只按旧类名前缀漏掉新类。`metadata.filters` 必须覆盖全部已注册方法，并以运行日志的实际选择／完成数量验收。
 - 真实定时轮询场景必须限制验证查询频率，不能在加速 GameTest 中每 tick 查询数据库而饿死生产导入；bounded 窗口至少覆盖两个生产轮询间隔，不直接调用 ingest／decoder 冒充发现结果。
 - 数据库测试通过生产仓储创建 schema；迁移夹具使用明确的历史版本构建方式，不能手写影子 DDL 随意替代当前 schema。
@@ -71,8 +73,9 @@ SchematicFolderWatcher 监控 placements.json
 
 ```
 ModInitializer.onInitialize()
-  ├─ ModNetworkHandler.registerPayloadTypes()   ← 必须最先注册，否则客户端崩溃
-  └─ ModNetworkHandler.register()               ← 服务端 receiver 全进程只注册一次
+  ├─ NetworkPayloadTypes.register()               ← 必须最先注册，否则客户端崩溃
+  └─ NetworkLifecycle.register()                  ← 共享握手／断线全进程只注册一次
+      └─ LegacyNetworkAdapter.register() / FoundationNetworkAdapter.register()
 
 SyncMaterialClient.onInitializeClient()
   └─ ModNetworkHandlerClient.register()          ← 注册客户端 receiver
@@ -81,7 +84,7 @@ ServerLifecycleEvents.SERVER_STARTING
   └─ 安装该 MinecraftServer 的 legacy context / Foundation runtime
 ```
 
-PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER_STARTING`。服务端 receiver 不捕获可替换的全局 service；按请求的服务器捕获原上下文，排队后复核上下文及连接身份。
+PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER_STARTING`。公共握手与断线由 `NetworkLifecycle` 编排，legacy 业务 receiver 由 `LegacyNetworkAdapter` 装配；服务端 receiver 不捕获可替换的全局 service，按请求的服务器捕获原上下文，排队后复核上下文及连接身份。
 
 ### 网络包清单
 
@@ -101,12 +104,13 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 | KickFromMaterialC2SPacket | 按材料踢出玩家 |
 | PlayerListRequestC2SPacket | 请求玩家列表 |
 | TeamCommandC2SPacket | 项目／请求关联的团队管理动作（协议 4，含 UUID 目标） |
+| WarehouseContainerRequestC2SPacket | 旧取货订阅／关闭，请求仓库容器明细 |
+| ProjectViewCommandC2SPacket | 项目／全局 scope 视图生命周期与兴趣、协作命令（协议 5） |
 
 | S2C 包 | 用途 |
 |---|---|
 | HelloS2CPacket | 版本握手回应，含服务端协议版本与是否接受该客户端（**格式永久冻结**） |
 | MaterialStatsResponseS2CPacket | 材料清单响应 |
-| MaterialStatusS2CPacket | 材料状态（认领数 + 认领者） |
 | MaterialCatalogUpdateS2CPacket | Foundation 材料目录原地更新（协议 2） |
 | AreaInventorySnapshotS2CPacket | Foundation 权威去重库存与新鲜度（协议 3，绑定目录修订与库存序号） |
 | CollaborationStatusS2CPacket | 协作状态（含参与者列表） |
@@ -117,6 +121,8 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 | KickFromMaterialResponseS2CPacket | 踢出结果 |
 | PlayerListResponseS2CPacket | 玩家列表（名称 + 在线状态） |
 | TeamResponseS2CPacket | 关联管理结果／玩家目录及项目团队状态推送（协议 4） |
+| WarehouseContainerResponseS2CPacket | 旧取货订阅的仓库容器明细快照 |
+| ProjectViewS2CPacket | 项目／全局 scope 视图结果与 typed 权威快照（协议 5） |
 | WarehouseAreaResponseS2CPacket | 仓库区域线框（全局广播，含被引用仓库 ID） |
 
 ### 协议版本兼容（必读）

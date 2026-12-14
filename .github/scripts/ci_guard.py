@@ -264,7 +264,7 @@ def junit_totals(results: Path) -> tuple[int, int, int, int, int]:
 
 def unit_observation(results: Path) -> dict | None:
     total, failures, errors, skipped, files, parsed = scan_junit(results)
-    if not files or not parsed:
+    if not files or parsed != files or total <= 0:
         return None
     return {
         "tests": total,
@@ -275,12 +275,36 @@ def unit_observation(results: Path) -> dict | None:
     }
 
 
+def combined_unit_observation(primary_results: Path, legacy_results: Path) -> dict | None:
+    primary = unit_observation(primary_results)
+    legacy = unit_observation(legacy_results)
+    if primary is None or legacy is None or primary["tests"] <= 0 or legacy["tests"] <= 0:
+        return None
+    return {
+        key: primary[key] + legacy[key]
+        for key in ("tests", "failures", "errors", "skipped", "files")
+    }
+
+
+def platform_unit_observation(build: Path) -> dict | None:
+    return combined_unit_observation(build / "test-results/test",
+                                     build / "test-results/legacyTest")
+
+
 def command_unit(args: argparse.Namespace) -> None:
     results = Path(args.results)
-    observation = unit_observation(results)
+    legacy_results = getattr(args, "legacy_results", None)
+    if args.suite == "platform" or legacy_results:
+        legacy_results = Path(legacy_results) if legacy_results else results.parent / "legacyTest"
+        observation = combined_unit_observation(results, legacy_results)
+    else:
+        observation = unit_observation(results)
     label = args.suite + (f" {args.node}" if args.node else "")
     if observation is None:
-        problem = "结果文件无法解析" if any(results.glob("*.xml")) else "未找到 JUnit 结果"
+        if args.suite == "platform" or legacy_results:
+            problem = "test / legacyTest 结果缺失、为空或无法完整解析"
+        else:
+            problem = "结果文件无法解析或为空" if any(results.glob("*.xml")) else "未找到 JUnit 结果"
         note(f"- 单元测试（{label}）: {problem}（实质判定由 verify_multiversion unit scope 负责）")
         return
     note(f"- 单元测试（{label}）: {observation['tests']} 个，失败 {observation['failures']}，"
@@ -537,7 +561,7 @@ def build_snapshot(root: Path, suite: str, node: str | None) -> dict:
         snapshot["jar"] = jar_observation(select_jar(base / "libs", exact, "shared-*.jar"))
     elif suite == "platform":
         base = root / "versions" / str(node) / "build"
-        snapshot["unit"] = unit_observation(base / "test-results" / "test")
+        snapshot["unit"] = platform_unit_observation(base)
         snapshot["server"] = {
             backend: server_observation(root / ".runs" / str(node) / f"{backend}-server")
             for backend in SERVER_BACKENDS
@@ -589,7 +613,7 @@ def command_aggregates(args: argparse.Namespace) -> None:
                 ":shared:build", ":shared:check", ":shared:test"]
     for node in nodes:
         required.extend(f":{node}:{task}" for task in (
-            "build", "test", "spotbugsMain", "checkPlatform",
+            "build", "test", "legacytestClasses", "legacyTest", "spotbugsMain", "checkPlatform",
             "runGameTest", "runFoundationGameTest",
             "runClientGameTest", "runFoundationClientGameTest",
             "runOptionalGameTest", "runOptionalFoundationGameTest",
@@ -1216,6 +1240,7 @@ def build_parser() -> argparse.ArgumentParser:
     unit.add_argument("--suite", required=True)
     unit.add_argument("--node")
     unit.add_argument("--results", required=True)
+    unit.add_argument("--legacy-results", help="平台 legacyTest 结果；提供后要求两个任务均非空再合并")
     unit.set_defaults(func=command_unit)
 
     server = sub.add_parser("server", help="汇总服务端 GameTest 通过数")

@@ -215,11 +215,11 @@ jobs:
       # 编译失败不再重复启动游戏；编译成功后，单测或某个后端失败仍不阻断其他后端。
       - name: Compile platform sources
         id: platform_compile
-        run: ./gradlew :${{ matrix.node }}:clean :${{ matrix.node }}:classes :${{ matrix.node }}:gametestClasses :${{ matrix.node }}:foundationtestClasses :${{ matrix.node }}:optionaltestClasses --no-build-cache --stacktrace
+        run: ./gradlew :${{ matrix.node }}:clean :${{ matrix.node }}:classes :${{ matrix.node }}:testClasses :${{ matrix.node }}:legacytestClasses :${{ matrix.node }}:gametestClasses :${{ matrix.node }}:foundationtestClasses :${{ matrix.node }}:optionaltestClasses --no-build-cache --stacktrace
 
       - name: Build, unit tests and SpotBugs
         id: platform_build
-        run: ./gradlew :${{ matrix.node }}:build :${{ matrix.node }}:spotbugsMain :${{ matrix.node }}:test --no-build-cache --stacktrace
+        run: ./gradlew :${{ matrix.node }}:build :${{ matrix.node }}:spotbugsMain :${{ matrix.node }}:test :${{ matrix.node }}:legacyTest --continue --no-build-cache --stacktrace
 
       # 四个服务端回归分开执行，任一失败后仍尝试其余后端，避免一条失败掩盖其它缺口。
       - name: Legacy server GameTest
@@ -264,6 +264,7 @@ jobs:
           set -o pipefail
           python3 -I .github/scripts/ci_guard.py unit --suite platform --node "${{ matrix.node }}" \
             --results "versions/${{ matrix.node }}/build/test-results/test" \
+            --legacy-results "versions/${{ matrix.node }}/build/test-results/legacyTest" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Server GameTest summary

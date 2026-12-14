@@ -10,8 +10,8 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerCon
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
@@ -144,7 +144,7 @@ public class InventorySyncClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

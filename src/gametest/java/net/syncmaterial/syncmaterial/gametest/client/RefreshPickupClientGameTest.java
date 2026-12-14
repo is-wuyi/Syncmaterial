@@ -7,8 +7,8 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.PickupModeState;
@@ -56,7 +56,7 @@ public class RefreshPickupClientGameTest implements FabricClientGameTest {
 
             // 预置一个备货区（刷新链路需要至少一个区域才走成功分支）
             int areaId = server.computeOnServer(s ->
-                SyncMaterial.getServerStagingAreaManager()
+                LegacyDatabaseFixture.staging()
                     .addStagingArea(schematicId, "minecraft:overworld", "Refresh Area",
                         0, 64, 0, 10, 70, 10));
 
@@ -123,7 +123,7 @@ public class RefreshPickupClientGameTest implements FabricClientGameTest {
 
             // 清理
             server.computeOnServer(s -> {
-                SyncMaterial.getServerStagingAreaManager().removeStagingArea(areaId, schematicId);
+                LegacyDatabaseFixture.staging().removeStagingArea(areaId, schematicId);
                 return null;
             });
             onDatabase(server, db -> {
@@ -159,7 +159,7 @@ public class RefreshPickupClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (Exception e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

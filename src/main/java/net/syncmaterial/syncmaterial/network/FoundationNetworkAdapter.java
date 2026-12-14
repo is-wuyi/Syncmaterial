@@ -171,7 +171,7 @@ public final class FoundationNetworkAdapter {
     }
 
     static boolean allowed(ServerPlayer player, String projectId) {
-        return ModNetworkHandler.validateHandshakedPlayer(player) && ModNetworkHandler.validateSchematicId(projectId);
+        return NetworkValidation.validateHandshakedPlayer(player) && NetworkValidation.validateSchematicId(projectId);
     }
 
     private static PlayerIdentity identity(ServerPlayer player) {

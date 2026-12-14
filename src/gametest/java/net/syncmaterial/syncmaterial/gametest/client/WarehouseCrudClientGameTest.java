@@ -15,9 +15,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.gui.GuiWarehouseEditor;
 import net.syncmaterial.syncmaterial.client.gui.GuiWarehouseManager;
 import net.syncmaterial.syncmaterial.client.gui.WarehouseEntry;
@@ -76,7 +76,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
 
             // 服务端必须真的建了这个仓库
             var serverWarehouse = server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 if (manager == null) return null;
                 return manager.getAllWarehouses().stream()
                     .filter(w -> w.id() == warehouseId)
@@ -108,7 +108,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
             ctx.waitTicks(10);
 
             String serverName = server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 if (manager == null) return null;
                 return manager.getAllWarehouses().stream()
                     .filter(w -> w.id() == warehouseId)
@@ -186,7 +186,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
             ctx.waitTicks(10);
 
             boolean referenced = server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 return manager != null && manager.getWarehousesForSchematic(schematicId).stream()
                     .anyMatch(w -> w.id() == warehouseId);
             });
@@ -212,7 +212,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
             ctx.waitTicks(10);
 
             boolean stillReferenced = server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 return manager != null && manager.getWarehousesForSchematic(schematicId).stream()
                     .anyMatch(w -> w.id() == warehouseId);
             });
@@ -240,7 +240,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
                 }
                 chest.setItem(0, new ItemStack(Items.STONE, 64));
                 chest.setChanged();
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 if (manager == null) return false;
                 manager.rescanWarehouseAndMarkChunks(warehouseId);
                 // 与真实区块加载钩子同一路径：仓库未初始化时项目视图会拒绝发布容器明细
@@ -267,7 +267,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
             ctx.runOnClient(client -> ClientPlayNetworking.send(new StagingAreaConfigC2SPacket(
                 schematicId, "ADD_WAREHOUSE_REF", warehouseId, Optional.empty())));
             boolean legacyAddReferenced = waitForCondition(ctx, () -> server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 return manager != null && manager.getWarehousesForSchematic(schematicId).stream()
                     .anyMatch(w -> w.id() == warehouseId);
             }));
@@ -305,7 +305,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
                 throw new AssertionError("旧协议 REMOVE_WAREHOUSE_REF 后项目权威 refs/warehouse 快照未清空");
             }
             boolean legacyRemoveReferenced = waitForCondition(ctx, () -> server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 return manager != null && manager.getWarehousesForSchematic(schematicId).stream()
                     .noneMatch(w -> w.id() == warehouseId);
             }));
@@ -332,7 +332,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
             ctx.waitTicks(10);
 
             boolean deleted = server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 return manager == null || manager.getAllWarehouses().stream()
                     .noneMatch(w -> w.id() == warehouseId);
             });
@@ -342,7 +342,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
 
             // 级联：引用也必须消失
             boolean cascadeClean = server.computeOnServer(instance -> {
-                var manager = SyncMaterial.getServerStagingAreaManager();
+                var manager = LegacyDatabaseFixture.staging();
                 return manager == null || manager.getSchematicsReferencingWarehouse(warehouseId).isEmpty();
             });
             if (!cascadeClean) {
@@ -434,7 +434,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
 
     private Coords serverWarehouseCoords(TestDedicatedServerContext server, int warehouseId) {
         return server.computeOnServer(instance -> {
-            var manager = SyncMaterial.getServerStagingAreaManager();
+            var manager = LegacyDatabaseFixture.staging();
             if (manager == null) return null;
             return manager.getAllWarehouses().stream()
                 .filter(w -> w.id() == warehouseId)
@@ -467,7 +467,7 @@ public class WarehouseCrudClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

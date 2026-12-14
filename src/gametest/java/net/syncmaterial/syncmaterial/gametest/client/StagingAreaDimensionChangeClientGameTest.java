@@ -6,7 +6,8 @@ import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
+import net.syncmaterial.syncmaterial.gametest.common.StagingAreaDimensionScenario;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
 /**
@@ -65,7 +66,7 @@ public final class StagingAreaDimensionChangeClientGameTest implements FabricCli
         private <T> T onDatabase(TestDedicatedServerContext server, SqlFunction<SchematicDatabase, T> action) {
             return server.computeOnServer(instance -> {
                 try {
-                    return action.apply(SyncMaterial.getSharedDatabase());
+                    return action.apply(LegacyDatabaseFixture.database());
                 } catch (SQLException failure) {
                     throw new RuntimeException("测试数据库操作失败", failure);
                 }

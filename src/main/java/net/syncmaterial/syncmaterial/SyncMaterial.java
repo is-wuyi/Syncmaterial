@@ -5,13 +5,14 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.syncmaterial.syncmaterial.adapter.fabric.ServerEventAdapter;
 import net.syncmaterial.syncmaterial.adapter.minecraft.FoundationAreaEvents;
+import net.syncmaterial.syncmaterial.adapter.minecraft.LegacyContainerEvents;
 import net.syncmaterial.syncmaterial.adapter.minecraft.MinecraftAreaSnapshotSource;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.syncmaterial.syncmaterial.api.MaterialStatisticsEngine;
 import net.syncmaterial.syncmaterial.engine.LitematicaParser;
-import net.syncmaterial.syncmaterial.network.ModNetworkHandler;
+import net.syncmaterial.syncmaterial.network.NetworkLifecycle;
+import net.syncmaterial.syncmaterial.network.NetworkPayloadTypes;
 import net.syncmaterial.syncmaterial.server.CollaborationManager;
 import net.syncmaterial.syncmaterial.server.DatabaseQueryService;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
@@ -27,16 +28,16 @@ public class SyncMaterial implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        NetworkPayloadTypes.register();
         LOGGER.info("SyncMaterial 初始化中...");
 
-        ModNetworkHandler.registerPayloadTypes();
+        NetworkLifecycle.register();
         net.syncmaterial.syncmaterial.server.ingest.SyncmaticaServerContextLifecycle.register();
         if (net.syncmaterial.syncmaterial.server.runtime.BackendMode.isFoundationEnabled()) {
             registerFoundationRuntime();
             return;
         }
 
-        ModNetworkHandler.register();
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
             try {
                 LegacyServerContext context = LegacyServerContext.open(server,
@@ -59,21 +60,14 @@ public class SyncMaterial implements ModInitializer {
             LegacyServerContext context = LegacyServerRegistry.get(server);
             if (context != null) context.tick();
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            ModNetworkHandler.onPlayerDisconnect(handler.player);
-        });
         ServerLifecycleEvents.SERVER_STOPPING.register(LegacyServerRegistry::stop);
         ServerLifecycleEvents.SERVER_STOPPED.register(LegacyServerRegistry::close);
-        ServerEventAdapter.onChunkLoaded((world, chunk) -> {
-            LegacyServerContext context = LegacyServerRegistry.get(world.getServer());
-            if (context != null) context.execute(() -> context.staging().scanChunkForContainerAreas(chunk, world));
-        });
+        ServerEventAdapter.onChunkLoaded(LegacyContainerEvents::chunkLoaded);
 
         LOGGER.info("SyncMaterial 初始化完成！");
     }
 
     private void registerFoundationRuntime() {
-        ModNetworkHandler.register();
         ServerEventAdapter.onChunkLoaded(FoundationAreaEvents::chunkLoaded);
         ServerEventAdapter.onChunkUnloaded(FoundationAreaEvents::chunkUnloaded);
         ServerTickEvents.END_SERVER_TICK.register(FoundationAreaEvents::drain);
@@ -117,9 +111,6 @@ public class SyncMaterial implements ModInitializer {
                 net.syncmaterial.syncmaterial.network.FoundationTeamNetworkAdapter.tick(server, runtime);
             }
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            ModNetworkHandler.onPlayerDisconnect(handler.player);
-        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             net.syncmaterial.syncmaterial.network.ProtocolHandshake.clear(server);
             FoundationAreaEvents.clear(server);
@@ -130,45 +121,38 @@ public class SyncMaterial implements ModInitializer {
     }
 
     /**
-     * 获取材料统计引擎的公开 API。
+     * legacy 兼容 API：获取唯一开放旧上下文中的材料统计引擎；无此类上下文时返回 null。
      */
     public static MaterialStatisticsEngine getStatisticsEngine() {
         LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
         return context == null ? null : context.engine();
     }
 
+    /** legacy 兼容 API：获取唯一开放旧上下文中的备货区管理器；无此类上下文时返回 null。 */
     public static StagingAreaManager getServerStagingAreaManager() {
         LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
         return context == null ? null : context.staging();
     }
 
-    /**
-     * 获取共享数据库实例。
-     */
+    /** legacy 兼容 API：获取唯一开放旧上下文中的数据库；无此类上下文时返回 null。 */
     public static SchematicDatabase getSharedDatabase() {
         LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
         return context == null ? null : context.database();
     }
 
-    /**
-     * 获取共享数据库查询服务实例。
-     */
+    /** legacy 兼容 API：获取唯一开放旧上下文中的查询服务；无此类上下文时返回 null。 */
     public static DatabaseQueryService getSharedQueryService() {
         LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
         return context == null ? null : context.queryService();
     }
 
-    /**
-     * 获取共享协作管理器实例。
-     */
+    /** legacy 兼容 API：获取唯一开放旧上下文中的协作管理器；无此类上下文时返回 null。 */
     public static CollaborationManager getSharedCollaborationManager() {
         LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
         return context == null ? null : context.collaboration();
     }
 
-    /**
-     * 获取共享解析器实例。
-     */
+    /** legacy 兼容 API：获取唯一开放旧上下文中的解析器；无此类上下文时返回 null。 */
     public static LitematicaParser getSharedParser() {
         LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
         return context == null ? null : context.parser();

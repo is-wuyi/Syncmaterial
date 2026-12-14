@@ -5,9 +5,9 @@ import java.sql.SQLException;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.minecraft.core.BlockPos;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.compat.McCompat;
-import net.syncmaterial.syncmaterial.gametest.CarriedItemHudHighlightScenario;
+import net.syncmaterial.syncmaterial.gametest.common.CarriedItemHudHighlightScenario;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
 /**
@@ -46,7 +46,7 @@ public class CarriedItemHudHighlightClientGameTest extends CarriedItemHudHighlig
         });
         BlockPos chestPos = placeChestWithStone(server);
         int warehouseId = server.computeOnServer(instance -> {
-            var manager = SyncMaterial.getServerStagingAreaManager();
+            var manager = LegacyDatabaseFixture.staging();
             var level = instance.getPlayerList().getPlayerByName("Player0").level();
             int warehouse = manager.addWarehouse("Carried item warehouse",
                     McCompat.dimensionId(level),
@@ -67,7 +67,7 @@ public class CarriedItemHudHighlightClientGameTest extends CarriedItemHudHighlig
     @Override
     protected void cleanupFixture(TestDedicatedServerContext server, Fixture fixture) {
         server.computeOnServer(instance -> {
-            SyncMaterial.getServerStagingAreaManager().deleteWarehouse(fixture.warehouseId());
+            LegacyDatabaseFixture.staging().deleteWarehouse(fixture.warehouseId());
             return null;
         });
         onDatabase(server, database -> {
@@ -83,7 +83,7 @@ public class CarriedItemHudHighlightClientGameTest extends CarriedItemHudHighlig
                                     SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException failure) {
                 throw new RuntimeException("测试数据库操作失败", failure);
             }

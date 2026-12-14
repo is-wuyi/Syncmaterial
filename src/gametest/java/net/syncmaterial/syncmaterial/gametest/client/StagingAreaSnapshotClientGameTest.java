@@ -4,6 +4,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
@@ -24,7 +25,7 @@ public class StagingAreaSnapshotClientGameTest implements FabricClientGameTest {
             ctx.waitFor(client -> ClientProtocolState.isUsable());
             server.runOnServer(instance -> {
                 try {
-                    net.syncmaterial.syncmaterial.SyncMaterial.getSharedDatabase().executeUpdate(
+                    net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture.database().executeUpdate(
                             "INSERT INTO schematics (id, name, file_path, uploaded_by) VALUES (?, ?, ?, ?)",
                             project, "Area snapshot", "/area-snapshot.litematic", "Player0");
                 } catch (java.sql.SQLException failure) {
@@ -38,7 +39,7 @@ public class StagingAreaSnapshotClientGameTest implements FabricClientGameTest {
                     view.isAcceptedView(view.viewToken(scope))).orElse(false));
 
             int[] ids = server.computeOnServer(instance -> {
-                var manager = net.syncmaterial.syncmaterial.SyncMaterial.getServerStagingAreaManager();
+                var manager = net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture.staging();
                 int oldId = manager.addStagingArea(project, "minecraft:overworld", "Old name",
                         4, 64, 4, 5, 65, 5);
                 int deletedId = manager.addStagingArea(project, "minecraft:overworld", "Deleted",
@@ -57,7 +58,7 @@ public class StagingAreaSnapshotClientGameTest implements FabricClientGameTest {
             }
 
             server.runOnServer(instance -> {
-                var manager = net.syncmaterial.syncmaterial.SyncMaterial.getServerStagingAreaManager();
+                var manager = net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture.staging();
                 manager.updateStagingArea(ids[0], project, "Renamed", 20, 64, 20, 21, 65, 21);
                 manager.removeStagingArea(ids[1], project);
                 manager.updateStagingArea(ids[2], project, "Unchanged", 24, 64, 24, 25, 65, 25);

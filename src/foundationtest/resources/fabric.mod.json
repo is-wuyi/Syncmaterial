@@ -5,7 +5,7 @@
   "name": "SyncMaterial Foundation GameTest",
   "environment": "*",
   "languageAdapters": {
-    "syncmaterial-foundation-test-report": "net.syncmaterial.syncmaterial.gametest.ClientTestReportingAdapter"
+    "syncmaterial-foundation-test-report": "net.syncmaterial.syncmaterial.gametest.common.ClientTestReportingAdapter"
   },
   "entrypoints": {
     "fabric-gametest": [
@@ -88,6 +88,10 @@
       {
         "adapter": "syncmaterial-foundation-test-report",
         "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationSyncmaticaEventsClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationProductionUiClientGameTest"
       }
     ]
   },

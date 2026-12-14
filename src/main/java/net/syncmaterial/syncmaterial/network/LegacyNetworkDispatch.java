@@ -3,7 +3,6 @@ package net.syncmaterial.syncmaterial.network;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
@@ -79,21 +78,6 @@ final class LegacyNetworkDispatch {
     }
 
     static MinecraftServer serverOf(ServerPlayer player) {
-        if (player == null) {
-            return null;
-        }
-        ServerLevel level = player.level();
-        //? if >=26.2 {
-        if (level == null) {
-            return null;
-        }
-        //?}
-        MinecraftServer server = level.getServer();
-        //? if >=26.2 {
-        if (server == null) {
-            return null;
-        }
-        //?}
-        return server;
+        return ServerIdentity.serverOf(player);
     }
 }

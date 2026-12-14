@@ -110,6 +110,7 @@ tasks.withType(Test).configureEach {
 }
 test.finalizedBy jacocoTestReport
 jacocoTestReport {
+    executionData(tasks.withType(Test))
     reports {
         xml.required = true
         html.required = true
@@ -141,19 +142,52 @@ spotbugsMain {
         html.required = true
     }
 }
-tasks.matching { it.name in ['spotbugsTest', 'spotbugsGametest', 'spotbugsFoundationtest', 'spotbugsOptionaltest'] }.configureEach {
+tasks.matching { it.name in ['spotbugsTest', 'spotbugsLegacytest', 'spotbugsGametest', 'spotbugsFoundationtest', 'spotbugsOptionaltest'] }.configureEach {
     enabled = false
 }
 
 sourceSets {
+    test {
+        java.srcDirs = [file('src/test/java'), file('src/testcommon/java')]
+    }
+    legacytest {
+        java.srcDirs = [file('src/legacytest/java'), file('src/testcommon/java')]
+    }
     optionaltest {
-        java.srcDirs = []
-        resources.srcDirs = [rootProject.file('src/optionaltest/resources')]
+        java.srcDirs = [file('src/optionaltest/java'), file('src/gametestcommon/java')]
+        resources.srcDirs = [file('src/optionaltest/resources')]
     }
     foundationtest {
-        java.srcDirs = []
-        resources.srcDirs = [rootProject.file('src/foundationtest/resources')]
+        java.srcDirs = [file('src/foundationtest/java'), file('src/gametestcommon/java')]
+        resources.srcDirs = [file('src/foundationtest/resources')]
     }
+}
+
+configurations {
+    legacytestImplementation.extendsFrom testImplementation
+    legacytestRuntimeOnly.extendsFrom testRuntimeOnly
+}
+
+[sourceSets.foundationtest, sourceSets.optionaltest].each { testSources ->
+    testSources.compileClasspath = sourceSets.main.output + sourceSets.main.compileClasspath +
+            configurations.getByName("${testSources.name}CompileClasspath")
+    testSources.runtimeClasspath = testSources.output + sourceSets.main.runtimeClasspath + sourceSets.main.compileClasspath +
+            configurations.getByName("${testSources.name}RuntimeClasspath")
+}
+sourceSets.legacytest.compileClasspath = sourceSets.main.output + sourceSets.main.compileClasspath +
+        configurations.legacytestCompileClasspath
+sourceSets.legacytest.runtimeClasspath = sourceSets.legacytest.output + sourceSets.main.runtimeClasspath +
+        sourceSets.main.compileClasspath + configurations.legacytestRuntimeClasspath
+
+def legacyTest = tasks.register('legacyTest', Test) {
+    group = 'verification'
+    description = 'Runs unit tests for the legacy backend.'
+    testClassesDirs = sourceSets.legacytest.output.classesDirs
+    classpath = sourceSets.legacytest.runtimeClasspath
+    finalizedBy tasks.named('jacocoTestReport')
+}
+tasks.named('check') {
+    dependsOn legacyTest
 }
 
 fabricApi {
@@ -165,6 +199,18 @@ fabricApi {
         eula = true
         clearRunDirectory = false
     }
+}
+sourceSets.gametest.java.srcDirs = [file('src/gametest/java'), file('src/gametestcommon/java')]
+// Stonecutter maps node-local source roots to the shared tree and generates each test layer.
+[sourceSets.test, sourceSets.legacytest, sourceSets.gametest,
+ sourceSets.foundationtest, sourceSets.optionaltest].each { testSources ->
+    stonecutter.tasks.configureSource(testSources)
+}
+configurations {
+    foundationtestImplementation.extendsFrom gametestImplementation
+    foundationtestRuntimeOnly.extendsFrom gametestRuntimeOnly
+    optionaltestImplementation.extendsFrom gametestImplementation
+    optionaltestRuntimeOnly.extendsFrom gametestRuntimeOnly
 }
 
 tasks.withType(ProcessResources).configureEach {
@@ -183,7 +229,7 @@ afterEvaluate {
     def foundationResources = sourceSets.foundationtest.output.resourcesDir
     loom.runs.create('foundationGameTest') {
         inherit gameTestRun
-        source sourceSets.gametest
+        source sourceSets.foundationtest
         property 'syncmaterial.backend', 'foundation'
         property 'fabric-api.gametest', ''
         property 'fabric-api.gametest.filter', 'syncmaterial-foundation-test:foundation_*'
@@ -191,7 +237,7 @@ afterEvaluate {
     }
     loom.runs.create('foundationClientGameTest') {
         inherit clientGameTestRun
-        source sourceSets.gametest
+        source sourceSets.foundationtest
         property 'syncmaterial.backend', 'foundation'
         property 'fabric.client.gametest', ''
         property 'fabric.client.gametest.modid', 'syncmaterial-foundation-test'
@@ -204,7 +250,7 @@ afterEvaluate {
         'syncmaterial-shared' { sourceSet('main', project(':shared')) }
     }
     tasks.matching { it.name in ['runFoundationGameTest', 'runFoundationClientGameTest'] }.configureEach {
-        dependsOn tasks.named('gametestClasses'), tasks.named('foundationtestClasses')
+        dependsOn tasks.named('foundationtestClasses')
         classpath += files(foundationResources)
         doFirst {
             def directory = new File(runRoot, name == 'runFoundationClientGameTest' ? 'foundation-client' : 'foundation-server')
@@ -246,7 +292,7 @@ afterEvaluate {
     String optionalClassPathGroups = [
             sourceSets.main.output.files,
             sharedProject.sourceSets.main.output.files + [sharedJar],
-            sourceSets.gametest.output.classesDirs.files + [optionalResources]]
+            sourceSets.optionaltest.output.classesDirs.files + [optionalResources]]
             .collect { group -> group.collect { it.absolutePath }.join(File.pathSeparator) }
             .join(File.pathSeparator + File.pathSeparator)
     Map<String, List> optionalRuns = [
@@ -260,7 +306,7 @@ afterEvaluate {
         String directory = "optional-${foundation ? 'foundation' : 'legacy'}-${client ? 'client' : 'server'}"
         loom.runs.create(runName) {
             inherit client ? clientGameTestRun : gameTestRun
-            source sourceSets.gametest
+            source sourceSets.optionaltest
             property 'syncmaterial.backend', foundation ? 'foundation' : 'legacy'
             property 'fabric.debug.disableModIds', 'malilib,litematica,syncmatica,syncmaterial-test,syncmaterial-foundation-test'
             property 'fabric.classPathGroups', optionalClassPathGroups
@@ -279,7 +325,7 @@ afterEvaluate {
             delete new File(runRoot, directory)
         }
         tasks.named(taskName) {
-            dependsOn clearTask, tasks.named('gametestClasses'), tasks.named('optionaltestClasses'), tasks.named('generateDLIConfig')
+            dependsOn clearTask, tasks.named('optionaltestClasses'), tasks.named('generateDLIConfig')
             useArgFile.set(false)
             classpath += files(optionalResources)
             classpath = classpath.filter { candidate ->
@@ -312,7 +358,7 @@ afterEvaluate {
 }
 
 def verifyPlatform = tasks.register('verifyPlatform', Exec) {
-    dependsOn tasks.named('build'), tasks.named('spotbugsMain'), tasks.named('runGameTest'), tasks.named('runFoundationGameTest')
+    dependsOn tasks.named('build'), legacyTest, tasks.named('spotbugsMain'), tasks.named('runGameTest'), tasks.named('runFoundationGameTest')
     commandLine 'python3', '-I', rootProject.file('scripts/verify_multiversion.py').absolutePath,
             '--root', rootProject.projectDir.absolutePath, '--node', minecraft_version,
             '--scope', 'unit,server,package,spotbugs', '--strict'

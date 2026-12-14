@@ -5,7 +5,7 @@
   "name": "SyncMaterial GameTest",
   "environment": "*",
   "languageAdapters": {
-    "syncmaterial-test-report": "net.syncmaterial.syncmaterial.gametest.ClientTestReportingAdapter"
+    "syncmaterial-test-report": "net.syncmaterial.syncmaterial.gametest.common.ClientTestReportingAdapter"
   },
   "entrypoints": {
     "fabric-gametest": [

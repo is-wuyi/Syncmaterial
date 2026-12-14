@@ -11,7 +11,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.ProjectInterestLeases;
@@ -138,7 +138,7 @@ public class ActiveProjectBackgroundUpdateClientGameTest implements FabricClient
                 }
                 chest.setItem(0, new ItemStack(Items.DIRT, 10));
                 chest.setChanged();
-                return SyncMaterial.getServerStagingAreaManager().addStagingArea(
+                return LegacyDatabaseFixture.staging().addStagingArea(
                         PROJECT, McCompat.dimensionId(level), "Background area",
                         chestPos.getX() - 1, chestPos.getY() - 1, chestPos.getZ() - 1,
                         chestPos.getX() + 1, chestPos.getY() + 1, chestPos.getZ() + 1);
@@ -156,7 +156,7 @@ public class ActiveProjectBackgroundUpdateClientGameTest implements FabricClient
                         + ", missing=" + ctx.computeOnClient(client -> entry.getCountMissing()));
             }
             long serverStaging = server.computeOnServer(instance ->
-                    SyncMaterial.getServerStagingAreaManager()
+                    LegacyDatabaseFixture.staging()
                             .getStagingCountForMaterial(PROJECT, DIRT));
             if (serverStaging != 10) {
                 throw new AssertionError("服务端备货区计数应为 10，实际为 " + serverStaging);
@@ -169,7 +169,7 @@ public class ActiveProjectBackgroundUpdateClientGameTest implements FabricClient
             final int cleanupArea = areaId;
             if (cleanupArea > 0) {
                 server.computeOnServer(instance -> {
-                    SyncMaterial.getServerStagingAreaManager().removeStagingArea(cleanupArea, PROJECT);
+                    LegacyDatabaseFixture.staging().removeStagingArea(cleanupArea, PROJECT);
                     return null;
                 });
             }
@@ -265,7 +265,7 @@ public class ActiveProjectBackgroundUpdateClientGameTest implements FabricClient
                                     SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException failure) {
                 throw new RuntimeException("测试数据库操作失败", failure);
             }

@@ -10,22 +10,13 @@ import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket.AreaData
 import net.syncmaterial.syncmaterial.server.PlacementsUtil;
 import net.syncmaterial.syncmaterial.server.StagingAreaManager;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
-import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
-import net.syncmaterial.syncmaterial.server.runtime.BackendMode;
-import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ModNetworkHandler {
-    /**
-     * 接收器只注册一次。服务端上下文现在按 {@link MinecraftServer} 存放在
-     * {@link LegacyServerRegistry}，重进世界不需要也不能重装全局 receiver。
-     */
-    private static final AtomicBoolean RECEIVERS_REGISTERED = new AtomicBoolean();
 
     /** 广播入口：只发给仍属于原始上下文且完成握手的连接。 */
     public static void sendToPlayers(LegacyServerContext owner, Set<ServerPlayer> players, CustomPacketPayload packet) {
@@ -40,200 +31,30 @@ public class ModNetworkHandler {
         }
     }
 
-    /**
-     * 注册所有 PayloadType（必须在客户端和服务器初始化之前调用）。
-     * 客户端注册 receiver 时需要这些类型已经存在。
-     */
+    /** 兼容旧初始化入口；实际类型表由双后端公共组件持有。 */
     public static void registerPayloadTypes() {
-        // C2S (客户端到服务端)
-        PayloadRegistrar.c2s(HelloC2SPacket.ID, HelloC2SPacket.CODEC);
-        PayloadRegistrar.c2s(MaterialStatsRequestC2SPacket.ID, MaterialStatsRequestC2SPacket.CODEC);
-        PayloadRegistrar.c2s(JoinCollaborationC2SPacket.ID, JoinCollaborationC2SPacket.CODEC);
-        PayloadRegistrar.c2s(LeaveCollaborationC2SPacket.ID, LeaveCollaborationC2SPacket.CODEC);
-        PayloadRegistrar.c2s(InventoryUpdateC2SPacket.ID, InventoryUpdateC2SPacket.CODEC);
-        PayloadRegistrar.c2s(QueryMaterialStatusC2SPacket.ID, QueryMaterialStatusC2SPacket.CODEC);
-        PayloadRegistrar.c2s(StagingAreaConfigC2SPacket.ID, StagingAreaConfigC2SPacket.CODEC);
-        PayloadRegistrar.c2s(RescanStagingAreaC2SPacket.ID, RescanStagingAreaC2SPacket.CODEC);
-        // Phase 4
-        PayloadRegistrar.c2s(OwnerActionC2SPacket.ID, OwnerActionC2SPacket.CODEC);
-        PayloadRegistrar.c2s(BatchAssignC2SPacket.ID, BatchAssignC2SPacket.CODEC);
-        PayloadRegistrar.c2s(KickFromMaterialC2SPacket.ID, KickFromMaterialC2SPacket.CODEC);
-        PayloadRegistrar.c2s(PlayerListRequestC2SPacket.ID, PlayerListRequestC2SPacket.CODEC);
-        PayloadRegistrar.c2s(TeamCommandC2SPacket.ID, TeamCommandC2SPacket.CODEC);
-        PayloadRegistrar.c2s(ProjectViewCommandC2SPacket.ID, ProjectViewCommandC2SPacket.CODEC);
-        PayloadRegistrar.c2s(MaterialListCloseC2SPacket.ID, MaterialListCloseC2SPacket.CODEC);
-        // Phase 5
-        PayloadRegistrar.c2s(WarehouseContainerRequestC2SPacket.ID, WarehouseContainerRequestC2SPacket.CODEC);
-
-        // S2C (服务端到客户端)
-        PayloadRegistrar.s2c(HelloS2CPacket.ID, HelloS2CPacket.CODEC);
-        PayloadRegistrar.s2c(MaterialStatsResponseS2CPacket.ID, MaterialStatsResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(MaterialCatalogUpdateS2CPacket.ID, MaterialCatalogUpdateS2CPacket.CODEC);
-        PayloadRegistrar.s2c(AreaInventorySnapshotS2CPacket.ID, AreaInventorySnapshotS2CPacket.CODEC);
-        PayloadRegistrar.s2c(CollaborationStatusS2CPacket.ID, CollaborationStatusS2CPacket.CODEC);
-        PayloadRegistrar.s2c(StagingAreaConfigResponseS2CPacket.ID, StagingAreaConfigResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(RescanStagingAreaResponseS2CPacket.ID, RescanStagingAreaResponseS2CPacket.CODEC);
-        // Phase 4
-        PayloadRegistrar.s2c(OwnerActionResponseS2CPacket.ID, OwnerActionResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(BatchAssignResponseS2CPacket.ID, BatchAssignResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(KickFromMaterialResponseS2CPacket.ID, KickFromMaterialResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(PlayerListResponseS2CPacket.ID, PlayerListResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(TeamResponseS2CPacket.ID, TeamResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(ProjectViewS2CPacket.ID, ProjectViewS2CPacket.CODEC);
-        // Phase 5
-        PayloadRegistrar.s2c(WarehouseContainerResponseS2CPacket.ID, WarehouseContainerResponseS2CPacket.CODEC);
-        PayloadRegistrar.s2c(WarehouseAreaResponseS2CPacket.ID, WarehouseAreaResponseS2CPacket.CODEC);
+        NetworkPayloadTypes.register();
     }
 
-    /** 握手记录只能落在准入时捕获的 server 后端，后端缺失时不回退。 */
-    private static void registerHandshakeReceiver() {
-        ServerPlayNetworking.registerGlobalReceiver(HelloC2SPacket.ID, ModNetworkHandler::handleHello);
-
-        SyncMaterial.LOGGER.info("版本握手接收器已注册，服务端协议版本 {}（mod 版本 {}）",
-                ProtocolVersion.CURRENT, SyncMaterial.getModVersion());
-    }
-
-    /** 包私有便于握手生命周期测试。 */
+    /** 包私有兼容入口；握手生命周期由公共组件持有。 */
     static void handleHello(HelloC2SPacket payload, ServerPlayNetworking.Context context) {
-        ServerPlayer player = context.player();
-        MinecraftServer server = context.server();
-        if (!validatePlayer(player) || server == null) return;
-
-        // 先捕获该 server 当前的后端；Foundation 缺 runtime 时不回退 legacy。
-        var registeredRuntime = ServerRuntimeRegistry.get(server);
-        var runtime = registeredRuntime != null && registeredRuntime.isOpen() ? registeredRuntime : null;
-        LegacyServerContext owner = LegacyServerRegistry.get(server);
-        if (runtime == null && (BackendMode.isFoundationEnabled() || owner == null)) {
-            return;
-        }
-        if (!isConnectedTo(server, player)) {
-            return;
-        }
-
-        var connection = player.connection;
-        server.execute(() -> {
-            if (player.connection != connection) return;
-
-            if (runtime != null) {
-                if (ServerRuntimeRegistry.get(server) != runtime
-                        || !runtime.isOpen()
-                        || !isConnectedTo(server, player)) {
-                    return;
-                }
-                boolean accepted = ProtocolHandshake.recordHandshake(
-                        server, player, payload.protocolVersion(), payload.modVersion());
-                ServerPlayNetworking.send(player, new HelloS2CPacket(
-                        ProtocolVersion.CURRENT, SyncMaterial.getModVersion(), accepted));
-                if (accepted) {
-                    runtime.connected(player.getUUID(), connection);
-                    FoundationNetworkAdapter.sendInitialData(server, player);
-                }
-                return;
-            }
-
-            // 原上下文必须仍是该 server 的登记上下文，且玩家仍持有原始连接。
-            if (LegacyServerRegistry.get(server) != owner
-                    || !owner.isOpen()
-                    || !owner.isConnected(player)) {
-                return;
-            }
-
-            boolean accepted = ProtocolHandshake.recordHandshake(
-                    server, player, payload.protocolVersion(), payload.modVersion());
-            ServerPlayNetworking.send(player, new HelloS2CPacket(
-                    ProtocolVersion.CURRENT, SyncMaterial.getModVersion(), accepted));
-            if (accepted) {
-                sendInitialData(owner, player);
-            }
-        });
-    }
-
-    private static boolean isConnectedTo(MinecraftServer server, ServerPlayer player) {
-        if (server == null || player == null || player.connection == null) {
-            return false;
-        }
-        if (LegacyNetworkDispatch.serverOf(player) != server) {
-            return false;
-        }
-        var playerList = server.getPlayerList();
-        return playerList != null && playerList.getPlayer(player.getUUID()) == player;
-    }
-
-    /**
-     * 握手通过后向该玩家推送初始数据：各原理图的备货区，以及全局仓库区域。
-     * 仅在确认对端装了本 mod 且版本兼容后调用。
-     */
-    private static void sendInitialData(LegacyServerContext owner, ServerPlayer player) {
-        StagingAreaManager manager = owner.staging();
-        if (manager == null || !owner.isConnected(player)) return;
-
-        try {
-            for (var entry : owner.placementNames().entrySet()) {
-                String schematicId = entry.getKey();
-                var areas = manager.getStagingAreas(schematicId);
-                if (areas.isEmpty()) continue;
-
-                ServerPlayNetworking.send(player, new StagingAreaConfigResponseS2CPacket(
-                        "LIST", schematicId, lookupSchematicName(owner, schematicId), true, "",
-                        StagingAreaManager.buildAreaInfos(areas)));
-            }
-
-            // 仓库是全局资源，与原理图无关，单独推送一次供线框渲染
-            sendWarehouseAreasTo(owner, player);
-        } catch (Exception e) {
-            SyncMaterial.LOGGER.error("握手后推送初始数据失败", e);
-        }
-    }
-
-    private static String lookupSchematicName(LegacyServerContext owner, String schematicId) {
-        var database = owner.database();
-        if (database == null) return "";
-
-        try (var rs = database.executeQuery("SELECT name FROM schematics WHERE id = ?", schematicId)) {
-            if (rs.next()) {
-                String name = rs.getString("name");
-                return name != null ? name : "";
-            }
-        } catch (Exception ignored) {
-            // 名称仅用于界面展示，取不到就留空，不影响备货区数据本身
-        }
-        return "";
+        NetworkLifecycle.handleHello(payload, context);
     }
 
     static boolean validateSchematicId(String schematicId) {
-        if (schematicId == null || schematicId.isBlank()) {
-            SyncMaterial.LOGGER.warn("收到无效的 schematicId (null/blank)");
-            return false;
-        }
-        if (schematicId.length() > 100) {
-            SyncMaterial.LOGGER.warn("收到过长的 schematicId: {} 字符", schematicId.length());
-            return false;
-        }
-        return true;
+        return NetworkValidation.validateSchematicId(schematicId);
     }
 
     static boolean validateMaterialId(int materialId) {
-        if (materialId <= 0) {
-            SyncMaterial.LOGGER.warn("收到无效的 materialId: {}", materialId);
-            return false;
-        }
-        return true;
+        return NetworkValidation.validateMaterialId(materialId);
     }
 
     static boolean validateCount(int count) {
-        if (count < 0) {
-            SyncMaterial.LOGGER.warn("收到无效的 count: {}", count);
-            return false;
-        }
-        return true;
+        return NetworkValidation.validateCount(count);
     }
 
     static boolean validatePlayer(ServerPlayer player) {
-        if (player == null) {
-            SyncMaterial.LOGGER.warn("收到来自 null player 的网络包");
-            return false;
-        }
-        return true;
+        return NetworkValidation.validatePlayer(player);
     }
 
     /**
@@ -246,23 +67,11 @@ public class ModNetworkHandler {
      * 握手包本身不走这里，否则永远无法完成第一次握手。
      */
     static boolean validateHandshakedPlayer(ServerPlayer player) {
-        if (!validatePlayer(player)) {
-            return false;
-        }
-        if (!ProtocolHandshake.hasHandshaked(player)) {
-            SyncMaterial.LOGGER.warn("拒绝处理来自未完成版本握手的玩家 {} 的业务包", player.getName().getString());
-            return false;
-        }
-        return true;
+        return NetworkValidation.validateHandshakedPlayer(player);
     }
 
     static boolean validateStagingAction(String action) {
-        return action != null && (action.equals("LIST") || action.equals("ADD") || action.equals("RENAME")
-            || action.equals("DELETE") || action.equals("UPDATE") || action.equals("CLEAR")
-            || action.equals("LIST_WAREHOUSES") || action.equals("ADD_WAREHOUSE")
-            || action.equals("UPDATE_WAREHOUSE") || action.equals("DELETE_WAREHOUSE")
-            || action.equals("ADD_WAREHOUSE_REF") || action.equals("REMOVE_WAREHOUSE_REF")
-            || action.equals("LIST_WAREHOUSE_REFS"));
+        return NetworkValidation.validateStagingAction(action);
     }
 
     /**
@@ -277,134 +86,24 @@ public class ModNetworkHandler {
      * 空 schematicId 最终写出一条无法被任何原理图读取的孤儿引用记录。
      */
     static boolean isGlobalWarehouseAction(String action) {
-        return "LIST_WAREHOUSES".equals(action)
-            || "ADD_WAREHOUSE".equals(action)
-            || "UPDATE_WAREHOUSE".equals(action)
-            || "DELETE_WAREHOUSE".equals(action);
+        return NetworkValidation.isGlobalWarehouseAction(action);
     }
 
-    /** 生产入口只注册一次；legacy 服务从上下文读取，不再依赖全局 setter。 */
+    /** 兼容旧生产入口；公共生命周期负责全进程一次性注册。 */
     public static void register() {
-        if (!RECEIVERS_REGISTERED.compareAndSet(false, true)) {
-            return;
-        }
-        registerHandshakeReceiver();
-        if (BackendMode.isFoundationEnabled()) {
-            FoundationNetworkAdapter.register();
-            return;
-        }
-        registerLegacyReceivers();
+        NetworkLifecycle.register();
     }
 
     /** 测试捕获 receiver 的入口，不重置生产静态状态。 */
     static void registerReceiversForTests() {
-        registerHandshakeReceiver();
-        registerLegacyReceivers();
+        NetworkLifecycle.registerLegacyReceiversForTests();
     }
 
-    private static void registerLegacyReceivers() {
-        ServerPlayNetworking.registerGlobalReceiver(MaterialStatsRequestC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleMaterialStatsRequest(owner, payload, player, server));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(JoinCollaborationC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())
-                    || !validateMaterialId(payload.materialId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleJoinCollaboration(owner, payload, player, server));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(LeaveCollaborationC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())
-                    || !validateMaterialId(payload.materialId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleLeaveCollaboration(owner, payload, player, server));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(InventoryUpdateC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())
-                    || !validateMaterialId(payload.materialId()) || !validateCount(payload.count())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleContainerUpdate(owner, payload, player, server));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(QueryMaterialStatusC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleQueryMaterialStatus(owner, payload, player));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(MaterialListCloseC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleMaterialListClose(owner, payload, player));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(StagingAreaConfigC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateStagingAction(payload.action())) return;
-            // 全局仓库本体操作不隶属于原理图，允许 schematicId 为空；
-            // 仓库引用操作必须带合法 schematicId，不能被前缀匹配误放行
-            if (!isGlobalWarehouseAction(payload.action())
-                    && !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleStagingAreaConfig(owner, payload, player, server));
-        });
-
-        ServerPlayNetworking.registerGlobalReceiver(RescanStagingAreaC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player)) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleRescanStagingArea(owner, payload, player, server));
-        });
-
-        // Phase 4 handlers (owner action, batch assign, kick, player list)
-        Phase4Handler.registerPhase4Handlers();
-
-        // Phase 5: 取货模式容器数据订阅
-        ServerPlayNetworking.registerGlobalReceiver(WarehouseContainerRequestC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleWarehouseContainerRequest(owner, payload, player));
-        });
-
-        // 协议 5：项目视图统一命令。能力门在接收时和 owner 线程处理前各校验一次。
-        ServerPlayNetworking.registerGlobalReceiver(ProjectViewCommandC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (player == null || !ProtocolHandshake.supports(player,
-                    ProtocolVersion.SCOPED_PROJECT_VIEWS)) return;
-            Object connection = player.connection;
-            MinecraftServer server = context.server();
-            LegacyNetworkDispatch.dispatch(context, owner -> {
-                if (owner.projectViews() != null) {
-                    owner.projectViews().handle(payload, player, connection, server);
-                }
-            });
-        });
+    static void handleProjectViewCommand(LegacyServerContext owner, ProjectViewCommandC2SPacket payload,
+                                         ServerPlayer player, Object connection, MinecraftServer server) {
+        if (owner.projectViews() != null) {
+            owner.projectViews().handle(payload, player, connection, server);
+        }
     }
 
     static void handleJoinCollaboration(LegacyServerContext owner, JoinCollaborationC2SPacket payload,
@@ -724,78 +423,12 @@ public class ModNetworkHandler {
      * 若不清理则 ServerPlayer 引用永久驻留（内存泄漏 + 向死连接发包）。
      */
     public static void onPlayerDisconnect(ServerPlayer player) {
-        if (player == null) return;
-
-        MinecraftServer server = LegacyNetworkDispatch.serverOf(player);
-        if (server == null) {
-            ProtocolHandshake.remove(player);
-            return;
-        }
-
-        Object connection = player.connection;
-        if (BackendMode.isFoundationEnabled()) {
-            var runtime = ServerRuntimeRegistry.get(server);
-            var current = server.getPlayerList().getPlayer(player.getUUID());
-            if (runtime != null && (current == null || current == player)) {
-                FoundationNetworkAdapter.onPlayerDisconnect(runtime, player.getUUID());
-                runtime.disconnected(player.getUUID(), connection);
-            }
-        }
-
-        LegacyServerContext owner = LegacyServerRegistry.get(server);
-        if (owner != null) {
-            owner.execute(() -> {
-                if (LegacyServerRegistry.get(server) != owner) return;
-                var current = server.getPlayerList().getPlayer(player.getUUID());
-                boolean samePlayer = current == null || current == player;
-                boolean sameConnection = player.connection == connection;
-                boolean noActiveConnection = player.connection == null;
-                if (samePlayer && (sameConnection || noActiveConnection)) {
-                    owner.subscriptions().forgetPlayer(player);
-                    if (owner.projectViews() != null) {
-                        owner.projectViews().disconnected(player, connection);
-                    }
-                    owner.disconnectInventory(player.getUUID(), connection);
-                    owner.clearPlayerClaimEpochs(player.getName().getString());
-                    owner.teamRequests().disconnected(player.getUUID());
-                    var manager = owner.staging();
-                    if (manager != null) manager.unsubscribeAll(player);
-                } else if (!samePlayer) {
-                    owner.subscriptions().forgetPlayer(player);
-                    if (owner.projectViews() != null) {
-                        owner.projectViews().disconnected(player, connection);
-                    }
-                    owner.disconnectInventory(player.getUUID(), connection);
-                    var manager = owner.staging();
-                    if (manager != null) manager.unsubscribeAll(player);
-                } else {
-                    if (owner.projectViews() != null) {
-                        owner.projectViews().disconnected(player, connection);
-                    }
-                    owner.disconnectInventory(player.getUUID(), connection);
-                }
-            });
-        }
-        ProtocolHandshake.remove(player, connection);
+        NetworkLifecycle.onPlayerDisconnect(player);
     }
 
-    /** 原版世界边界，坐标绝对值上限 */
-    private static final int COORD_LIMIT = 30_000_000;
-    /** 区域水平区块数上限：挡住 ±2^31 坐标导致的天量 chunk 扫描把主线程冻死 */
-    private static final int MAX_AREA_CHUNKS = 1024;
-
-    /** 区域几何是否合理（坐标范围 + 区块跨度上限）。抽成静态便于单测。 */
+    /** 区域几何是否合理（坐标范围 + 区块跨度上限）。 */
     static boolean isAreaGeometryValid(int x1, int y1, int z1, int x2, int y2, int z2) {
-        if (Math.abs(x1) > COORD_LIMIT || Math.abs(z1) > COORD_LIMIT
-                || Math.abs(x2) > COORD_LIMIT || Math.abs(z2) > COORD_LIMIT) {
-            return false;
-        }
-        if (Math.abs(y1) > 4096 || Math.abs(y2) > 4096) {
-            return false;
-        }
-        long spanX = (long) (Math.max(x1, x2) >> 4) - (Math.min(x1, x2) >> 4) + 1;
-        long spanZ = (long) (Math.max(z1, z2) >> 4) - (Math.min(z1, z2) >> 4) + 1;
-        return spanX * spanZ <= MAX_AREA_CHUNKS;
+        return NetworkValidation.isAreaGeometryValid(x1, y1, z1, x2, y2, z2);
     }
 
     /**
@@ -803,14 +436,8 @@ public class ModNetworkHandler {
      * world 是客户端可控字符串，语法非法会让服务端扫描时解析资源 ID 崩溃，
      * 这里只挡语法非法（用 tryParse）；语法合法但维度不存在由扫描侧安全跳过（world==null 返回）。
      */
-    private static String validateAreaData(StagingAreaConfigC2SPacket.AreaData d) {
-        if (!isAreaGeometryValid(d.x1(), d.y1(), d.z1(), d.x2(), d.y2(), d.z2())) {
-            return "区域坐标超出范围或区域过大";
-        }
-        if (d.world().isPresent() && McCompat.tryParseId(d.world().get()) == null) {
-            return "维度 ID 格式非法";
-        }
-        return null;
+    private static String validateAreaData(StagingAreaConfigC2SPacket.AreaData data) {
+        return NetworkValidation.validateAreaData(data);
     }
 
     static void handleStagingAreaConfig(LegacyServerContext owner, StagingAreaConfigC2SPacket payload,

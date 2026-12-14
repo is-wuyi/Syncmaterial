@@ -18,51 +18,9 @@ import java.util.Set;
 
 public class Phase4Handler {
 
+    /** 兼容旧注册入口；实际 receiver 由 LegacyNetworkAdapter 统一承接。 */
     public static void registerPhase4Handlers() {
-        // 负责人操作
-        ServerPlayNetworking.registerGlobalReceiver(OwnerActionC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleOwnerAction(owner, payload, player, server));
-        });
-
-        // 批量分配
-        ServerPlayNetworking.registerGlobalReceiver(BatchAssignC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleBatchAssign(owner, payload, player, server));
-        });
-
-        // 按材料踢出
-        ServerPlayNetworking.registerGlobalReceiver(KickFromMaterialC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handleKickFromMaterial(owner, payload, player, server));
-        });
-
-        // 玩家列表请求
-        ServerPlayNetworking.registerGlobalReceiver(PlayerListRequestC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            MinecraftServer server = context.server();
-            if (!validateHandshakedPlayer(player) || !validateSchematicId(payload.schematicId())) return;
-
-            LegacyNetworkDispatch.dispatch(context, owner ->
-                    handlePlayerListRequest(owner, payload, player, server));
-        });
-        ServerPlayNetworking.registerGlobalReceiver(TeamCommandC2SPacket.ID, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (!ProtocolHandshake.supports(player, ProtocolVersion.SCOPED_TEAM_MANAGEMENT)) return;
-            LegacyNetworkDispatch.dispatch(context, owner -> handleTeamCommand(owner, payload.command(), player, context.server()));
-        });
+        LegacyNetworkAdapter.registerPhase4Handlers();
     }
 
     // ========== 材料列表订阅管理（状态存放在上下文自己的 LegacySubscriptions） ==========
@@ -373,17 +331,16 @@ public class Phase4Handler {
     }
 
     // ========== 内部工具方法 ==========
-    // 校验逻辑统一委托给 ModNetworkHandler，避免两份拷贝各自漂移
 
     static boolean validateSchematicId(String schematicId) {
-        return ModNetworkHandler.validateSchematicId(schematicId);
+        return NetworkValidation.validateSchematicId(schematicId);
     }
 
     static boolean validatePlayer(ServerPlayer player) {
-        return ModNetworkHandler.validatePlayer(player);
+        return NetworkValidation.validatePlayer(player);
     }
 
     static boolean validateHandshakedPlayer(ServerPlayer player) {
-        return ModNetworkHandler.validateHandshakedPlayer(player);
+        return NetworkValidation.validateHandshakedPlayer(player);
     }
 }

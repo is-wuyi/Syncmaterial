@@ -469,24 +469,44 @@
     "legacy": 41,
     "foundation": 19
   },
+  "server_run_count_sources": {
+    "legacy": {
+      "mod_id": "syncmaterial-test",
+      "registered_methods": 40,
+      "additional_test_ids": ["minecraft:always_pass"],
+      "source": "Unfiltered legacy GameTestServer selects all non-manual test instances: 40 registered SyncMaterial @GameTest methods plus vanilla data/minecraft/test_instance/always_pass.json. Verified by 26.2 legacy debug.log (40 Registering test method lines) and latest.log (41 completed / 41 passed); 1.21.7 and 1.21.8 legacy logs also report 41/41. Foundation's explicit namespace filter excludes the vanilla instance."
+    }
+  },
   "client_entries_expected": {
     "syncmaterial-test": 35,
-    "syncmaterial-foundation-test": 19,
+    "syncmaterial-foundation-test": 20,
     "syncmaterial-optional-test": 1
   },
   "test_mods": {
     "syncmaterial-test": {
       "resources": "src/gametest/resources/fabric.mod.json",
+      "entry_roots": [
+        "src/gametest/java",
+        "src/gametestcommon/java"
+      ],
       "server_methods_min": 1,
       "client_entries_min": 1
     },
     "syncmaterial-foundation-test": {
       "resources": "src/foundationtest/resources/fabric.mod.json",
+      "entry_roots": [
+        "src/foundationtest/java",
+        "src/gametestcommon/java"
+      ],
       "server_methods_min": 19,
       "client_entries_min": 19
     },
     "syncmaterial-optional-test": {
       "resources": "src/optionaltest/resources/fabric.mod.json",
+      "entry_roots": [
+        "src/optionaltest/java",
+        "src/gametestcommon/java"
+      ],
       "server_methods_min": 3,
       "client_entries_min": 1
     }
@@ -494,6 +514,67 @@
   "server_filters": {
     "syncmaterial-foundation-test": "syncmaterial-foundation-test:foundation_*",
     "syncmaterial-optional-test": "syncmaterial-optional-test:optional_*"
+  },
+  "guards": {
+    "description": "Exact path/symbol counts freeze existing legacy seams; removed or reduced exceptions must be deleted. No Foundation production reverse dependencies are allowed. LegacyDatabaseBackup may copy closed files, never open JDBC. ServerRuntime's two filename references only locate that copy source; SqliteProjectStore is the independent Foundation JDBC store.",
+    "allowlists": {
+      "import_boundary": [
+        {
+          "source": "src/gametestcommon/java/net/syncmaterial/syncmaterial/gametest/common/BackendIsolationProbe.java",
+          "target": "net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext",
+          "method": "assertLegacyBackendAbsent"
+        },
+        {
+          "source": "src/gametestcommon/java/net/syncmaterial/syncmaterial/gametest/common/BackendIsolationProbe.java",
+          "target": "net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry",
+          "method": "assertLegacyBackendAbsent"
+        }
+      ],
+      "foundation_production": [],
+      "static_facade": [
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/SyncMaterial.java", "target": "define:net.syncmaterial.syncmaterial.SyncMaterial.getServerStagingAreaManager", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/SyncMaterial.java", "target": "define:net.syncmaterial.syncmaterial.SyncMaterial.getSharedCollaborationManager", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/SyncMaterial.java", "target": "define:net.syncmaterial.syncmaterial.SyncMaterial.getSharedDatabase", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/SyncMaterial.java", "target": "define:net.syncmaterial.syncmaterial.SyncMaterial.getSharedParser", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/SyncMaterial.java", "target": "define:net.syncmaterial.syncmaterial.SyncMaterial.getSharedQueryService", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/SyncMaterial.java", "target": "define:net.syncmaterial.syncmaterial.SyncMaterial.getStatisticsEngine", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/network/LegacyNetworkDispatch.java", "target": "define:net.syncmaterial.syncmaterial.network.LegacyNetworkDispatch.capture", "count": 2},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/network/LegacyNetworkDispatch.java", "target": "define:net.syncmaterial.syncmaterial.network.LegacyNetworkDispatch.captureForPlayer", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/network/LegacyProjectViewNetworkAdapter.java", "target": "define:net.syncmaterial.syncmaterial.network.LegacyProjectViewNetworkAdapter.findStaging", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/network/LegacyProjectViewNetworkAdapter.java", "target": "define:net.syncmaterial.syncmaterial.network.LegacyProjectViewNetworkAdapter.findWarehouse", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/PlacementsUtil.java", "target": "define:net.syncmaterial.syncmaterial.server.PlacementsUtil.getDisplayName", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyProjectProgressReader.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyProjectProgressReader.readAllWarehouses", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyProjectProgressReader.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyProjectProgressReader.readReferencedWarehouses", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyProjectProgressReader.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyProjectProgressReader.readStagingAreas", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyProjectProgressReader.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyProjectProgressReader.readWarehouse", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyProjectProgressReader.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyProjectProgressReader.requireDatabase", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyServerContext.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext.open", "count": 2},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyServerRegistry.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry.get", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyServerRegistry.java", "target": "define:net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry.onlyOpenContext", "count": 1}
+      ],
+      "old_database": [
+        {"source": "shared/src/main/java/net/syncmaterial/syncmaterial/server/runtime/ServerRuntime.java", "target": "legacy-file:syncmaterial.db", "count": 2},
+        {"source": "shared/src/main/java/net/syncmaterial/syncmaterial/server/storage/SqliteProjectStore.java", "target": "open:java.sql.DriverManager.getConnection", "count": 1},
+        {"source": "shared/src/test/java/net/syncmaterial/syncmaterial/server/storage/SchemaMigrationTest.java", "target": "open:java.sql.DriverManager.getConnection", "count": 10},
+        {"source": "shared/src/test/java/net/syncmaterial/syncmaterial/server/storage/SqliteProjectStoreTest.java", "target": "open:java.sql.DriverManager.getConnection", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/SchematicDatabase.java", "target": "legacy-file:syncmaterial.db", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/SchematicDatabase.java", "target": "open:java.sql.DriverManager.getConnection", "count": 1},
+        {"source": "src/main/java/net/syncmaterial/syncmaterial/server/legacy/LegacyServerContext.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/DatabaseTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 3},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/DatabaseTest.java", "target": "open:java.sql.DriverManager.getConnection", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/SchematicDatabaseLifecycleTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 3},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/SchematicDatabaseLifecycleTest.java", "target": "open:java.sql.DriverManager.getConnection", "count": 2},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/WarehouseDatabaseTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/network/LegacyProjectViewNetworkAdapterTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/DatabaseQueryServiceLongTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/LegacyMaterialAdmissionTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/StagingAreaLongCountTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/legacy/LegacyProjectProgressReaderTransactionTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/legacy/LegacySchematicIngestTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/legacy/LegacySchematicIngestTest.java", "target": "open:java.sql.DriverManager.getConnection", "count": 1},
+        {"source": "src/legacytest/java/net/syncmaterial/syncmaterial/server/legacy/LegacyServerContextTest.java", "target": "new:net.syncmaterial.syncmaterial.server.SchematicDatabase", "count": 1}
+      ]
+    }
   },
   "language_resources": {
     "directory": "src/main/resources/assets/syncmaterial/lang",

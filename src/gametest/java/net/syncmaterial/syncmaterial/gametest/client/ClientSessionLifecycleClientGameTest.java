@@ -4,7 +4,8 @@ import java.sql.SQLException;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
+import net.syncmaterial.syncmaterial.gametest.common.ClientSessionLifecycleScenario;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
 /** Legacy real SQLite fixture for the shared session lifecycle scenario. */
@@ -19,7 +20,7 @@ public final class ClientSessionLifecycleClientGameTest implements FabricClientG
         public void prepare(TestDedicatedServerContext server, String projectId) {
             server.computeOnServer(instance -> {
                 try {
-                    SchematicDatabase database = SyncMaterial.getSharedDatabase();
+                    SchematicDatabase database = LegacyDatabaseFixture.database();
                     database.executeUpdate(
                             "INSERT INTO schematics (id, name, file_path, uploaded_by) VALUES (?, ?, ?, ?)",
                             projectId, "会话生命周期", "/session.litematic", "Player0");
@@ -37,7 +38,7 @@ public final class ClientSessionLifecycleClientGameTest implements FabricClientG
         public void cleanup(TestDedicatedServerContext server, String projectId) {
             server.computeOnServer(instance -> {
                 try {
-                    SchematicDatabase database = SyncMaterial.getSharedDatabase();
+                    SchematicDatabase database = LegacyDatabaseFixture.database();
                     if (database != null) database.deleteSchematicRecords(projectId);
                 } catch (SQLException failure) {
                     throw new RuntimeException("清理 legacy 会话项目失败", failure);

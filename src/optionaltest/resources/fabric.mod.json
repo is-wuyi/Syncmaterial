@@ -5,7 +5,7 @@
     "name": "SyncMaterial Optional Dependency GameTest",
     "environment": "*",
     "languageAdapters": {
-        "syncmaterial-optional-test-report": "net.syncmaterial.syncmaterial.gametest.ClientTestReportingAdapter"
+        "syncmaterial-optional-test-report": "net.syncmaterial.syncmaterial.gametest.common.ClientTestReportingAdapter"
     },
     "entrypoints": {
         "fabric-gametest": [

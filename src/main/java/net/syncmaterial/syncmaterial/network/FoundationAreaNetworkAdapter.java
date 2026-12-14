@@ -34,11 +34,11 @@ final class FoundationAreaNetworkAdapter {
     static void register() {
         ServerPlayNetworking.registerGlobalReceiver(StagingAreaConfigC2SPacket.ID, (request, context) -> {
             ServerPlayer player = context.player();
-            if (!ModNetworkHandler.validateHandshakedPlayer(player)
-                    || !ModNetworkHandler.validateStagingAction(request.action())
+            if (!NetworkValidation.validateHandshakedPlayer(player)
+                    || !NetworkValidation.validateStagingAction(request.action())
                     || request.schematicId() == null || request.schematicId().length() > 100
-                    || (!ModNetworkHandler.isGlobalWarehouseAction(request.action())
-                    && !ModNetworkHandler.validateSchematicId(request.schematicId()))) return;
+                    || (!NetworkValidation.isGlobalWarehouseAction(request.action())
+                    && !NetworkValidation.validateSchematicId(request.schematicId()))) return;
             ServerRuntime runtime = ServerRuntimeRegistry.get(context.server());
             if (runtime == null) return;
             configure(context.server(), runtime, player, request);
@@ -92,7 +92,7 @@ final class FoundationAreaNetworkAdapter {
                 return;
             }
             if (current != null) {
-                if (!ModNetworkHandler.isGlobalWarehouseAction(request.action())) runtime.subscribe(playerId, request.schematicId());
+                if (!NetworkValidation.isGlobalWarehouseAction(request.action())) runtime.subscribe(playerId, request.schematicId());
                 sendConfigurationResult(runtime, current, result.after(), request);
                 if (listing) sendWarehouseAreas(runtime, current, result.after());
             }
@@ -107,7 +107,7 @@ final class FoundationAreaNetworkAdapter {
         String defaultWorld = request.action().equals("ADD")
                 ? McCompat.dimensionId(player.level()) : "minecraft:overworld";
         return runtime.store().areaCatalog().thenCompose(before -> {
-            if (!ModNetworkHandler.isGlobalWarehouseAction(request.action())) {
+            if (!NetworkValidation.isGlobalWarehouseAction(request.action())) {
                 requireProject(before, request.schematicId());
             }
             boolean listing = request.action().equals("LIST") || request.action().equals("LIST_WAREHOUSES")
@@ -192,7 +192,7 @@ final class FoundationAreaNetworkAdapter {
 
     private static void sendConfigurationResult(ServerRuntime runtime, ServerPlayer player, AreaCatalog catalog,
                                                 StagingAreaConfigC2SPacket request) {
-        if (ModNetworkHandler.isGlobalWarehouseAction(request.action())) {
+        if (NetworkValidation.isGlobalWarehouseAction(request.action())) {
             if (!request.action().equals("LIST_WAREHOUSES")) {
                 FoundationNetworkAdapter.send(player, new StagingAreaConfigResponseS2CPacket(request.action(),
                         request.schematicId(), "", true, "仓库配置已保存，扫描将按预算刷新已加载区块", List.of()));

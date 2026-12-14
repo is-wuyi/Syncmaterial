@@ -12,8 +12,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.syncmaterial.syncmaterial.gametest.common.PickupRefRefreshClientScenario;
 import net.syncmaterial.syncmaterial.compat.McCompat;
-import net.syncmaterial.syncmaterial.gametest.client.PickupRefRefreshClientScenario.Fixture;
+import net.syncmaterial.syncmaterial.gametest.common.PickupRefRefreshClientScenario.Fixture;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 

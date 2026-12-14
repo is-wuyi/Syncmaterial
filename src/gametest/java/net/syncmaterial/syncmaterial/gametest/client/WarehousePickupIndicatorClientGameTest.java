@@ -12,8 +12,8 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.core.BlockPos;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.PickupModeState;
@@ -75,7 +75,7 @@ public class WarehousePickupIndicatorClientGameTest implements FabricClientGameT
                 chestPositions[0] = placeChestWithItem(player.level(), base.offset(2, 0, 0), Items.STONE);
                 chestPositions[1] = placeChestWithItem(player.level(), base.offset(4, 0, 0), Items.DIRT);
 
-                var sam = SyncMaterial.getServerStagingAreaManager();
+                var sam = LegacyDatabaseFixture.staging();
                 int whId = sam.addWarehouse("Indicator WH", "minecraft:overworld",
                     base.getX() - 6, base.getY() - 2, base.getZ() - 6,
                     base.getX() + 6, base.getY() + 3, base.getZ() + 6);
@@ -157,7 +157,7 @@ public class WarehousePickupIndicatorClientGameTest implements FabricClientGameT
 
             // 清理
             server.computeOnServer(s -> {
-                SyncMaterial.getServerStagingAreaManager().deleteWarehouse(warehouseId);
+                LegacyDatabaseFixture.staging().deleteWarehouse(warehouseId);
                 return null;
             });
             onDatabase(server, db -> {
@@ -211,7 +211,7 @@ public class WarehousePickupIndicatorClientGameTest implements FabricClientGameT
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (Exception e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

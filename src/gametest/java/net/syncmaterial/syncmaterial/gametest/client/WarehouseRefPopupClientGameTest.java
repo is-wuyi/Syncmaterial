@@ -5,7 +5,8 @@ import java.sql.SQLException;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
+import net.syncmaterial.syncmaterial.gametest.common.WarehouseRefPopupLifecycleScenario;
 import net.syncmaterial.syncmaterial.compat.McCompat;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 import net.syncmaterial.syncmaterial.server.StagingAreaManager;
@@ -28,11 +29,11 @@ public final class WarehouseRefPopupClientGameTest implements FabricClientGameTe
         @Override
         public int prepare(TestDedicatedServerContext server, String projectId) {
             return server.computeOnServer(instance -> {
-                SchematicDatabase database = SyncMaterial.getSharedDatabase();
+                SchematicDatabase database = LegacyDatabaseFixture.database();
                 if (database == null) {
                     throw new AssertionError("legacy 共享数据库未初始化");
                 }
-                StagingAreaManager manager = SyncMaterial.getServerStagingAreaManager();
+                StagingAreaManager manager = LegacyDatabaseFixture.staging();
                 if (manager == null) {
                     throw new AssertionError("legacy 备货区服务未初始化");
                 }
@@ -56,7 +57,7 @@ public final class WarehouseRefPopupClientGameTest implements FabricClientGameTe
         @Override
         public boolean warehouseExists(TestDedicatedServerContext server, int warehouseId) {
             return server.computeOnServer(instance -> {
-                StagingAreaManager manager = SyncMaterial.getServerStagingAreaManager();
+                StagingAreaManager manager = LegacyDatabaseFixture.staging();
                 return manager != null && manager.getAllWarehouses().stream()
                         .anyMatch(warehouse -> warehouse.id() == warehouseId);
             });
@@ -66,7 +67,7 @@ public final class WarehouseRefPopupClientGameTest implements FabricClientGameTe
         public boolean projectReferences(TestDedicatedServerContext server, String projectId,
                                          int warehouseId) {
             return server.computeOnServer(instance -> {
-                StagingAreaManager manager = SyncMaterial.getServerStagingAreaManager();
+                StagingAreaManager manager = LegacyDatabaseFixture.staging();
                 return manager != null && manager.getWarehousesForSchematic(projectId).stream()
                         .anyMatch(warehouse -> warehouse.id() == warehouseId);
             });
@@ -75,12 +76,12 @@ public final class WarehouseRefPopupClientGameTest implements FabricClientGameTe
         @Override
         public void cleanup(TestDedicatedServerContext server, String projectId, int warehouseId) {
             server.computeOnServer(instance -> {
-                StagingAreaManager manager = SyncMaterial.getServerStagingAreaManager();
+                StagingAreaManager manager = LegacyDatabaseFixture.staging();
                 if (manager != null && warehouseId > 0) {
                     manager.removeWarehouseReference(projectId, warehouseId);
                     manager.deleteWarehouse(warehouseId);
                 }
-                SchematicDatabase database = SyncMaterial.getSharedDatabase();
+                SchematicDatabase database = LegacyDatabaseFixture.database();
                 if (database != null) {
                     try {
                         database.deleteSchematicRecords(projectId);

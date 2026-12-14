@@ -75,7 +75,7 @@ public final class FoundationTeamNetworkAdapter {
 
     static void handle(TeamCommand command, ServerPlayer player, MinecraftServer server, boolean scoped) {
         if (!FoundationNetworkAdapter.allowed(player, command.projectId())
-                || LegacyNetworkDispatch.serverOf(player) != server
+                || ServerIdentity.serverOf(player) != server
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         ServerRuntime runtime = ServerRuntimeRegistry.get(server);
         if (runtime == null || !runtime.isOpen()) return;

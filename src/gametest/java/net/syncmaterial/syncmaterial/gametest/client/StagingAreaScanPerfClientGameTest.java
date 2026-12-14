@@ -8,8 +8,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
@@ -74,7 +74,7 @@ public class StagingAreaScanPerfClientGameTest implements FabricClientGameTest {
             long scanMs = server.computeOnServer(s -> {
                 var player = s.getPlayerList().getPlayerByName("Player0");
                 BlockPos base = player.blockPosition();
-                var sam = SyncMaterial.getServerStagingAreaManager();
+                var sam = LegacyDatabaseFixture.staging();
                 int areaId = sam.addStagingArea(schematicId, "minecraft:overworld", "perf_area",
                     base.getX() - 6, base.getY() - 2, base.getZ() - 6,
                     base.getX() + 6, base.getY() + 3, base.getZ() + 6);
@@ -111,7 +111,7 @@ public class StagingAreaScanPerfClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (Exception e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

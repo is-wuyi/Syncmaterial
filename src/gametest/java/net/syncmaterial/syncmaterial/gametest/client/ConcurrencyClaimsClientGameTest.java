@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
-import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.network.Phase4Handler;
 import net.syncmaterial.syncmaterial.server.SchematicDatabase;
 
@@ -72,7 +72,7 @@ public class ConcurrencyClaimsClientGameTest implements FabricClientGameTest {
                     futures.add(pool.submit(() -> {
                         try {
                             for (int i = 0; i < 40; i++) {
-                                SyncMaterial.getSharedCollaborationManager()
+                                LegacyDatabaseFixture.collaboration()
                                     .joinCollaboration(schematicId, materialId, name);
                             }
                         } catch (Throwable e) {
@@ -97,7 +97,7 @@ public class ConcurrencyClaimsClientGameTest implements FabricClientGameTest {
                 var f1 = pool.submit(() -> {
                     try {
                         for (int i = 0; i < 30; i++) {
-                            SyncMaterial.getSharedCollaborationManager()
+                            LegacyDatabaseFixture.collaboration()
                                 .joinCollaboration(schematicId, materialId, BOT_A);
                         }
                     } catch (Throwable e) { mixFailure.compareAndSet(null, e); }
@@ -105,7 +105,7 @@ public class ConcurrencyClaimsClientGameTest implements FabricClientGameTest {
                 var f2 = pool.submit(() -> {
                     try {
                         for (int i = 0; i < 30; i++) {
-                            SyncMaterial.getSharedCollaborationManager()
+                            LegacyDatabaseFixture.collaboration()
                                 .leaveCollaboration(schematicId, materialId, BOT_A);
                         }
                     } catch (Throwable e) { mixFailure.compareAndSet(null, e); }
@@ -132,7 +132,7 @@ public class ConcurrencyClaimsClientGameTest implements FabricClientGameTest {
 
             // 放平：确保两个假人都在协作组，供广播断言
             onDatabase(server, db -> {
-                SyncMaterial.getSharedCollaborationManager()
+                LegacyDatabaseFixture.collaboration()
                     .joinCollaboration(schematicId, materialId, BOT_A);
                 return null;
             });
@@ -184,7 +184,7 @@ public class ConcurrencyClaimsClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (Exception e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }

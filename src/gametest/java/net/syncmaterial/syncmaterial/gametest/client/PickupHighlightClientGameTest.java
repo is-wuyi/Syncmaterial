@@ -15,8 +15,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.syncmaterial.syncmaterial.gametest.LegacyDatabaseFixture;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.api.MaterialEntry;
 import net.syncmaterial.syncmaterial.client.PickupHighlight;
 import net.syncmaterial.syncmaterial.client.PickupModeState;
@@ -134,7 +134,7 @@ public class PickupHighlightClientGameTest implements FabricClientGameTest {
                         "背包已有 64 个石头后需求降为 64，应只点亮第 0 格，实际点亮 " + afterPickup);
                 }
             } finally {
-                server.runOnServer(instance -> SyncMaterial.getServerStagingAreaManager().deleteWarehouse(warehouseId));
+                server.runOnServer(instance -> LegacyDatabaseFixture.staging().deleteWarehouse(warehouseId));
             }
         } finally {
             ctx.runOnClient(client -> {
@@ -205,7 +205,7 @@ public class PickupHighlightClientGameTest implements FabricClientGameTest {
             if (provider == null) {
                 throw new AssertionError("箱子未提供 MenuProvider，位置 " + chestPos);
             }
-            var manager = SyncMaterial.getServerStagingAreaManager();
+            var manager = LegacyDatabaseFixture.staging();
             int warehouseId = manager.addWarehouse("Pickup test", McCompat.dimensionId(level),
                     chestPos.getX(), chestPos.getY(), chestPos.getZ(),
                     chestPos.getX(), chestPos.getY(), chestPos.getZ());
@@ -251,7 +251,7 @@ public class PickupHighlightClientGameTest implements FabricClientGameTest {
                              SqlFunction<SchematicDatabase, T> action) {
         return server.computeOnServer(instance -> {
             try {
-                return action.apply(SyncMaterial.getSharedDatabase());
+                return action.apply(LegacyDatabaseFixture.database());
             } catch (SQLException e) {
                 throw new RuntimeException("测试数据库操作失败", e);
             }
