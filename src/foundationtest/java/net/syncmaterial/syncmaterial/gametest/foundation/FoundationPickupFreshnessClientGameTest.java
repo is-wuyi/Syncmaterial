@@ -179,6 +179,8 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                     + unavailable.generation() + " -> " + retried.generation());
         }
 
+        // 恢复发布可能在等待服务端落定期间就全部到达，起点必须先于触发记录，否则会漏掉真实发布。
+        int recoveryStart = recorder.size();
         server.computeOnServer(instance -> {
             Container barrel = barrel(instance, fixture.container());
             if (barrel instanceof RandomizableContainer randomizable) {
@@ -191,7 +193,6 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
         });
         awaitServer(context, server, projectId, instance -> recoveredSettled(instance, projectId),
                 600, "recovered current inventory with 32 stone");
-        int recoveryStart = recorder.size();
         Event recovered = recorder.awaitAfter(context, recoveryStart, event ->
                         event.preparationKnown() && !event.warehouseUnavailable()
                         && event.hasWarehouseSnapshot() && event.retainedCount(STONE) == 32L
@@ -201,9 +202,9 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                 600, "recovered pickup snapshot with 32 stone");
         assertRenderedConsistent("recovered pickup", recovered);
 
-        int afterRecovery = recorder.size();
+        // fresh 完成之后（含等待期间已到达）的每条发布都不得再出现 unavailable。
         context.waitTicks(160);
-        for (Event event : recorder.eventsAfter(afterRecovery)) {
+        for (Event event : recorder.eventsAfter(recovered.index())) {
             if (event.warehouseUnavailable()) {
                 throw new AssertionError("fresh completion must stop all later retries: " + event);
             }
