@@ -1506,7 +1506,9 @@ def test_import_boundary_findings(root):
     findings = Counter()
     owners = test_class_owners(root)
     production_names = legacy_production_names(root)
-    for source_set in ("foundationtest", "gametestcommon", "testcommon"):
+    # The shared platform test layer (`test`) must not reference legacy production or
+    # legacy-only test helpers; `legacytest` is the only source set allowed to do so.
+    for source_set in ("foundationtest", "gametestcommon", "testcommon", "test"):
         base = root / "src" / source_set / "java"
         for path in base.rglob("*.java"):
             text = read(path)

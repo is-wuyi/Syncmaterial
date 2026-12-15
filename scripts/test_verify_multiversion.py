@@ -761,13 +761,53 @@ class WP10ATestLayerGuardTest(unittest.TestCase):
                    "package %s; class FoundationExample { LegacyExample legacy; }" % package)
         self.assertTrue(GUARD.foundation_legacy_dependencies(self.root))
 
-    def test_platform_test_sources_are_not_misclassified_as_foundation_common(self):
-        self.write("src/test/java/example/LegacyParserTest.java", """
+    def test_platform_test_sources_are_checked_for_legacy_imports(self):
+        path = "src/test/java/example/LegacyParserTest.java"
+        self.write(path, """
             package example;
             import net.syncmaterial.syncmaterial.engine.impl.DefaultLitematicaParser;
             class LegacyParserTest {}
         """)
-        self.assertEqual([], GUARD.test_import_boundary_problems(self.root))
+        problems = GUARD.test_import_boundary_problems(self.root)
+        self.assertTrue(any(path in problem and "DefaultLitematicaParser" in problem
+                            for problem in problems), problems)
+        # 公共测试层仍可正常引用非 legacy 类。
+        self.write("src/test/java/example/CleanTest.java", """
+            package example;
+            import org.junit.jupiter.api.Test;
+            class CleanTest { @Test void ok() {} }
+        """)
+        self.assertFalse(any("CleanTest" in problem for problem in
+                             GUARD.test_import_boundary_problems(self.root)))
+
+    def test_platform_test_sources_cannot_reuse_legacy_test_helpers(self):
+        path = "src/test/java/example/LegacyHelperTest.java"
+        self.write("src/gametest/java/example/LegacyFixture.java", "package example; public class LegacyFixture {}")
+        self.write(path, """
+            package example;
+            import example.LegacyFixture;
+            class LegacyHelperTest { LegacyFixture fixture; }
+        """)
+        problems = GUARD.test_import_boundary_problems(self.root)
+        self.assertTrue(any(path in problem and "LegacyFixture" in problem for problem in problems), problems)
+
+    def test_legacytest_may_reference_legacy_production(self):
+        path = "src/legacytest/java/example/AllowedLegacyTest.java"
+        self.write(path, """
+            package example;
+            import net.syncmaterial.syncmaterial.server.SchematicDatabase;
+            class AllowedLegacyTest { SchematicDatabase database; }
+        """)
+        self.assertFalse(any(path in problem for problem in GUARD.test_import_boundary_problems(self.root)))
+
+    def test_probe_allowlist_cannot_authorize_platform_test_reference(self):
+        self.write("src/test/java/example/ProbeCopy.java", """
+            package example;
+            import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
+            class ProbeCopy { Object owner() { return LegacyServerRegistry.onlyOpenContext(); } }
+        """)
+        problems = GUARD.test_import_boundary_problems(self.root, self.probe_allowlist())
+        self.assertTrue(any("ProbeCopy" in problem for problem in problems), problems)
 
     def test_backup_copy_exception_never_authorizes_datasource_connection(self):
         path = "shared/src/main/java/net/syncmaterial/syncmaterial/server/runtime/LegacyDatabaseBackup.java"
