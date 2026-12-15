@@ -25,9 +25,12 @@ public class SyncMaterial implements ModInitializer {
         NetworkPayloadTypes.register();
         LOGGER.info("SyncMaterial 初始化中...");
 
-        NetworkLifecycle.register();
+        boolean foundation = net.syncmaterial.syncmaterial.server.runtime.BackendMode.isFoundationEnabled();
+        NetworkLifecycle.register(foundation
+                ? net.syncmaterial.syncmaterial.network.FoundationNetworkAdapter.backend()
+                : net.syncmaterial.syncmaterial.network.LegacyNetworkAdapter.backend());
         net.syncmaterial.syncmaterial.server.ingest.SyncmaticaServerContextLifecycle.register();
-        if (net.syncmaterial.syncmaterial.server.runtime.BackendMode.isFoundationEnabled()) {
+        if (foundation) {
             registerFoundationRuntime();
             return;
         }

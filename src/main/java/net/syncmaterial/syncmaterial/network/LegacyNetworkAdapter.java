@@ -10,8 +10,43 @@ import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 
 /** legacy 的 15 个业务 C2S 入口；业务实现仍由原 handler 持有。 */
-final class LegacyNetworkAdapter {
+public final class LegacyNetworkAdapter {
+    private static final NetworkBackend BACKEND = new NetworkBackend() {
+        @Override
+        public void register() {
+            LegacyNetworkAdapter.register();
+        }
+
+        @Override
+        public HelloSession captureHello(MinecraftServer server) {
+            LegacyServerContext owner = LegacyServerRegistry.get(server);
+            if (owner == null) return null;
+            return new HelloSession() {
+                @Override
+                public boolean isCurrent(ServerPlayer player) {
+                    return LegacyServerRegistry.get(server) == owner
+                            && owner.isOpen()
+                            && owner.isConnected(player);
+                }
+
+                @Override
+                public void accepted(ServerPlayer player, Object connection) {
+                    LegacyNetworkAdapter.sendInitialData(owner, player);
+                }
+            };
+        }
+
+        @Override
+        public void onPlayerDisconnect(MinecraftServer server, ServerPlayer player, Object connection) {
+            LegacyNetworkAdapter.onPlayerDisconnect(server, player, connection);
+        }
+    };
+
     private LegacyNetworkAdapter() {
+    }
+
+    public static NetworkBackend backend() {
+        return BACKEND;
     }
 
     static void register() {

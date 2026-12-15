@@ -72,6 +72,7 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
     final LegacyServerContext owner;
 
     LegacyNetworkTestSupport(String playerName) {
+        NetworkLifecycle.useBackendForTests(LegacyNetworkAdapter.backend());
         connection = new NetworkConnectionTestSupport(playerName);
         deferServerExecution = connection.deferServerExecution;
         server = connection.server;

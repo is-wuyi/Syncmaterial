@@ -37,6 +37,7 @@ class ModNetworkHandlerHandshakeTest {
 
     @BeforeEach
     void setUp() {
+        NetworkLifecycle.useBackendForTests(LegacyNetworkAdapter.backend());
         connection = new NetworkConnectionTestSupport("Player1");
         networkingMock = mockStatic(ServerPlayNetworking.class);
         registryMock = mockStatic(LegacyServerRegistry.class);
@@ -70,7 +71,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void acceptedHello_recordsOnOwningServerAndSendsHello() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "legacy");
+        selectBackend("legacy");
         try (var support = new LegacyNetworkTestSupport("Player1")) {
             registryMock.when(() -> LegacyServerRegistry.get(support.server))
                     .thenAnswer(inv -> support.installed.get());
@@ -92,7 +93,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void missingOwner_doesNotRecordOrSend() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "legacy");
+        selectBackend("legacy");
         try {
             ModNetworkHandler.handleHello(hello(), context());
 
@@ -106,7 +107,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void ownerReplacedBeforeCallback_recordsNothingAndDoesNotTouchReplacement() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "legacy");
+        selectBackend("legacy");
         try (var support = new LegacyNetworkTestSupport("Player1")) {
             registryMock.when(() -> LegacyServerRegistry.get(support.server))
                     .thenAnswer(inv -> support.installed.get());
@@ -131,7 +132,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void originalConnectionReplacedBeforeCallback_recordsNothing() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "foundation");
+        selectBackend("foundation");
         ServerRuntime runtime = mock(ServerRuntime.class);
         when(runtime.isOpen()).thenReturn(true);
         try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
@@ -167,7 +168,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void foundationAcceptedHello_recordsOnOwningRuntimeAndOriginalConnection() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "foundation");
+        selectBackend("foundation");
         ServerRuntime runtime = mock(ServerRuntime.class);
         when(runtime.isOpen()).thenReturn(true);
         Object originalConnection = connection.player.connection;
@@ -191,7 +192,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void foundationRuntimeClosedAtAdmission_rejectsHello() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "foundation");
+        selectBackend("foundation");
         ServerRuntime runtime = mock(ServerRuntime.class);
         when(runtime.isOpen()).thenReturn(false);
         try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
@@ -210,7 +211,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void foundationRuntimeClosedBeforeCallback_rejectsHello() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "foundation");
+        selectBackend("foundation");
         ServerRuntime runtime = mock(ServerRuntime.class);
         when(runtime.isOpen()).thenReturn(true, false);
         try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
@@ -231,7 +232,7 @@ class ModNetworkHandlerHandshakeTest {
     @Test
     void foundationModeWithoutRuntime_doesNotFallBackToLegacyOwner() {
         String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", "foundation");
+        selectBackend("foundation");
         LegacyServerContext legacy = mock(LegacyServerContext.class);
         registryMock.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(legacy);
         try (MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class)) {
@@ -246,6 +247,12 @@ class ModNetworkHandlerHandshakeTest {
         } finally {
             restoreBackend(previous);
         }
+    }
+
+    private static void selectBackend(String backend) {
+        System.setProperty("syncmaterial.backend", backend);
+        NetworkLifecycle.useBackendForTests("foundation".equals(backend)
+                ? FoundationNetworkAdapter.backend() : LegacyNetworkAdapter.backend());
     }
 
     private static void restoreBackend(String previous) {

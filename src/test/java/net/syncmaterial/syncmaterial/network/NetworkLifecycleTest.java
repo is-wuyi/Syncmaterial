@@ -20,8 +20,6 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.syncmaterial.syncmaterial.SyncMaterial;
-import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
-import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 import org.junit.jupiter.api.BeforeAll;
@@ -37,36 +35,34 @@ class NetworkLifecycleTest {
     }
 
     @Test
-    void productionRegistrationInstallsHelloAndLegacyBusinessOnlyOnce() {
-        withBackend("legacy", () -> {
-            try (MockedStatic<ServerPlayNetworking> networking = mockStatic(ServerPlayNetworking.class);
-                 MockedStatic<SyncMaterial> syncMaterial = mockStatic(SyncMaterial.class)) {
-                syncMaterial.when(SyncMaterial::getModVersion).thenReturn("test");
-                var disconnectRegistrations = new java.util.concurrent.atomic.AtomicInteger();
+    void productionRegistrationInstallsHelloAndFoundationBusinessOnlyOnce() {
+        try (MockedStatic<ServerPlayNetworking> networking = mockStatic(ServerPlayNetworking.class);
+             MockedStatic<SyncMaterial> syncMaterial = mockStatic(SyncMaterial.class)) {
+            syncMaterial.when(SyncMaterial::getModVersion).thenReturn("test");
+            var disconnectRegistrations = new java.util.concurrent.atomic.AtomicInteger();
 
-                NetworkLifecycle.register(callback -> disconnectRegistrations.incrementAndGet());
-                NetworkLifecycle.register(callback -> disconnectRegistrations.incrementAndGet());
+            NetworkLifecycle.register(FoundationNetworkAdapter.backend(),
+                    callback -> disconnectRegistrations.incrementAndGet());
+            NetworkLifecycle.register(FoundationNetworkAdapter.backend(),
+                    callback -> disconnectRegistrations.incrementAndGet());
 
-                assertEquals(1, disconnectRegistrations.get());
-                networking.verify(() -> ServerPlayNetworking.registerGlobalReceiver(any(), any()), times(16));
-                networking.verify(() -> ServerPlayNetworking.registerGlobalReceiver(
-                        eq(HelloC2SPacket.ID), any()), times(1));
-                networking.verify(() -> ServerPlayNetworking.registerGlobalReceiver(
-                        eq(MaterialStatsRequestC2SPacket.ID), any()), times(1));
-            }
-        });
+            assertEquals(1, disconnectRegistrations.get());
+            networking.verify(() -> ServerPlayNetworking.registerGlobalReceiver(any(), any()), times(16));
+            networking.verify(() -> ServerPlayNetworking.registerGlobalReceiver(
+                    eq(HelloC2SPacket.ID), any()), times(1));
+            networking.verify(() -> ServerPlayNetworking.registerGlobalReceiver(
+                    eq(MaterialStatsRequestC2SPacket.ID), any()), times(1));
+        }
     }
 
     @Test
     void oldFoundationDisconnectCannotClearReplacementConnection() {
-        withBackend("foundation", () -> {
+        withFoundationBackend(() -> {
             try (NetworkConnectionTestSupport connection = new NetworkConnectionTestSupport("Player1");
                  MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class);
-                 MockedStatic<LegacyServerRegistry> legacy = mockStatic(LegacyServerRegistry.class);
                  MockedStatic<FoundationNetworkAdapter> foundation = mockStatic(FoundationNetworkAdapter.class)) {
                 ServerRuntime runtime = mock(ServerRuntime.class);
                 runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
-                legacy.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(null);
                 var playerId = connection.player.getUUID();
 
                 ServerPlayer replacement = mock(ServerPlayer.class);
@@ -90,14 +86,12 @@ class NetworkLifecycleTest {
 
     @Test
     void foundationDisconnectCleansBackendBeforeRemovingOriginalHandshake() {
-        withBackend("foundation", () -> {
+        withFoundationBackend(() -> {
             try (NetworkConnectionTestSupport connection = new NetworkConnectionTestSupport("Player1");
                  MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class);
-                 MockedStatic<LegacyServerRegistry> legacy = mockStatic(LegacyServerRegistry.class);
                  MockedStatic<FoundationNetworkAdapter> foundation = mockStatic(FoundationNetworkAdapter.class)) {
                 ServerRuntime runtime = mock(ServerRuntime.class);
                 runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
-                legacy.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(null);
                 var playerId = connection.player.getUUID();
                 Object originalConnection = connection.player.connection;
                 assertTrue(ProtocolHandshake.recordHandshake(
@@ -124,20 +118,16 @@ class NetworkLifecycleTest {
     }
 
     @Test
-    void missingFoundationRuntimeCannotFallBackToLegacyOwner() {
-        withBackend("foundation", () -> {
+    void missingFoundationRuntimeDoesNotHandshakeOrSend() {
+        withFoundationBackend(() -> {
             try (NetworkConnectionTestSupport connection = new NetworkConnectionTestSupport("Player1");
                  MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class);
-                 MockedStatic<LegacyServerRegistry> legacy = mockStatic(LegacyServerRegistry.class);
                  MockedStatic<ServerPlayNetworking> networking = mockStatic(ServerPlayNetworking.class)) {
-                LegacyServerContext owner = mock(LegacyServerContext.class);
-                legacy.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(owner);
                 runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(null);
 
                 NetworkLifecycle.handleHello(hello(), context(connection));
 
                 assertFalse(ProtocolHandshake.hasHandshaked(connection.player));
-                verify(owner, never()).isOpen();
                 networking.verify(() -> ServerPlayNetworking.send(any(), any()), never());
             }
         });
@@ -145,17 +135,15 @@ class NetworkLifecycleTest {
 
     @Test
     void acceptedFoundationHelloConnectsOriginalRuntimeAndThenSendsInitialData() {
-        withBackend("foundation", () -> {
+        withFoundationBackend(() -> {
             try (NetworkConnectionTestSupport connection = new NetworkConnectionTestSupport("Player1");
                  MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class);
-                 MockedStatic<LegacyServerRegistry> legacy = mockStatic(LegacyServerRegistry.class);
                  MockedStatic<FoundationNetworkAdapter> foundation = mockStatic(FoundationNetworkAdapter.class);
                  MockedStatic<ServerPlayNetworking> networking = mockStatic(ServerPlayNetworking.class);
                  MockedStatic<SyncMaterial> syncMaterial = mockStatic(SyncMaterial.class)) {
                 ServerRuntime runtime = mock(ServerRuntime.class);
                 when(runtime.isOpen()).thenReturn(true);
                 runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(runtime);
-                legacy.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(null);
                 syncMaterial.when(SyncMaterial::getModVersion).thenReturn("test");
                 var playerId = connection.player.getUUID();
                 Object originalConnection = connection.player.connection;
@@ -181,16 +169,14 @@ class NetworkLifecycleTest {
 
     @Test
     void queuedHelloCannotConnectReplacementRuntime() {
-        withBackend("foundation", () -> {
+        withFoundationBackend(() -> {
             try (NetworkConnectionTestSupport connection = new NetworkConnectionTestSupport("Player1");
                  MockedStatic<ServerRuntimeRegistry> runtimes = mockStatic(ServerRuntimeRegistry.class);
-                 MockedStatic<LegacyServerRegistry> legacy = mockStatic(LegacyServerRegistry.class);
                  MockedStatic<ServerPlayNetworking> networking = mockStatic(ServerPlayNetworking.class)) {
                 ServerRuntime original = mock(ServerRuntime.class);
                 ServerRuntime replacement = mock(ServerRuntime.class);
                 when(original.isOpen()).thenReturn(true);
                 runtimes.when(() -> ServerRuntimeRegistry.get(connection.server)).thenReturn(original);
-                legacy.when(() -> LegacyServerRegistry.get(connection.server)).thenReturn(null);
                 connection.deferServerExecution.set(true);
 
                 NetworkLifecycle.handleHello(hello(), context(connection));
@@ -216,17 +202,8 @@ class NetworkLifecycleTest {
         return context;
     }
 
-    private static void withBackend(String backend, Runnable action) {
-        String previous = System.getProperty("syncmaterial.backend");
-        System.setProperty("syncmaterial.backend", backend);
-        try {
-            action.run();
-        } finally {
-            if (previous == null) {
-                System.clearProperty("syncmaterial.backend");
-            } else {
-                System.setProperty("syncmaterial.backend", previous);
-            }
-        }
+    private static void withFoundationBackend(Runnable action) {
+        NetworkLifecycle.useBackendForTests(FoundationNetworkAdapter.backend());
+        action.run();
     }
 }

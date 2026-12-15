@@ -31,10 +31,51 @@ import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 public final class FoundationNetworkAdapter {
     private static final Map<ServerRuntime, FoundationDeliveryTracker> DELIVERIES = new ConcurrentHashMap<>();
     private static final Map<ServerRuntime, Set<SnapshotRetry>> SNAPSHOT_RETRIES = new ConcurrentHashMap<>();
+    private static final NetworkBackend BACKEND = new NetworkBackend() {
+        @Override
+        public void register() {
+            FoundationNetworkAdapter.register();
+        }
+
+        @Override
+        public HelloSession captureHello(MinecraftServer server) {
+            var registered = ServerRuntimeRegistry.get(server);
+            var runtime = registered != null && registered.isOpen() ? registered : null;
+            if (runtime == null) return null;
+            return new HelloSession() {
+                @Override
+                public boolean isCurrent(ServerPlayer player) {
+                    return ServerRuntimeRegistry.get(server) == runtime
+                            && runtime.isOpen()
+                            && ServerIdentity.isConnectedTo(server, player);
+                }
+
+                @Override
+                public void accepted(ServerPlayer player, Object connection) {
+                    runtime.connected(player.getUUID(), connection);
+                    FoundationNetworkAdapter.sendInitialData(server, player);
+                }
+            };
+        }
+
+        @Override
+        public void onPlayerDisconnect(MinecraftServer server, ServerPlayer player, Object connection) {
+            var runtime = ServerRuntimeRegistry.get(server);
+            var current = server.getPlayerList().getPlayer(player.getUUID());
+            if (runtime != null && (current == null || current == player)) {
+                FoundationNetworkAdapter.onPlayerDisconnect(runtime, player.getUUID());
+                runtime.disconnected(player.getUUID(), connection);
+            }
+        }
+    };
 
     private record SnapshotRetry(FoundationDeliveryTracker.ProjectToken token) {}
 
     private FoundationNetworkAdapter() {}
+
+    public static NetworkBackend backend() {
+        return BACKEND;
+    }
 
     public static void register() {
         ServerPlayNetworking.registerGlobalReceiver(MaterialStatsRequestC2SPacket.ID, (request, context) -> {

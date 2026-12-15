@@ -15,7 +15,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
-/** 双后端必须保留完全相同的 15 个业务 C2S 表面，Hello 独立注册。 */
+/** 公共测试只断言 Foundation 与生命周期，不加载 legacy 后端类型。 */
 class NetworkSurfaceContractTest {
     private static final Set<CustomPacketPayload.Type<?>> BUSINESS_IDS = Set.of(
             MaterialStatsRequestC2SPacket.ID,
@@ -42,30 +42,22 @@ class NetworkSurfaceContractTest {
     }
 
     @Test
-    void bothBackendsRegisterTheSameFifteenBusinessReceivers() {
-        List<CustomPacketPayload.Type<?>> legacy = captureReceivers(LegacyNetworkAdapter::register);
+    void foundationRegistersTheFifteenBusinessReceivers() {
         List<CustomPacketPayload.Type<?>> foundation = captureReceivers(FoundationNetworkAdapter::register);
 
-        assertBusinessSurface(legacy);
-        assertBusinessSurface(foundation);
-        assertEquals(Set.copyOf(legacy), Set.copyOf(foundation));
+        assertEquals(15, foundation.size());
+        assertEquals(BUSINESS_IDS, Set.copyOf(foundation));
         assertFalse(BUSINESS_IDS.contains(HelloC2SPacket.ID));
     }
 
     @Test
-    void helloIsOwnedByLifecycleRatherThanBusinessAdapters() {
-        assertFalse(captureReceivers(LegacyNetworkAdapter::register).contains(HelloC2SPacket.ID));
+    void helloIsOwnedByLifecycleRatherThanFoundationAdapter() {
         assertFalse(captureReceivers(FoundationNetworkAdapter::register).contains(HelloC2SPacket.ID));
         try (MockedStatic<SyncMaterial> syncMaterial = mockStatic(SyncMaterial.class)) {
             syncMaterial.when(SyncMaterial::getModVersion).thenReturn("test");
             assertEquals(List.of(HelloC2SPacket.ID),
                     captureReceivers(NetworkLifecycle::registerHandshakeReceiver));
         }
-    }
-
-    private static void assertBusinessSurface(List<CustomPacketPayload.Type<?>> actual) {
-        assertEquals(15, actual.size(), "业务 receiver 数量必须保持为 15");
-        assertEquals(BUSINESS_IDS, Set.copyOf(actual));
     }
 
     private static List<CustomPacketPayload.Type<?>> captureReceivers(Runnable registration) {
