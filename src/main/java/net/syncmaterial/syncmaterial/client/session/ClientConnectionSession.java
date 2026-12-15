@@ -10,7 +10,6 @@ import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.TeamManagementClient;
 import net.syncmaterial.syncmaterial.client.gui.EditorResponseRouter;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector;
-import net.syncmaterial.syncmaterial.client.gui.SyncMaterialList;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
 
@@ -31,7 +30,6 @@ public final class ClientConnectionSession implements AutoCloseable {
     private final StagingAreaSelector selector;
     private final EditorResponseRouter editorResponses;
     private final DimensionChangeTracker dimensions = new DimensionChangeTracker();
-    private SyncMaterialList materialList;
     private volatile long catalogRevision = -1;
     private volatile boolean hudVisible = true;
     private int pickupRecomputeTicks;
@@ -73,8 +71,6 @@ public final class ClientConnectionSession implements AutoCloseable {
     public StagingAreaSelector selector() { return selector; }
     public EditorResponseRouter editorResponses() { return editorResponses; }
     public DimensionChangeTracker dimensions() { return dimensions; }
-    public SyncMaterialList materialList() { return materialList; }
-    public void materialList(SyncMaterialList value) { this.materialList = value; }
     public long catalogRevision() { return catalogRevision; }
     public void catalogRevision(long value) { this.catalogRevision = value; }
     public boolean hudVisible() { return hudVisible; }
@@ -112,8 +108,6 @@ public final class ClientConnectionSession implements AutoCloseable {
         inventory.clear();
         pickup.clear();
         teamManagement.clear();
-        if (materialList != null) materialList.clearBindings();
-        materialList = null;
         catalogRevision = -1;
         dimensions.reset();
     }

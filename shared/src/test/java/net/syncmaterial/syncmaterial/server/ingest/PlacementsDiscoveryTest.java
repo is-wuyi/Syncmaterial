@@ -1,8 +1,10 @@
 package net.syncmaterial.syncmaterial.server.ingest;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -97,6 +99,44 @@ class PlacementsDiscoveryTest {
             Files.writeString(placements, "not valid json");
             org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, discovery::scan);
             assertTrue(store.findProject("a").get().isPresent());
+        }
+    }
+
+    @Test
+    void sizeBoundAcceptsNormalDocumentAndRejectsOversizedDeletion() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        var changed = new CopyOnWriteArrayList<String>();
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        int maxBytes = 8 * 1024 * 1024;
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store,
+                     path -> List.of(new MaterialCount("minecraft:stone", 32)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, changed::add, errors::add);
+            String normal = documentWithPadding(entry("a", "hashA"), maxBytes);
+            assertEquals(maxBytes, normal.getBytes(StandardCharsets.UTF_8).length);
+            Files.writeString(placements, normal);
+
+            discovery.scan();
+
+            await(() -> changed.size() == 1 && store.findProject("a").join().isPresent());
+            assertTrue(errors.isEmpty());
+
+            // This is valid, complete JSON which would authorize deletion if it were parsed.
+            // The byte bound must reject it before its empty placements array is acted upon.
+            String oversized = documentWithPadding("", maxBytes + 1);
+            assertEquals(maxBytes + 1, oversized.getBytes(StandardCharsets.UTF_8).length);
+            Files.writeString(placements, oversized);
+            var error = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    discovery::scan);
+
+            assertEquals("Placements file exceeds its size limit", error.getMessage());
+            assertTrue(store.findProject("a").get(5, TimeUnit.SECONDS).isPresent(),
+                    "an oversized complete document must not delete durable projects");
+            assertEquals(1, changed.size());
+            assertTrue(errors.isEmpty());
         }
     }
 
@@ -578,6 +618,159 @@ class PlacementsDiscoveryTest {
         }
     }
 
+    @Test
+    void staleIngestSuccessCannotCompleteSameMetadataReplacementOrHideItsFailure() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        var changed = new CopyOnWriteArrayList<String>();
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        var ingests = new CopyOnWriteArrayList<CompletableFuture<Void>>();
+        var removals = new CopyOnWriteArrayList<CompletableFuture<Void>>();
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store,
+                     path -> List.of(new MaterialCount("minecraft:stone", 32)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, files, ingest, changed::add, errors::add,
+                    recoveries::incrementAndGet,
+                    metadata -> {
+                        assertEquals("a", metadata.id());
+                        assertEquals("hashA", metadata.hash());
+                        CompletableFuture<Void> operation = new CompletableFuture<>();
+                        ingests.add(operation);
+                        return operation;
+                    },
+                    projectId -> {
+                        assertEquals("a", projectId);
+                        CompletableFuture<Void> operation = new CompletableFuture<>();
+                        removals.add(operation);
+                        return operation;
+                    });
+
+            Files.writeString(placements, document(entry("a", "hashA")));
+            discovery.scan();
+            assertEquals(1, ingests.size());
+
+            // R1 revokes I1, then I2 announces exactly the same metadata. Their equal values
+            // must not allow I1's completion to claim I2's operation slot.
+            Files.writeString(placements, document());
+            discovery.scan();
+            assertEquals(1, removals.size());
+            Files.writeString(placements, document(entry("a", "hashA")));
+            discovery.scan();
+            assertEquals(2, ingests.size());
+
+            ingests.get(0).complete(null);
+            assertTrue(changed.isEmpty(), "stale I1 must not announce I2 as committed");
+            assertEquals(0, recoveries.get(), "stale I1 must not recover while I2 is in flight");
+            assertTrue(errors.isEmpty());
+
+            var secondFailure = new java.io.IOException("I2 failure");
+            ingests.get(1).completeExceptionally(secondFailure);
+            assertEquals(List.of("a"), changed);
+            assertEquals(List.of(secondFailure), errors);
+            assertEquals(0, recoveries.get());
+
+            discovery.scan();
+            assertEquals(3, ingests.size(), "I2's failure must remain visible and schedule a retry");
+            assertEquals(0, recoveries.get());
+            ingests.get(2).complete(null);
+            assertEquals(List.of("a", "a"), changed);
+            assertEquals(1, recoveries.get());
+            assertEquals(List.of(secondFailure), errors);
+        }
+    }
+
+    @Test
+    void staleRemovalSuccessCannotCompleteLaterRemovalGeneration() throws Exception {
+        runRemovalGenerationScenario(false);
+    }
+
+    @Test
+    void staleRemovalFailureCannotConsumeFailedLaterRemovalRetryOrRecovery() throws Exception {
+        runRemovalGenerationScenario(true);
+    }
+
+    private void runRemovalGenerationScenario(boolean failureScenario) throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Path fileA = Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        SchematicMetadata existing = storedMetadata("a", "Test", fileA, "hashA");
+        var changed = new CopyOnWriteArrayList<String>();
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        var removals = new CopyOnWriteArrayList<CompletableFuture<Void>>();
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store,
+                     path -> List.of(new MaterialCount("minecraft:stone", 32)), executor)) {
+            store.ingest(existing, List.of(new MaterialCount("minecraft:stone", 32)), "fixture")
+                    .get(5, TimeUnit.SECONDS);
+            var discovery = new PlacementsDiscovery(placements, files, ingest, changed::add, errors::add,
+                    recoveries::incrementAndGet, projectId -> {
+                        assertEquals("a", projectId);
+                        CompletableFuture<Void> removal = new CompletableFuture<>();
+                        removals.add(removal);
+                        return removal;
+                    });
+
+            // R1 remains in flight while I2 reappears and commits, then R2 removes it again.
+            Files.writeString(placements, document());
+            discovery.scan();
+            assertEquals(1, removals.size());
+            assertEquals(0, recoveries.get());
+
+            Files.writeString(placements, document(entry("a", "hashA")));
+            discovery.scan();
+            await(() -> changed.size() == 1 && recoveries.get() == 1);
+            assertEquals(1, removals.size());
+
+            Files.writeString(placements, document());
+            discovery.scan();
+            assertEquals(2, removals.size());
+            int changedBeforeStaleCompletion = changed.size();
+            int recoveriesBeforeStaleCompletion = recoveries.get();
+
+            // R1 is stale now. Neither its success nor its failure may consume R2's state.
+            if (failureScenario) {
+                removals.get(0).completeExceptionally(new java.io.IOException("stale R1 failure"));
+            } else {
+                removals.get(0).complete(null);
+            }
+            assertEquals(changedBeforeStaleCompletion, changed.size(),
+                    "stale R1 must not announce completion of R2");
+            assertEquals(recoveriesBeforeStaleCompletion, recoveries.get(),
+                    "stale R1 must not re-arm logging while R2 is in flight");
+            assertTrue(errors.isEmpty(), "stale R1 must not report a failure owned by R2");
+
+            if (!failureScenario) {
+                removals.get(1).complete(null);
+                assertEquals(changedBeforeStaleCompletion + 1, changed.size());
+                assertEquals(recoveriesBeforeStaleCompletion + 1, recoveries.get());
+                assertTrue(errors.isEmpty());
+                return;
+            }
+
+            var secondFailure = new java.io.IOException("R2 failure");
+            removals.get(1).completeExceptionally(secondFailure);
+            assertEquals(changedBeforeStaleCompletion + 1, changed.size());
+            assertEquals(recoveriesBeforeStaleCompletion, recoveries.get(),
+                    "a failed R2 must keep the failure channel active");
+            assertEquals(List.of(secondFailure), errors);
+
+            // failedRemovals is the only remaining intent after R2 fails: the next complete
+            // scan must schedule R3 rather than letting the stale R1 callback erase it.
+            discovery.scan();
+            assertEquals(3, removals.size(), "failed R2 must be retried by the next complete scan");
+            assertEquals(recoveriesBeforeStaleCompletion, recoveries.get());
+            removals.get(2).complete(null);
+            assertEquals(changedBeforeStaleCompletion + 2, changed.size());
+            assertEquals(recoveriesBeforeStaleCompletion + 1, recoveries.get());
+            assertEquals(List.of(secondFailure), errors);
+        }
+    }
+
     private static void await(java.util.function.BooleanSupplier condition) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!condition.getAsBoolean()) {
@@ -611,5 +804,13 @@ class PlacementsDiscoveryTest {
 
     private static String document(String... entries) {
         return "{\"placements\":[" + String.join(",", entries) + "]}";
+    }
+
+    private static String documentWithPadding(String entries, int byteSize) {
+        String prefix = "{\"placements\":[" + entries + "],\"padding\":\"";
+        String suffix = "\"}";
+        int paddingBytes = byteSize - prefix.getBytes(StandardCharsets.UTF_8).length
+                - suffix.getBytes(StandardCharsets.UTF_8).length;
+        return prefix + "a".repeat(paddingBytes) + suffix;
     }
 }

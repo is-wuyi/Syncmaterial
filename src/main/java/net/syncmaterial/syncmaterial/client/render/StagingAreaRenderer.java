@@ -32,8 +32,8 @@ import fi.dy.masa.malilib.render.RenderUtils;
 import fi.dy.masa.malilib.util.data.Color4f;
 
 import net.syncmaterial.syncmaterial.client.WarehouseVisibility;
+import net.syncmaterial.syncmaterial.client.PickupModeState;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector;
-import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.session.ClientConnectionSession;
 import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigResponseS2CPacket;
@@ -859,6 +859,21 @@ public class StagingAreaRenderer implements IRenderer
     }
 
     /**
+     * 当前会话的取货过滤条件：取货模式返回该会话 {@link PickupModeState#getNeededItemIds()}，
+     * 非取货模式或无会话返回 null（显示全部容器）。只读，不写任何状态。
+     */
+    @Nullable
+    public static Set<String> pickupFilterItemIds(@Nullable ClientConnectionSession session)
+    {
+        if (session == null)
+        {
+            return null;
+        }
+        PickupModeState pickup = session.pickup();
+        return pickup.isActive() ? pickup.getNeededItemIds() : null;
+    }
+
+    /**
      * 当前连接的服务器标识，用于隔离不同服务器的仓库隐藏状态。
      *
      * <p>仓库 ID 是服务端自增值，跨服、跨单人存档都会重复，必须带来源前缀：</p>
@@ -1030,7 +1045,7 @@ public class StagingAreaRenderer implements IRenderer
         renderWarehouseAreas(mc, sides, state, selector);
 
         // Phase 5: 仓库容器蓝色线框高亮
-        renderWarehouseContainers(mc, state, playerWorldId);
+        renderWarehouseContainers(mc, session, state, playerWorldId);
 
         profiler.pop();
     }
@@ -1140,7 +1155,8 @@ public class StagingAreaRenderer implements IRenderer
         }
     }
 
-    private void renderWarehouseContainers(Minecraft mc, State state, String playerWorldId)
+    private void renderWarehouseContainers(Minecraft mc, ClientConnectionSession session,
+                                           State state, String playerWorldId)
     {
         net.minecraft.world.level.Level level = mc.level;
         if (mc.player == null || level == null)
@@ -1159,10 +1175,9 @@ public class StagingAreaRenderer implements IRenderer
         }
 
         // 取货模式下只显示包含需要材料的箱子（过滤本体在
-        // filterContainersForPickup，与测试共用同一实现）
-        Set<String> neededItemIds = GuiMaterialList.isPickupModeStatic()
-            ? net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().getNeededItemIds()
-            : null;
+        // filterContainersForPickup，与测试共用同一实现）；判断与需求集都来自
+        // 当前渲染所用会话的同一个 PickupModeState。
+        Set<String> neededItemIds = pickupFilterItemIds(session);
 
         // 2. 渲染容器线框（大箱子用 CHEST_TYPE 属性检测，渲染覆盖整个双箱区域）
         Color4f containerColor = this.getContainerHighlightColor();

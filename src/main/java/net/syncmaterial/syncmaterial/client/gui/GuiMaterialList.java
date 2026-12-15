@@ -206,7 +206,6 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     public boolean isOwner() { return !this.previewMode && isOwner; }
     public boolean isPreviewMode() { return this.previewMode; }
     public boolean isPickupMode() { return net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive(); }
-    public static boolean isPickupModeStatic() { return net.syncmaterial.syncmaterial.client.session.ClientSessionManager.pickup().isActive(); }
 
     /**
      * 更新数据新鲜度警告（从协作状态包接收）

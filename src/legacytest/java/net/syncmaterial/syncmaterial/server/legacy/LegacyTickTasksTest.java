@@ -91,4 +91,35 @@ class LegacyTickTasksTest {
         tasks.tick();
         assertEquals(1, scans.get());
     }
+
+    @Test
+    void retryGateUsesClockAndEnforcesAttemptBound() {
+        AtomicLong time = new AtomicLong();
+        long interval = Duration.ofSeconds(30).toNanos();
+        LegacyTickTasks.RetryGate gate = new LegacyTickTasks.RetryGate(time::get, interval, 2);
+
+        assertTrue(gate.schedule());
+        assertFalse(gate.tryAcquire());
+        time.addAndGet(interval - 1);
+        assertFalse(gate.tryAcquire());
+        time.incrementAndGet();
+        assertTrue(gate.tryAcquire());
+        assertTrue(gate.schedule());
+        time.addAndGet(interval);
+        assertTrue(gate.tryAcquire());
+        assertFalse(gate.schedule(), "达到上限后不得再次排程");
+
+        gate.reset();
+        assertTrue(gate.schedule(), "新文件事件应开启新的有界重试窗口");
+    }
+
+    @Test
+    void retryGateClockWrapUsesElapsedDifference() {
+        long interval = Duration.ofSeconds(30).toNanos();
+        AtomicLong time = new AtomicLong(Long.MAX_VALUE - Duration.ofSeconds(2).toNanos());
+        LegacyTickTasks.RetryGate gate = new LegacyTickTasks.RetryGate(time::get, interval, 1);
+        gate.schedule();
+        time.addAndGet(interval);
+        assertTrue(gate.tryAcquire());
+    }
 }

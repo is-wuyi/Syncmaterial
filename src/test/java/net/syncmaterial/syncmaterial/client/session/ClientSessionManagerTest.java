@@ -10,7 +10,6 @@ import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.syncmaterial.syncmaterial.client.gui.SyncMaterialList;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.HelloS2CPacket;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
@@ -107,16 +106,18 @@ class ClientSessionManagerTest {
 
     @Test
     void joinClosesPreviousBeforePublishingTheReplacement() {
-        ClientConnectionSession a = ClientSessionManager.join(new Object());
         List<Optional<ClientConnectionSession>> observedDuringClose = new ArrayList<>();
-        SyncMaterialList list = mock(SyncMaterialList.class);
-        doAnswer(invocation -> {
-            observedDuringClose.add(ClientSessionManager.current());
-            return null;
-        }).when(list).clearBindings();
-        a.materialList(list);
-
-        ClientConnectionSession b = ClientSessionManager.join(new Object());
+        ClientConnectionSession a;
+        ClientConnectionSession b;
+        try (var ignored = org.mockito.Mockito.mockConstruction(ClientProjectCoordinator.class,
+                (coordinator, context) -> doAnswer(invocation -> {
+                    observedDuringClose.add(ClientSessionManager.current());
+                    return null;
+                }).when(coordinator).close())) {
+            a = ClientSessionManager.join(new Object());
+            b = ClientSessionManager.join(new Object());
+            assertEquals(2, ignored.constructed().size(), "每个连接都应创建自己的协调器");
+        }
 
         assertFalse(observedDuringClose.isEmpty(), "旧会话关闭应触发界面解绑回调");
         assertTrue(observedDuringClose.get(0).isEmpty(),

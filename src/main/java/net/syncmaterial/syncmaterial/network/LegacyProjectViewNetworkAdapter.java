@@ -723,16 +723,21 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
             sendOperation(view, request, false, false, "材料不存在", materialId);
             return;
         }
-        if (request.action() == ProjectViewAction.JOIN) {
-            join(request, player, projectId, materialId, playerName, collaboration);
-        } else {
-            leave(request, player, projectId, materialId, playerName, collaboration);
+        CollaborationOutcome outcome = request.action() == ProjectViewAction.JOIN
+                ? join(request, player, projectId, materialId, playerName, collaboration)
+                : leave(request, player, projectId, materialId, playerName, collaboration);
+        if (outcome.membershipChanged()) {
+            ModNetworkHandler.publishCollaborationMembershipChange(owner, player, projectId, materialId,
+                    request.action() == ProjectViewAction.JOIN);
         }
-        publishProgressAfterOperation(projectId, view);
+        if (outcome.publishProgress()) {
+            publishProgressAfterOperation(projectId, view);
+        }
     }
 
-    private void join(ProjectViewCommandC2SPacket request, ServerPlayer player, String projectId,
-                      int materialId, String playerName, CollaborationManager collaboration)
+    private CollaborationOutcome join(ProjectViewCommandC2SPacket request, ServerPlayer player,
+                                      String projectId, int materialId, String playerName,
+                                      CollaborationManager collaboration)
             throws SQLException {
         boolean allowed;
         try {
@@ -741,23 +746,23 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
         } catch (SQLException failure) {
             sendOperation(matchingViewUnchecked(player, request), request, false, false,
                     "权限检查失败", materialId);
-            return;
+            return CollaborationOutcome.NONE;
         }
         if (!allowed) {
             sendOperation(matchingViewUnchecked(player, request), request, false, false,
                     "没有自行认领权限", materialId);
-            return;
+            return CollaborationOutcome.NONE;
         }
         for (ProjectViewCommandC2SPacket.InventoryCount observation : request.inventory()) {
             if (observation.count() > Integer.MAX_VALUE) {
                 sendOperation(matchingViewUnchecked(player, request), request, false, false,
                         "初始库存数量超出旧后端可记录范围", materialId);
-                return;
+                return CollaborationOutcome.NONE;
             }
             if (!LegacyProjectProgressReader.materialExists(owner, projectId, observation.materialId())) {
                 sendOperation(matchingViewUnchecked(player, request), request, false, false,
                         "上报材料不属于该项目", materialId);
-                return;
+                return CollaborationOutcome.NONE;
             }
         }
         boolean wasMember = collaboration.isCollaborating(projectId, materialId, playerName);
@@ -765,7 +770,7 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
         if (!joined || !collaboration.isCollaborating(projectId, materialId, playerName)) {
             sendOperation(matchingViewUnchecked(player, request), request, false, false,
                     "加入协作失败", materialId);
-            return;
+            return CollaborationOutcome.NONE;
         }
         boolean observationsRecorded = true;
         long targetCount = request.inventory().stream()
@@ -781,33 +786,36 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
                     materialId, failure);
         }
         boolean changed = !wasMember;
-        if (changed) {
-            owner.markClaimEpoch(playerName, projectId, materialId);
-        }
         sendOperation(matchingViewUnchecked(player, request), request, observationsRecorded, changed,
                 observationsRecorded ? (changed ? "已加入协作" : "已在协作中")
                         : "认领已提交，但目标材料初始库存写入失败，请刷新", materialId);
+        // A repeated JOIN still carries a fresh target observation even though membership is idempotent.
+        return new CollaborationOutcome(changed, true);
     }
 
-    private void leave(ProjectViewCommandC2SPacket request, ServerPlayer player, String projectId,
-                       int materialId, String playerName, CollaborationManager collaboration) {
+    private CollaborationOutcome leave(ProjectViewCommandC2SPacket request, ServerPlayer player,
+                                       String projectId, int materialId, String playerName,
+                                       CollaborationManager collaboration) {
         boolean wasMember = collaboration.isCollaborating(projectId, materialId, playerName);
         if (!wasMember) {
             sendOperation(matchingViewUnchecked(player, request), request, true, false,
                     "未参与该材料", materialId);
-            return;
+            return CollaborationOutcome.NONE;
         }
         boolean left = collaboration.leaveCollaboration(projectId, materialId, playerName);
         boolean stillMember = collaboration.isCollaborating(projectId, materialId, playerName);
         if (!left || stillMember) {
             sendOperation(matchingViewUnchecked(player, request), request, false, false,
                     "退出协作失败", materialId);
-            return;
+            return CollaborationOutcome.NONE;
         }
-        owner.clearClaimEpoch(playerName, projectId, materialId);
-        owner.forgetInventory(player.getUUID(), projectId, materialId);
         sendOperation(matchingViewUnchecked(player, request), request, true, true,
                 "已退出协作", materialId);
+        return new CollaborationOutcome(true, true);
+    }
+
+    private record CollaborationOutcome(boolean membershipChanged, boolean publishProgress) {
+        private static final CollaborationOutcome NONE = new CollaborationOutcome(false, false);
     }
 
     private void sendOperation(ProjectViewTracker.View view, ProjectViewCommandC2SPacket request,
@@ -1117,6 +1125,7 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
     }
 
     private boolean recordConnection(UUID playerId, Object connection, long generation) {
+        long replacedGeneration;
         synchronized (this) {
             if (closed) return false;
             ConnectionState previous = connections.get(playerId);
@@ -1128,11 +1137,15 @@ public final class LegacyProjectViewNetworkAdapter implements AutoCloseable {
             }
             if (previous != null) {
                 viewDimensions.keySet().removeIf(key -> key.playerId().equals(playerId)
-                        && key.connection() != generation);
+                        && key.connection() == previous.generation);
             }
+            replacedGeneration = previous == null ? 0L : previous.generation;
             connections.put(playerId, new ConnectionState(connection, generation));
-            return true;
         }
+        if (replacedGeneration > 0L) {
+            owner.views().disconnected(playerId, replacedGeneration);
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------

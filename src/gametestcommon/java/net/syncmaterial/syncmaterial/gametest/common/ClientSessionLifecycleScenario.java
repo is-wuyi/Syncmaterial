@@ -94,7 +94,8 @@ public final class ClientSessionLifecycleScenario {
         first.getMaterialList().getHudRenderer().setShouldRender(false);
         ctx.runOnClient(client -> first.closeGui(false));
         ctx.waitFor(client -> ClientScreenAccess.currentScreen(client) == null);
-        if (session.materialList() == null || !session.materialList().hasProjectProgress()
+        if (session.projectCoordinator().materialList() == null
+                || !session.projectCoordinator().materialList().hasProjectProgress()
                 || !InventoryWatcher.isWatching()) {
             throw new AssertionError("正常关闭GUI错误地停止了项目数据流");
         }

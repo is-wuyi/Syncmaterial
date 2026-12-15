@@ -20,6 +20,7 @@ import fi.dy.masa.malilib.util.StringUtils;
 import net.syncmaterial.syncmaterial.client.InventoryScanner;
 import net.syncmaterial.syncmaterial.client.infohud.IInfoHudRenderer;
 import net.syncmaterial.syncmaterial.client.infohud.RenderPhase;
+import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 import net.syncmaterial.syncmaterial.core.ProjectProgressMaterialView;
 
 public class MaterialListHudRenderer implements IInfoHudRenderer {
@@ -112,7 +113,7 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
     /*public int render(GuiGraphics drawContext, int xOffset, int yOffset, HudAlignment alignment) {
     *///?}
         Minecraft mc = Minecraft.getInstance();
-        boolean isPickupMode = GuiMaterialList.isPickupModeStatic();
+        boolean isPickupMode = sessionPickupMode();
 
         // 每次渲染都从当前材料列表重新投影：没有 2 秒缓存，也没有"上次渲染的列表"。
         // 模式切换、目录/进度推送和背包变化都必须在同一帧反映出来。
@@ -284,6 +285,16 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
     private String title(boolean pickupMode, Font font, int maxWidth) {
         return GuiBase.TXT_BOLD + font.plainSubstrByWidth(titleText(this.materialList.getTitle(), pickupMode), maxWidth)
                 + GuiBase.TXT_RST;
+    }
+
+    /**
+     * 取货模式只读当前连接会话的 {@code PickupModeState}：重连后新会话不继承旧状态，
+     * 无会话按非取货模式渲染（fail-closed）。写入入口仍然只有材料清单 GUI 的取货开关。
+     */
+    static boolean sessionPickupMode() {
+        return ClientSessionManager.current()
+                .map(session -> session.pickup().isActive())
+                .orElse(false);
     }
 
     public static String titleText(String projectName, boolean pickupMode) {

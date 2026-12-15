@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -179,6 +180,83 @@ public class LegacySchematicIngestTest {
         assertSchematic("s1", "hash1", "Player1");
         assertEquals(10, materialCount("s1", "minecraft:stone"));
         assertEquals(List.of("s1"), changed, "复用任务只应发布一次");
+    }
+
+    @Test
+    void sameHashRenameWhileInflight_reusesParseButCommitsLatestWatcherMetadata() throws Exception {
+        Path original = writeLitematic("hash1");
+        Path renamed = writeLitematic("renamed");
+        CompletableFuture<List<MaterialEntry>> pending = new CompletableFuture<>();
+        when(parser.parseAsync(anyString())).thenReturn(pending);
+        LegacySchematicIngest.Job first = ingest.submit(metadata("s1", "hash1", original,
+                LegacySchematicIngest.Source.WATCHER, true));
+
+        LegacySchematicIngest.Job rename = ingest.submit(new LegacySchematicIngest.Metadata(
+                "s1", "在途改名", renamed, "hash1", "Player1",
+                LegacySchematicIngest.Source.WATCHER, false));
+
+        assertSame(first, rename);
+        pending.complete(List.of(new MaterialEntry(0, new ItemStack(Items.STONE), 10)));
+        verify(parser, times(1)).parseAsync(anyString());
+        assertEquals("在途改名", schematicColumn("name", "s1"));
+        assertEquals(renamed.toString(), schematicColumn("file_path", "s1"));
+        assertEquals(10, materialCount("s1", "minecraft:stone"));
+    }
+
+    @Test
+    void sameHashRenameDuringCommit_followsUpWithLatestConsistentMetadata() throws Exception {
+        Path original = writeLitematic("hash1");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", original,
+                LegacySchematicIngest.Source.WATCHER, true));
+        changed.clear();
+        ExecutorService serializer = Executors.newSingleThreadExecutor();
+        ingest.close();
+        ingest = new LegacySchematicIngest(owner, serializer);
+        SchematicDatabase spyDb = spy(db);
+        CountDownLatch firstUpdate = new CountDownLatch(1);
+        CountDownLatch releaseUpdate = new CountDownLatch(1);
+        AtomicBoolean pauseFirst = new AtomicBoolean(true);
+        AtomicInteger metadataUpdates = new AtomicInteger();
+        doAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.startsWith("UPDATE schematics SET name")) {
+                metadataUpdates.incrementAndGet();
+                if (pauseFirst.compareAndSet(true, false)) {
+                    firstUpdate.countDown();
+                    try {
+                        if (!releaseUpdate.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("commit window release timed out");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+            return invocation.callRealMethod();
+        }).when(spyDb).executeUpdate(anyString(), any(Object[].class));
+        when(owner.database()).thenReturn(spyDb);
+        Path firstPath = writeLitematic("rename-one");
+        Path latestPath = writeLitematic("rename-two");
+
+        LegacySchematicIngest.Job first = ingest.submit(new LegacySchematicIngest.Metadata(
+                "s1", "第一次改名", firstPath, "hash1", "Player1",
+                LegacySchematicIngest.Source.WATCHER, false));
+        assertTrue(firstUpdate.await(5, TimeUnit.SECONDS));
+        LegacySchematicIngest.Job latest = ingest.submit(new LegacySchematicIngest.Metadata(
+                "s1", "第二次改名", latestPath, "hash1", "Player1",
+                LegacySchematicIngest.Source.WATCHER, false));
+        assertSame(first, latest);
+        assertFalse(first.completion().isDone(), "COMMITTING 改名后必须等待后续元数据提交");
+        releaseUpdate.countDown();
+        first.completion().get(5, TimeUnit.SECONDS);
+
+        assertEquals(2, metadataUpdates.get(), "提交窗口后的改名必须有后续元数据任务");
+        assertEquals("第二次改名", schematicColumn("name", "s1"));
+        assertEquals(latestPath.toString(), schematicColumn("file_path", "s1"));
+        verify(parser, times(1)).parseAsync(anyString());
+        assertEquals(List.of("s1"), changed, "中间元数据不得单独发布");
     }
 
     @Test
@@ -389,6 +467,55 @@ public class LegacySchematicIngestTest {
     }
 
     @Test
+    void existingSameHash_watcherRenameUpdatesOnlyMetadataAcrossRestart() throws Exception {
+        Path original = writeLitematic("hash1");
+        when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
+                new MaterialEntry(0, new ItemStack(Items.STONE), 10))));
+        ingest.submit(metadata("s1", "hash1", original,
+                LegacySchematicIngest.Source.WATCHER, true));
+        int materialId = onlyMaterialId("s1");
+        CollaborationManager realCollaboration = useRealCollaboration();
+        assertTrue(realCollaboration.joinCollaboration("s1", materialId, "Alice"));
+        insertStagingArea("s1");
+        String createdAt = schematicColumn("created_at", "s1");
+        String claimId = queryColumn("SELECT id FROM claims WHERE schematic_id = ? AND material_id = ?",
+                "s1", materialId);
+        changed.clear();
+
+        ingest.close();
+        ingest = new LegacySchematicIngest(owner, new DirectExecutor());
+        Path renamed = Files.writeString(original.resolveSibling("renamed.litematic"), "dummy");
+        LegacySchematicIngest.Job rename = ingest.submit(new LegacySchematicIngest.Metadata(
+                "s1", "改名后的项目", renamed, "hash1", "Player1",
+                LegacySchematicIngest.Source.WATCHER, false));
+
+        assertNotNull(rename);
+        assertTrue(rename.completion().isDone());
+        verify(parser, times(1)).parseAsync(anyString());
+        assertEquals("改名后的项目", schematicColumn("name", "s1"));
+        assertEquals(renamed.toString(), schematicColumn("file_path", "s1"));
+        assertEquals(createdAt, schematicColumn("created_at", "s1"));
+        assertEquals(materialId, onlyMaterialId("s1"));
+        assertEquals(10, materialCount("s1", "minecraft:stone"));
+        assertEquals(claimId, queryColumn("SELECT id FROM claims WHERE schematic_id = ? AND material_id = ?",
+                "s1", materialId));
+        assertTrue(realCollaboration.isCollaborating("s1", materialId, "Alice"));
+        assertEquals(1, rowCount("SELECT COUNT(*) FROM staging_areas WHERE schematic_id = 's1'"));
+        assertEquals(List.of("s1"), changed, "改名必须触发区域配置及项目视图刷新");
+
+        db.close();
+        db = new SchematicDatabase();
+        db.initialize(tempDir.resolve("ingest-test.db").toString());
+        when(owner.database()).thenReturn(db);
+        assertEquals("改名后的项目", schematicColumn("name", "s1"));
+        assertEquals(materialId, onlyMaterialId("s1"));
+        assertEquals(claimId, queryColumn("SELECT id FROM claims WHERE schematic_id = ? AND material_id = ?",
+                "s1", materialId));
+        assertEquals("改名后的项目",
+                net.syncmaterial.syncmaterial.server.PlacementsUtil.getDisplayName(owner, "s1"));
+    }
+
+    @Test
     void existingSameHash_uploadSkipsWithoutNotify() throws Exception {
         Path file = writeLitematic("hash1");
         when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of(
@@ -396,12 +523,16 @@ public class LegacySchematicIngestTest {
         ingest.submit(metadata("s1", "hash1", file, LegacySchematicIngest.Source.WATCHER, true));
         changed.clear();
 
-        LegacySchematicIngest.Job job = ingest.submit(metadata("s1", "hash1", file,
+        Path renamed = Files.writeString(file.resolveSibling("upload-rename.litematic"), "dummy");
+        LegacySchematicIngest.Job job = ingest.submit(new LegacySchematicIngest.Metadata(
+                "s1", "上传不得改名", renamed, "hash1", "Other",
                 LegacySchematicIngest.Source.UPLOAD, false));
 
         assertNotNull(job);
         verify(parser, times(1)).parseAsync(anyString());
         assertTrue(changed.isEmpty(), "上传路径保持旧语义：已有项目不覆盖、不广播");
+        assertSchematic("s1", "hash1", "Player1");
+        assertEquals(file.toString(), schematicColumn("file_path", "s1"));
     }
 
     @Test
@@ -895,6 +1026,17 @@ public class LegacySchematicIngestTest {
             int id = rows.getInt(1);
             assertFalse(rows.next(), "测试夹具应只有一种材料: " + schematicId);
             return id;
+        }
+    }
+
+    private String schematicColumn(String column, String schematicId) throws Exception {
+        return queryColumn("SELECT " + column + " FROM schematics WHERE id = ?", schematicId);
+    }
+
+    private String queryColumn(String sql, Object... parameters) throws Exception {
+        try (var rows = db.executeQuery(sql, parameters)) {
+            assertTrue(rows.next(), "查询应返回一行: " + sql);
+            return rows.getString(1);
         }
     }
 

@@ -9,14 +9,8 @@ import net.syncmaterial.syncmaterial.adapter.minecraft.LegacyContainerEvents;
 import net.syncmaterial.syncmaterial.adapter.minecraft.MinecraftAreaSnapshotSource;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.syncmaterial.syncmaterial.api.MaterialStatisticsEngine;
-import net.syncmaterial.syncmaterial.engine.LitematicaParser;
 import net.syncmaterial.syncmaterial.network.NetworkLifecycle;
 import net.syncmaterial.syncmaterial.network.NetworkPayloadTypes;
-import net.syncmaterial.syncmaterial.server.CollaborationManager;
-import net.syncmaterial.syncmaterial.server.DatabaseQueryService;
-import net.syncmaterial.syncmaterial.server.SchematicDatabase;
-import net.syncmaterial.syncmaterial.server.StagingAreaManager;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 import org.slf4j.Logger;
@@ -118,44 +112,6 @@ public class SyncMaterial implements ModInitializer {
                     net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry.get(server));
             net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry.close(server);
         });
-    }
-
-    /**
-     * legacy 兼容 API：获取唯一开放旧上下文中的材料统计引擎；无此类上下文时返回 null。
-     */
-    public static MaterialStatisticsEngine getStatisticsEngine() {
-        LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
-        return context == null ? null : context.engine();
-    }
-
-    /** legacy 兼容 API：获取唯一开放旧上下文中的备货区管理器；无此类上下文时返回 null。 */
-    public static StagingAreaManager getServerStagingAreaManager() {
-        LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
-        return context == null ? null : context.staging();
-    }
-
-    /** legacy 兼容 API：获取唯一开放旧上下文中的数据库；无此类上下文时返回 null。 */
-    public static SchematicDatabase getSharedDatabase() {
-        LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
-        return context == null ? null : context.database();
-    }
-
-    /** legacy 兼容 API：获取唯一开放旧上下文中的查询服务；无此类上下文时返回 null。 */
-    public static DatabaseQueryService getSharedQueryService() {
-        LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
-        return context == null ? null : context.queryService();
-    }
-
-    /** legacy 兼容 API：获取唯一开放旧上下文中的协作管理器；无此类上下文时返回 null。 */
-    public static CollaborationManager getSharedCollaborationManager() {
-        LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
-        return context == null ? null : context.collaboration();
-    }
-
-    /** legacy 兼容 API：获取唯一开放旧上下文中的解析器；无此类上下文时返回 null。 */
-    public static LitematicaParser getSharedParser() {
-        LegacyServerContext context = LegacyServerRegistry.onlyOpenContext();
-        return context == null ? null : context.parser();
     }
 
     /**

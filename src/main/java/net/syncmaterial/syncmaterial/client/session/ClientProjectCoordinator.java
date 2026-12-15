@@ -4,7 +4,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.BiConsumer;
 import fi.dy.masa.malilib.gui.GuiBase;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -69,8 +68,7 @@ public final class ClientProjectCoordinator {
     }
 
     public SyncMaterialList materialList() {
-        // The session field is a read-only compatibility alias for existing direct fixtures.
-        return this.model != null ? this.model : this.session.materialList();
+        return this.model;
     }
 
     public GuiMaterialList materialScreen() {
@@ -228,7 +226,6 @@ public final class ClientProjectCoordinator {
         closeMaterialScreen(this.materialScreen);
         if (this.model != null) this.model.clearBindings();
         this.model = null;
-        this.session.materialList(null);
         this.session.catalogRevision(-1);
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
@@ -290,7 +287,6 @@ public final class ClientProjectCoordinator {
         closeMaterialScreen(this.materialScreen);
         if (this.model != null) this.model.clearBindings();
         this.model = null;
-        this.session.materialList(null);
         this.session.catalogRevision(-1);
         InventoryWatcher.clearContext();
         this.session.pickup().clear();
@@ -327,7 +323,6 @@ public final class ClientProjectCoordinator {
         this.previewLegacyDeputyOwners = List.of();
         next.bindSession(this.session);
         next.getHudRenderer().setShouldRender(this.session.hudVisible());
-        this.session.materialList(next);
         this.session.catalogRevision(this.previewCatalogRevision);
         this.previewCatalogRevision = -1;
         this.requestedProject = projectId;
@@ -403,7 +398,6 @@ public final class ClientProjectCoordinator {
         this.model = new SyncMaterialList(projectId, name);
         this.model.bindSession(this.session);
         this.model.getHudRenderer().setShouldRender(this.session.hudVisible());
-        this.session.materialList(this.model);
         this.session.catalogRevision(-1);
         StagingAreaRenderer.getInstance().activateProject(projectId);
         StagingAreaRenderer.getInstance().setSchematicName(projectId, name);
@@ -736,7 +730,6 @@ public final class ClientProjectCoordinator {
         }
         this.model.clearBindings();
         this.model = null;
-        this.session.materialList(null);
         this.session.catalogRevision(-1);
         this.requestedProject = null;
         InventoryWatcher.clearContext();
@@ -781,25 +774,6 @@ public final class ClientProjectCoordinator {
     public void recomputePickup() {
         this.session.pickup().recompute(this.model == null ? null : this.model.getMaterialsAll(),
                 InventoryScanner.liveCountsByItemId(Minecraft.getInstance().player));
-    }
-
-    /** GUI-facing facade; session-owned bindings implement replay and screen lifetime. */
-    public ClientScreenBindings.ConfigurationSubscription subscribeConfigurations(
-            GuiBase owner, ProjectViewScope scope,
-            BiConsumer<String, List<net.syncmaterial.syncmaterial.core.AreaDefinition>> listener) {
-        return this.screenBindings.subscribeConfigurations(owner, scope, listener);
-    }
-
-    public ClientScreenBindings.ConfigurationSubscription subscribeConfigurations(
-            GuiBase owner, ProjectViewScope scope,
-            BiConsumer<String, List<net.syncmaterial.syncmaterial.core.AreaDefinition>> listener,
-            boolean replayCurrent) {
-        return this.screenBindings.subscribeConfigurations(owner, scope, listener, replayCurrent);
-    }
-
-    /** Keep the existing GUI acquisition path while the session owns fallback cleanup. */
-    public void trackWarehouseLease(GuiBase screen, ProjectViewClient.GlobalLease lease) {
-        this.screenBindings.trackWarehouseLease(screen, lease);
     }
 
     public void close() {

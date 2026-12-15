@@ -2,6 +2,7 @@ package net.syncmaterial.syncmaterial.server.ingest;
 
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -13,22 +14,25 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 
 public final class PlacementsDiscovery {
-    private static final long MAX_PLACEMENTS_BYTES = 8L * 1024 * 1024;
+    private static final int MAX_PLACEMENTS_BYTES = 8 * 1024 * 1024;
     private final Path placementsFile;
     private final Path schematicsRoot;
-    private final IngestService ingest;
     private final Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects;
+    private final Function<SchematicMetadata, CompletableFuture<Void>> ingestOperation;
+    private final Function<String, CompletableFuture<Void>> removalOperation;
     private final Consumer<String> onChanged;
     private final Consumer<Throwable> onFailure;
     private final Runnable onRecovered;
     private final Map<String, SchematicMetadata> committed = new HashMap<>();
-    private final Map<String, SchematicMetadata> scheduled = new HashMap<>();
-    private final Set<String> deleting = new HashSet<>();
+    private final Map<String, IngestOperation> scheduled = new HashMap<>();
+    /** The value's identity, not the reused project ID, owns one in-flight removal completion. */
+    private final Map<String, RemovalOperation> deleting = new HashMap<>();
     private final Set<String> retry = new HashSet<>();
     private final Set<String> failedRemovals = new HashSet<>();
     private final Set<String> invalidEntries = new HashSet<>();
@@ -53,13 +57,40 @@ public final class PlacementsDiscovery {
         this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, () -> {}, persistedProjects);
     }
 
+    /** Package-private removal fault-injection seam; production always writes through IngestService. */
+    PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
+            Consumer<String> onChanged, Consumer<Throwable> onFailure, Runnable onRecovered,
+            Function<String, CompletableFuture<Void>> removalOperation) {
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, onRecovered,
+                ingest::listPersistedProjects, ingest::ingest, removalOperation);
+    }
+
+    /** Package-private operation fault-injection seam; production always writes through IngestService. */
+    PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
+            Consumer<String> onChanged, Consumer<Throwable> onFailure, Runnable onRecovered,
+            Function<SchematicMetadata, CompletableFuture<Void>> ingestOperation,
+            Function<String, CompletableFuture<Void>> removalOperation) {
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, onRecovered,
+                ingest::listPersistedProjects, ingestOperation, removalOperation);
+    }
+
     private PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
             Consumer<String> onChanged, Consumer<Throwable> onFailure, Runnable onRecovered,
             Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects) {
+        this(placementsFile, schematicsRoot, ingest, onChanged, onFailure, onRecovered,
+                persistedProjects, ingest::ingest, ingest::remove);
+    }
+
+    private PlacementsDiscovery(Path placementsFile, Path schematicsRoot, IngestService ingest,
+            Consumer<String> onChanged, Consumer<Throwable> onFailure, Runnable onRecovered,
+            Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects,
+            Function<SchematicMetadata, CompletableFuture<Void>> ingestOperation,
+            Function<String, CompletableFuture<Void>> removalOperation) {
         this.placementsFile = placementsFile;
         this.schematicsRoot = schematicsRoot;
-        this.ingest = ingest;
         this.persistedProjects = persistedProjects;
+        this.ingestOperation = ingestOperation;
+        this.removalOperation = removalOperation;
         this.onChanged = onChanged;
         this.onFailure = onFailure;
         this.onRecovered = onRecovered;
@@ -70,23 +101,24 @@ public final class PlacementsDiscovery {
         Path actualFile = Files.isRegularFile(placementsFile) ? placementsFile
                 : placementsFile.resolveSibling(placementsFile.getFileName() + ".new");
         if (!Files.isRegularFile(actualFile)) return;
-        if (Files.size(actualFile) > MAX_PLACEMENTS_BYTES) {
-            throw new IOException("Placements file exceeds its size limit");
-        }
         PlacementDocument document = readPlacements(actualFile);
         Map<String, SchematicMetadata> desired = document.entries();
         for (var metadata : desired.values()) {
-            // A reappearing placement cancels the failed removal intent even when its
-            // committed metadata already matches and no new ingest callback is necessary.
-            failedRemovals.remove(metadata.id());
-            boolean scheduledAlready = metadata.equals(scheduled.get(metadata.id()));
+            // A failed removal already invalidated IngestService's freshness marker. Its
+            // cancellation requires one accepted ingest even when committed metadata matches.
+            boolean recoveringFailedRemoval = failedRemovals.remove(metadata.id());
+            IngestOperation scheduledOperation = scheduled.get(metadata.id());
+            boolean scheduledAlready = scheduledOperation != null
+                    && metadata.equals(scheduledOperation.metadata);
             boolean committedAlready = metadata.equals(committed.get(metadata.id()));
-            if (!deleting.contains(metadata.id())
-                    && (scheduledAlready || (committedAlready && !retry.contains(metadata.id())))) continue;
+            if (!deleting.containsKey(metadata.id())
+                    && (scheduledAlready || (committedAlready && !recoveringFailedRemoval
+                            && !retry.contains(metadata.id())))) continue;
             deleting.remove(metadata.id());
-            scheduled.put(metadata.id(), metadata);
-            CompletableFuture<Void> operation = ingest.ingest(metadata);
-            operation.whenComplete((ignored, error) -> completed(metadata, error));
+            IngestOperation operation = new IngestOperation(metadata);
+            scheduled.put(metadata.id(), operation);
+            CompletableFuture<Void> future = ingestOperation.apply(metadata);
+            future.whenComplete((ignored, error) -> completed(operation, error));
         }
         if (document.complete()) {
             // A partially invalid document can add/update valid entries, but must never
@@ -102,26 +134,12 @@ public final class PlacementsDiscovery {
             removed.removeAll(desired.keySet());
             for (String projectId : removed) {
                 retry.remove(projectId);
-                if (!deleting.add(projectId)) continue;
+                if (deleting.containsKey(projectId)) continue;
+                RemovalOperation operation = new RemovalOperation();
+                deleting.put(projectId, operation);
                 scheduled.remove(projectId);
-                ingest.remove(projectId).whenComplete((ignored, error) -> {
-                    synchronized (this) {
-                        if (!deleting.remove(projectId)) return;
-                        if (error != null) {
-                            // The removal intent was accepted by the ingest service even
-                            // though the row survived. Subscribers must re-read the
-                            // snapshot so the freshness guard can report it as expired.
-                            failedRemovals.add(projectId);
-                            onChanged.accept(projectId);
-                            onFailure.accept(error);
-                        } else {
-                            committed.remove(projectId);
-                            failedRemovals.remove(projectId);
-                            onChanged.accept(projectId);
-                            recoverIfQuiet();
-                        }
-                    }
-                });
+                removalOperation.apply(projectId).whenComplete((ignored, error) ->
+                        completedRemoval(projectId, operation, error));
             }
         }
         recoverIfQuiet();
@@ -148,8 +166,11 @@ public final class PlacementsDiscovery {
         initialized = true;
     }
 
-    private synchronized void completed(SchematicMetadata metadata, Throwable error) {
-        if (!metadata.equals(scheduled.get(metadata.id()))) return;
+    private synchronized void completed(IngestOperation operation, Throwable error) {
+        SchematicMetadata metadata = operation.metadata;
+        // Equal metadata can describe different ingest generations separated by a removal.
+        // Only the operation still occupying the slot may commit, fail, retry, or recover.
+        if (scheduled.get(metadata.id()) != operation) return;
         scheduled.remove(metadata.id());
         if (error != null) {
             // A same-hash re-ingest can fail after a pending delete already removed the
@@ -171,6 +192,27 @@ public final class PlacementsDiscovery {
         recoverIfQuiet();
     }
 
+    private synchronized void completedRemoval(String projectId, RemovalOperation operation,
+                                               Throwable error) {
+        // I2 invalidates R1 and R2 installs a new token for the same project ID. A late R1
+        // callback must not consume R2, erase its retry marker, or report recovery early.
+        if (deleting.get(projectId) != operation) return;
+        deleting.remove(projectId);
+        if (error != null) {
+            // The removal intent was accepted by the ingest service even though the row
+            // survived. Subscribers must re-read the snapshot so the freshness guard can
+            // report it as expired.
+            failedRemovals.add(projectId);
+            onChanged.accept(projectId);
+            onFailure.accept(error);
+        } else {
+            committed.remove(projectId);
+            failedRemovals.remove(projectId);
+            onChanged.accept(projectId);
+            recoverIfQuiet();
+        }
+    }
+
     /** A success in one project must not re-arm logging while another failure is still active. */
     private void recoverIfQuiet() {
         if (retry.isEmpty() && failedRemovals.isEmpty() && invalidEntries.isEmpty()
@@ -184,7 +226,7 @@ public final class PlacementsDiscovery {
         Set<String> identities = new HashSet<>();
         Set<String> invalid = new HashSet<>();
         try {
-            var root = JsonParser.parseString(Files.readString(actualFile)).getAsJsonObject();
+            var root = JsonParser.parseString(readPlacementsSnapshot(actualFile)).getAsJsonObject();
             var entries = root.getAsJsonArray("placements");
             if (entries == null) throw new IOException("Placements array is missing");
             SchematicIndex index = schematicIndex();
@@ -209,6 +251,18 @@ public final class PlacementsDiscovery {
         }
         invalidEntries.retainAll(invalid);
         return new PlacementDocument(result, invalid.isEmpty());
+    }
+
+    private static String readPlacementsSnapshot(Path actualFile) throws IOException {
+        try (var input = Files.newInputStream(actualFile)) {
+            // The size decision and the parsed bytes come from one opened file description.
+            // The extra byte distinguishes an exact-limit document from an oversized one.
+            byte[] snapshot = input.readNBytes(MAX_PLACEMENTS_BYTES + 1);
+            if (snapshot.length > MAX_PLACEMENTS_BYTES) {
+                throw new IOException("Placements file exceeds its size limit");
+            }
+            return new String(snapshot, StandardCharsets.UTF_8);
+        }
     }
 
     private SchematicMetadata readPlacement(com.google.gson.JsonElement element, SchematicIndex index) throws IOException {
@@ -269,4 +323,16 @@ public final class PlacementsDiscovery {
     private record PlacementDocument(Map<String, SchematicMetadata> entries, boolean complete) {}
 
     private record SchematicIndex(Path realRoot, List<Path> files) {}
+
+    /** Identity-only generation token owning one ingest and its immutable announcement. */
+    private static final class IngestOperation {
+        private final SchematicMetadata metadata;
+
+        private IngestOperation(SchematicMetadata metadata) {
+            this.metadata = metadata;
+        }
+    }
+
+    /** Identity-only generation token; a new instance is created for every accepted removal. */
+    private static final class RemovalOperation {}
 }

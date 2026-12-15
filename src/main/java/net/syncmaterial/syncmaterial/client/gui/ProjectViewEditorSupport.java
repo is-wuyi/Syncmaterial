@@ -5,7 +5,6 @@ import javax.annotation.Nullable;
 import fi.dy.masa.malilib.gui.GuiBase;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
-import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
 import net.syncmaterial.syncmaterial.client.TeamManagementClient;
 import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
@@ -63,8 +62,10 @@ public final class ProjectViewEditorSupport {
         var acquired = ProjectViewClient.current()
                 .map(view -> view.acquireGlobalWarehouse(InterestKind.AREA_CONFIG.bit()))
                 .orElse(null);
-        var coordinator = SyncMaterialClient.projectCoordinator();
-        if (acquired != null && coordinator != null) coordinator.trackWarehouseLease(owner, acquired);
+        if (acquired != null) {
+            net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current().ifPresent(session ->
+                    session.screenBindings().trackWarehouseLease(owner, acquired));
+        }
         return acquired;
     }
 

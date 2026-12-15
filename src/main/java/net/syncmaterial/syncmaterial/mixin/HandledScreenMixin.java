@@ -26,7 +26,8 @@ import net.minecraft.world.level.block.ShulkerBoxBlock;
 
 import net.syncmaterial.syncmaterial.client.PickupHighlight;
 import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
-import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
+import net.syncmaterial.syncmaterial.client.session.ClientConnectionSession;
+import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 
 /**
  * 取货指示器：打开箱子时高亮需要取的物品格子。
@@ -46,7 +47,9 @@ public abstract class HandledScreenMixin<T extends AbstractContainerMenu> {
     /*@Inject(method = "renderLabels", at = @At("TAIL"))
     private void onDrawForeground(GuiGraphics context, int mouseX, int mouseY, CallbackInfo ci) {
     *///?}
-        if (!GuiMaterialList.isPickupModeStatic()) {
+        // 只读当前连接会话的取货状态：无会话必须视为关闭，重连后不沿用旧会话。
+        ClientConnectionSession session = ClientSessionManager.current().orElse(null);
+        if (session == null || !session.pickup().isActive()) {
             // 退出取货模式后缓存必须失效，否则下次开启时会先闪一帧旧高亮
             PickupHighlight.invalidate();
             return;

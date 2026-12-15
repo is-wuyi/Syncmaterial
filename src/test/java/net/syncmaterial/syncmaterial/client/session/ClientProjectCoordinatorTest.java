@@ -64,7 +64,6 @@ class ClientProjectCoordinatorTest {
                 false, false, "", List.of(), true);
         SyncMaterialList model = this.coordinator.materialList();
         GuiMaterialList first = this.screens.constructed().getFirst();
-        assertSame(model, this.session.materialList());
 
         this.coordinator.closeMaterialScreen(first);
         verify(first).suspendBinding();
@@ -169,7 +168,7 @@ class ClientProjectCoordinatorTest {
 
         GuiBase owner = mock(GuiBase.class);
         var received = new java.util.concurrent.atomic.AtomicInteger();
-        this.coordinator.subscribeConfigurations(owner,
+        this.session.screenBindings().subscribeConfigurations(owner,
                 net.syncmaterial.syncmaterial.core.ProjectViewScope.project("other"),
                 (action, areas) -> received.incrementAndGet());
         pushAreaConfiguration("other", 1);
@@ -287,7 +286,7 @@ class ClientProjectCoordinatorTest {
                         open.viewId(), open.generation(), java.util.UUID.randomUUID()));
         GuiBase owner = mock(GuiBase.class);
         var received = new java.util.concurrent.atomic.AtomicInteger();
-        this.coordinator.subscribeConfigurations(owner, open.scope(),
+        this.session.screenBindings().subscribeConfigurations(owner, open.scope(),
                 (action, areas) -> received.incrementAndGet());
         GuiBase child = mock(GuiBase.class);
         when(child.getParent()).thenReturn(owner);
@@ -331,9 +330,9 @@ class ClientProjectCoordinatorTest {
                         open.viewId(), open.generation(), java.util.UUID.randomUUID()));
         GuiBase owner = mock(GuiBase.class);
         var received = new java.util.concurrent.atomic.AtomicInteger();
-        var first = this.coordinator.subscribeConfigurations(owner, open.scope(),
+        var first = this.session.screenBindings().subscribeConfigurations(owner, open.scope(),
                 (action, areas) -> received.incrementAndGet(), false);
-        var second = this.coordinator.subscribeConfigurations(owner, open.scope(),
+        var second = this.session.screenBindings().subscribeConfigurations(owner, open.scope(),
                 (action, areas) -> received.incrementAndGet(), false);
         assertSame(first, second);
 
@@ -359,10 +358,10 @@ class ClientProjectCoordinatorTest {
         var firstCalls = new java.util.concurrent.atomic.AtomicInteger();
         var secondCalls = new java.util.concurrent.atomic.AtomicInteger();
         var first = new java.util.concurrent.atomic.AtomicReference<ClientScreenBindings.ConfigurationSubscription>();
-        first.set(this.coordinator.subscribeConfigurations(firstOwner, open.scope(), (action, areas) -> {
+        first.set(this.session.screenBindings().subscribeConfigurations(firstOwner, open.scope(), (action, areas) -> {
             firstCalls.incrementAndGet();
             first.get().close();
-            this.coordinator.subscribeConfigurations(secondOwner, open.scope(),
+            this.session.screenBindings().subscribeConfigurations(secondOwner, open.scope(),
                     (nextAction, nextAreas) -> secondCalls.incrementAndGet(), false);
         }, false));
 
@@ -388,7 +387,7 @@ class ClientProjectCoordinatorTest {
         var received = new ArrayList<String>();
         var subscription = new java.util.concurrent.atomic.AtomicReference<
                 ClientScreenBindings.ConfigurationSubscription>();
-        subscription.set(this.coordinator.subscribeConfigurations(mock(GuiBase.class), scope, (action, value) -> {
+        subscription.set(this.session.screenBindings().subscribeConfigurations(mock(GuiBase.class), scope, (action, value) -> {
             received.add(action);
             subscription.get().close();
         }, false));
@@ -414,7 +413,7 @@ class ClientProjectCoordinatorTest {
         this.session.screenBindings().close();
         var received = new ArrayList<String>();
 
-        var subscription = this.coordinator.subscribeConfigurations(mock(GuiBase.class), store.scope(),
+        var subscription = this.session.screenBindings().subscribeConfigurations(mock(GuiBase.class), store.scope(),
                 (action, areas) -> received.add(action));
 
         assertNotNull(subscription);
@@ -440,7 +439,7 @@ class ClientProjectCoordinatorTest {
                         open.viewId(), open.generation(), java.util.UUID.randomUUID()));
         GuiBase owner = mock(GuiBase.class);
         var received = new java.util.concurrent.atomic.AtomicInteger();
-        this.coordinator.subscribeConfigurations(owner, open.scope(),
+        this.session.screenBindings().subscribeConfigurations(owner, open.scope(),
                 (action, areas) -> received.incrementAndGet(), false);
         this.session.selector().start((boxName, pos1, pos2) -> { }, owner, null, null, null,
                 net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector.TargetType.WAREHOUSE, null, 1);
@@ -463,7 +462,7 @@ class ClientProjectCoordinatorTest {
         when(selectionReturn.getParent()).thenReturn(owner);
         var lease = mock(net.syncmaterial.syncmaterial.client.ProjectViewClient.GlobalLease.class);
         when(lease.isHeld()).thenReturn(true);
-        this.coordinator.trackWarehouseLease(owner, lease);
+        this.session.screenBindings().trackWarehouseLease(owner, lease);
         this.session.selector().start((boxName, pos1, pos2) -> { }, selectionReturn, null, null, null,
                 net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector.TargetType.WAREHOUSE, null, 1);
 
@@ -483,13 +482,13 @@ class ClientProjectCoordinatorTest {
         var reentrant = mock(net.syncmaterial.syncmaterial.client.ProjectViewClient.GlobalLease.class);
         when(replacement.isHeld()).thenReturn(true);
         when(reentrant.isHeld()).thenReturn(true);
-        this.coordinator.trackWarehouseLease(owner, first);
+        this.session.screenBindings().trackWarehouseLease(owner, first);
         org.mockito.Mockito.doAnswer(ignored -> {
-            this.coordinator.trackWarehouseLease(owner, reentrant);
+            this.session.screenBindings().trackWarehouseLease(owner, reentrant);
             return null;
         }).when(first).close();
 
-        this.coordinator.trackWarehouseLease(owner, replacement);
+        this.session.screenBindings().trackWarehouseLease(owner, replacement);
 
         verify(replacement).close();
         verify(reentrant, org.mockito.Mockito.never()).close();
@@ -515,11 +514,11 @@ class ClientProjectCoordinatorTest {
         pushGlobalConfiguration(globalOpen, 1);
 
         var projectActions = new ArrayList<String>();
-        this.coordinator.subscribeConfigurations(mock(GuiBase.class),
+        this.session.screenBindings().subscribeConfigurations(mock(GuiBase.class),
                 net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project"),
                 (action, areas) -> projectActions.add(action));
         var globalActions = new ArrayList<String>();
-        this.coordinator.subscribeConfigurations(mock(GuiBase.class), globalOpen.scope(),
+        this.session.screenBindings().subscribeConfigurations(mock(GuiBase.class), globalOpen.scope(),
                 (action, areas) -> globalActions.add(action));
 
         assertEquals(List.of("LIST", "LIST_WAREHOUSE_REFS"), projectActions);
@@ -624,7 +623,6 @@ class ClientProjectCoordinatorTest {
         acceptOnlyOpen("other");
 
         assertSame(active, this.coordinator.materialList());
-        assertSame(active, this.session.materialList());
         assertNull(this.coordinator.materialScreen(), "预览屏替换可见界面，但不替换活动模型");
         assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
         org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.previewScreen().isPreviewMode());
@@ -663,7 +661,6 @@ class ClientProjectCoordinatorTest {
         org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.promoteToCurrentProject("other"));
 
         assertSame(preview, this.coordinator.materialList());
-        assertSame(preview, this.session.materialList());
         assertNull(this.coordinator.previewMaterialList());
         assertEquals("other", this.session.inventory().currentSchematicId());
         org.junit.jupiter.api.Assertions.assertTrue(this.session.inventory().hasPeriodicReports());

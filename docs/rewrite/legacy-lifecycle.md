@@ -13,7 +13,7 @@
 - 资源创建成功后经 `LegacyServerRegistry` 安装；失败清理已创建资源。同一对象重复安装幂等，竞争对象不得关闭已安装对象。
 - `NetworkLifecycle` 统一共享握手与断线编排，`LegacyNetworkAdapter` 持有 legacy receiver、初始数据及原连接断线清理；`LegacyContainerEvents` 将容器事件和区块补扫送入原上下文边界。生命周期／tick listener 在 mod init 注册一次。数据库不需要在 receiver 注册时已经创建；payload 类型仍最先注册。
 - 有 server／player／world 的入口使用明确归属。排队工作捕获原上下文与原连接，执行时验证 registry identity、open 状态、当前玩家与连接。
-- 无 server 的 `SyncMaterial.getShared*()` 仅为历史兼容读取：唯一打开上下文时返回资源，多服务器或无上下文时返回 null。生产异步业务不调用它们。
+- 旧 `SyncMaterial.getShared*()` 全局兼容门面已在 beta.18 移除；业务必须经明确上下文／会话访问资源，不能以无 server 的全局读取代替所有权。
 - legacy 材料列表／仓库明细订阅及 placement names 不再是全局表。关闭封存订阅、清除缓存，不修改另一服务器。
 - `ProtocolHandshake` 共同状态以服务器、UUID、连接身份记录；旧断线不能删掉新连接，关闭删除本服务器准入，迟到 Hello 不能复活记录。
 

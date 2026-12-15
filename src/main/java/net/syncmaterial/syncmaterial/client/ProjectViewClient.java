@@ -10,7 +10,6 @@ import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.core.ProjectViewAction;
@@ -36,7 +35,7 @@ public final class ProjectViewClient {
     private final Map<Long, PendingRequest> pendingOpens = new HashMap<>();
     private final Map<Long, PendingOperation> pendingOperations = new HashMap<>();
     private final Map<Long, Integer> globalLeases = new HashMap<>();
-    /** Guards the two primitives that the static connection entry points may write. */
+    /** Guards the closed flag and the server mask written from the client thread. */
     private final Object stateLock = new Object();
     private ViewState project;
     private ViewState global;
@@ -70,27 +69,9 @@ public final class ProjectViewClient {
         this.protocol5 = Objects.requireNonNull(protocol5, "protocol5");
     }
 
-    /** Compatibility entry; production JOIN uses ClientSessionManager directly. */
-    public static void join(Object connection) {
-        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.join(connection);
-    }
-
     public static Optional<ProjectViewClient> current() {
         return net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current()
                 .map(net.syncmaterial.syncmaterial.client.session.ClientConnectionSession::projectView);
-    }
-
-    /** Client-tick backstop for disconnect cleanup and fast reconnects. */
-    public static void discard() {
-        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.discard();
-    }
-
-    public static void disconnect(Object connection, long generation) {
-        long pending = net.syncmaterial.syncmaterial.client.session.ClientSessionManager
-                .invalidateConnection(connection);
-        if (pending >= 0) {
-            net.syncmaterial.syncmaterial.client.session.ClientSessionManager.finishDisconnect(pending);
-        }
     }
 
     public void setOpenedListener(Consumer<ProjectViewS2CPacket> listener) {

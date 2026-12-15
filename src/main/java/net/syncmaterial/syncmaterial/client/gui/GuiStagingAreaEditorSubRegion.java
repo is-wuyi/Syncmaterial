@@ -24,9 +24,6 @@ import fi.dy.masa.malilib.gui.widgets.WidgetCheckBox;
 import fi.dy.masa.malilib.util.StringUtils;
 import fi.dy.masa.malilib.util.position.PositionUtils.CoordinateType;
 
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-
-import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket.AreaData;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
@@ -52,8 +49,18 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
      * UPDATE 都会重扫备货区并广播状态。按钮类操作走 flushNow 立即发出。
      */
     protected final UpdateDebouncer coordinateDebouncer =
-            new UpdateDebouncer(GuiStagingAreaEditorNormal.COORD_QUIET_TICKS);
+            new UpdateDebouncer(AreaCoordinateEditor.COORD_QUIET_TICKS);
     private final EditorSaveTracker saveTracker = new EditorSaveTracker();
+    @Nullable private AreaCoordinateEditor coordinateEditor;
+
+    private AreaCoordinateEditor coordinates() {
+        if (this.coordinateEditor == null) {
+            this.coordinateEditor = new AreaCoordinateEditor(this.selection, this.schematicId,
+                    () -> this.box, AreaCoordinateEditor.TargetMode.FIXED_BOX,
+                    this.coordinateDebouncer, this.saveTracker, target -> { });
+        }
+        return this.coordinateEditor;
+    }
 
     public EditorSaveTracker.State getSaveState() {
         return saveTracker.state();
@@ -222,43 +229,21 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
     /** 应用一次坐标输入；返回 false 表示输入仍不合法（未产生编辑意图）。 */
     protected boolean updatePosition(String numberString, Corner corner, CoordinateType type)
     {
-        try
-        {
-            int value = Integer.parseInt(numberString);
-            this.selection.setCoordinate(this.box, corner, type, value);
-            return true;
-        }
-        catch (NumberFormatException e)
-        {
-            return false;
-        }
+        return this.coordinates().updatePosition(numberString, corner, type);
     }
 
     protected void moveCoordinate(int amount, Corner corner, CoordinateType type)
     {
-        int oldValue = this.box.getCoordinate(corner, type);
-        this.selection.setCoordinate(this.box, corner, type, oldValue + amount);
+        this.coordinates().moveCoordinate(amount, corner, type);
     }
 
     protected void sendCoordinateUpdate(Corner corner)
     {
-        if (this.schematicId == null) return;
-
-        Integer serverId = this.selection.getServerId(this.box.getName());
-        if (serverId == null) return;
-
-        // 先补发已登记未发出的输入（失效载荷会被去抖器丢弃），再立即发送本次动作
-        this.coordinateDebouncer.flushNow();
-        BlockPos pos1 = this.box.getPos1();
-        BlockPos pos2 = this.box.getPos2();
-        AreaData areaData = GuiStagingAreaEditorNormal.toAreaData(this.box.getName(), pos1, pos2);
-        writeAreaConfig("UPDATE", serverId, areaData);
+        this.coordinates().sendCoordinateUpdate(corner);
     }
 
     private long writeAreaConfig(String action, int areaId, AreaData data) {
-        return ProjectViewEditorSupport.write(net.syncmaterial.syncmaterial.core.ProjectViewScope.project(schematicId),
-                areaId, action, Optional.of(data),
-                new StagingAreaConfigC2SPacket(schematicId, action, areaId, Optional.of(data)), saveTracker);
+        return this.coordinates().write(action, areaId, Optional.of(data));
     }
 
     /**
@@ -270,30 +255,7 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
      */
     protected void scheduleCoordinateUpdate(Corner corner)
     {
-        if (this.schematicId == null || this.schematicId.isEmpty())
-        {
-            return;
-        }
-        Integer serverId = this.selection.getServerId(this.box.getName());
-        if (serverId == null || this.box.getPos1() == null || this.box.getPos2() == null)
-        {
-            return;
-        }
-
-        long version = this.saveTracker.edit();
-        net.syncmaterial.syncmaterial.core.ProjectViewScope scope =
-                net.syncmaterial.syncmaterial.core.ProjectViewScope.project(this.schematicId);
-        ProjectViewEditorSupport.EditFence fence = ProjectViewEditorSupport.captureFence(scope);
-        AreaData payload = GuiStagingAreaEditorNormal.toAreaData(
-                this.box.getName(), this.box.getPos1(), this.box.getPos2());
-        int targetId = serverId;
-        String projectId = this.schematicId;
-        this.coordinateDebouncer.schedule(() ->
-                        ProjectViewEditorSupport.writePrepared(scope, targetId, "UPDATE",
-                                Optional.of(payload),
-                                new StagingAreaConfigC2SPacket(projectId, "UPDATE", targetId, Optional.of(payload)),
-                                this.saveTracker, version),
-                ProjectViewEditorSupport.intentValidity(fence, version, this.saveTracker));
+        this.coordinates().scheduleCoordinateUpdate(corner);
     }
 
     /** 驱动去抖计时。GuiBase 继承自 Screen，每客户端 tick 调用一次 */
@@ -301,7 +263,7 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
     public void tick()
     {
         super.tick();
-        this.coordinateDebouncer.tick();
+        this.coordinates().tick();
     }
 
     @Override
@@ -322,7 +284,7 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
     @Override
     public void closeGui(boolean showParent) {
         // 正常退出固定顺序：先补发未发出的编辑意图，再释放 editor 兴趣
-        this.coordinateDebouncer.flushNow();
+        this.coordinates().flush();
         if (this.schematicId != null && !this.schematicId.isEmpty()) {
             net.syncmaterial.syncmaterial.client.ProjectViewClient.current().ifPresent(session ->
                     session.setEditor(this.schematicId, false));
@@ -334,7 +296,7 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
     @Override
     public void removed()
     {
-        this.coordinateDebouncer.flushNow();
+        this.coordinates().flush();
         super.removed();
     }
 
@@ -385,7 +347,7 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
         }
 
         // 先补发已登记未发出的坐标输入（失效载荷会被去抖器丢弃），再应用本次选区结果
-        this.coordinateDebouncer.flushNow();
+        this.coordinates().flush();
 
         this.box.setPos1(pos1);
         this.box.setPos2(pos2);

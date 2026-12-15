@@ -8,17 +8,17 @@
 
 | 项目 | 状态 |
 |---|---|
-| 最近核对日期 | 2026-12-14 |
-| 当前阶段 | WP10-A beta.17公共中立化、测试分层与退场守卫已完成本地、验证与主线CI验收并集成主开发分支；WP10旧业务删除／WP11未开始 |
-| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta17-wp10a-neutralization` |
-| 最新已验收实现 | [`cf4b562`](https://github.com/is-wuyi/Syncmaterial/commit/cf4b5629adb3193bab263b36fde7f7f9fc957215)：beta.17 WP10-A准备，本地、验证与主线CI通过，已集成主开发分支，详见§4ZA |
+| 最近核对日期 | 2026-12-15 |
+| 当前阶段 | WP9 beta.18规范收尾与WP10退场准备本地验收完成；beta.17已集成，默认legacy与旧业务保留，WP10旧业务删除／WP11未开始 |
+| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta18-wp9-retirement` |
+| 最新已验收实现 | beta.18 WP9规范收尾与WP10退场准备，本地完整矩阵及66项严格守卫通过，验证CI与主线集成待完成，详见§4ZB |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.17本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.18本地验收完成；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
-| 本批范围 | WP10-A公共网络中立化、测试源码分层、Foundation UI／按钮证据和退场守卫；不删除旧业务、不切默认后端 |
+| 本批范围 | WP9规范收尾、已证实的行为缺陷修复与WP10删除依赖准备；不删除旧业务、不切默认后端、不进入WP11 |
 | 当前边界 | 旧实现退场、默认后端切换及旧库策略需另行批准；本批只做WP10-A准备，不进入旧业务删除／WP11 |
-| 发布状态 | beta.17已集成主开发分支，主线CI重跑后全部通过，demo-pages部署成功；未打tag、未release、未部署正式服，WP10旧业务删除未开始 |
+| 发布状态 | beta.17已集成主开发分支；beta.18本地完整矩阵与严格守卫通过，验证CI、主线集成及公开演示待完成；未打tag、未release、未部署正式服 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -427,6 +427,21 @@
 - **定向与线上验收**：NixOS临时JDK21／25下shared、1.21.8平台定向测试和SpotBugs通过，112项Python合同测试通过。验证分支[CI 47621665773](https://github.com/is-wuyi/Syncmaterial/actions/runs/47621665773)的9项测试／汇总全绿，demo-pages按分支规则跳过；快进后[当前分支CI 47623318852](https://github.com/is-wuyi/Syncmaterial/actions/runs/47623318852)全部10项成功。`gh`已永久安装到Nix用户环境，Java／构建工具使用临时Nix环境，未改系统级开发配置。
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
+
+## 4ZB. beta.18 WP9规范收尾与WP10退场准备（本地验收通过，线上CI待完成）
+
+以beta.17主线`11c139c`为基线。四路只读审查分别核对存储网络、发现与区域、客户端职责和删除DAG，随后按独立工作树实施。默认legacy、协议5／最低兼容1／schema3、单活跃项目、旧库隔离及原版扫描边界不变；不直接删除legacy、不切换默认后端、不进入WP11。
+
+- **已完成的职责收敛**：六个零调用`SyncMaterial.getShared*`旧门面及精确基线例外已移除；HUD／线框／容器高亮直接读取当前会话的取货状态，无会话fail-closed；`ProjectViewClient`零调用静态join/discard/disconnect移除。材料模型只由`ClientProjectCoordinator`持有，旧session影子字段和companion改走现有`presentMaterialList`，未新增测试注入口。配置订阅与仓库租约直接使用会话`ClientScreenBindings`，三个纯转发方法删除。
+- **坐标编辑控制器**：Normal／SubRegion共用非GUI `AreaCoordinateEditor`，统一坐标输入、不可变载荷、去抖、按钮先flush、EditFence、pending清理及legacy `0→-1`；保留Normal原点与选中Box回退、Back closeGui和自动保存。控制器及旧围栏23项回归通过。
+- **区域事件与删除代次**：容器事件按精确世界／坐标及项目可见性过滤，同chunk区域外不再触发revision、dirty或整区块扫描；未引用仓库在建立引用时仍由配置失效触发完整重扫。shared与双节点边界回归通过。`PlacementsDiscovery`的导入与删除均使用独立操作对象，回调按对象身份匹配，I1→R1→I2及R1→I2→R2交错时旧回调不得消费新操作，失败仍保留failedRemovals并重试。删除已接受但提交失败后，相同元数据重现会强制接受一次真实ingest，以清除`removedProjects`并恢复快照新鲜度，不能因`committedAlready`跳过；该组合由真实`IngestService`故障回归先红后绿验证。`PlacementsDiscoveryTest`18项＋`TransactionLifecycleTest`20项共38项回归通过。
+- **数据库与API边界**：legacy回滚成功后恢复autoCommit失败会封存并物理关闭连接，保留原异常和恢复异常且不重放action；数据库生命周期＋摄取共59项回归通过。公共＋legacy单测、共享定向与SpotBugs检查已按各合并阶段通过。
+- **跨协议成员与进度已闭合**：legacy旧C2S Leave只在真实成员退出后清epoch／在线观测并标脏typed视图；协议5 JOIN/LEAVE在实际成员变化时同步旧状态广播。`CollaborationOutcome`把成员变化与进度发布分离，重复JOIN仅更新库存而不伪造成员变化，旧LEAVE对订阅退出者仍保留广播＋直发。1.21.8／26.2全部legacy单测各354项通过。
+- **legacy发现与改名已闭合**：重复placement ID与同前缀歧义文件不再选赢家或授权删除，单条有效项目仍可导入；watcher以后台定时等待和单调时钟在每外部扫描窗口最多重试3次、间隔30秒，文件无新事件也可重试且成功/上限后停止。同hash watcher改名仅事务更新name/file_path，保留材料ID、认领、created_at和区域行并触发schematicChanged，重开数据库回退读取为新名；纯上传仍不覆盖旧项目。首轮实现线归并后，终审又发现导入回调串代、watcher重入与缺文件重试、提交窗口改名、迁移异常保留、替换连接回收及输入边界等后续问题，已按原实现线继续修复。清单缺失、坏JSON、超限、无效条目、缺文件、目录失败与文件歧义统一进入有界重试；导入与删除操作对象、单流8MiB+1有界读取及提交窗口后续元数据提交均已闭合。最终`SchematicFolderWatcherTest`34项、`LegacySchematicIngestTest`34项、`LegacyTickTasksTest`8项共76项回归在三节点通过。
+- **删除DAG与保留边界**：旧后端生产依赖仍集中于28个文件，外部入口主要是`SyncMaterial`、`NetworkLifecycle`与`BlockEntityMixin`；完整删除需要另行批准默认后端切换及实际删除波次。Hello／codec、Foundation旧包适配、shared业务、客户端GUI／会话、有效wire回归与旧库备份必须保留。历史客户端二进制兼容继续按用户定案延后到首个稳定版后，不提前冒充已验证。
+- **最终本地验收**：首轮完整矩阵后，终审补出上述删除失败／同元数据重现组合，修复及只读复审通过后重新冻结候选，不沿用首轮结果。2026-12-15新候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，1小时1分51秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫66／66通过，0警告／0缺证据／0失败；160项Python合同测试通过。shared 596项，平台1171／1171／1168项（前两节点792＋379，26.2为789＋379），全部0跳过／失败／错误；每节点服务端legacy 41＋Foundation 19、客户端legacy 35＋Foundation 20，正常客户端共165项；缺依赖每节点双后端服务端3＋3及客户端1＋1。SpotBugs shared 0、平台各5且无新增。三个beta.18 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。578份受控输入的验后逐文件SHA-256清单与新候选完全一致，清单摘要为`4fba28fb839b06773691505efb14f4c142de1ea98744ec55c91c38914cbb63e3`。
+
+本批只推进WP9规范收尾与WP10准备，不表示默认Foundation、legacy整组删除、旧库迁移或WP11已获批准。本地验收已完成；验证CI、主线集成与公开演示结果须按实际运行另行记录，不能由本地结果预写。
 
 ## 4ZA. beta.17 WP10-A中立化与退场准备（本地、验证与主线CI通过）
 

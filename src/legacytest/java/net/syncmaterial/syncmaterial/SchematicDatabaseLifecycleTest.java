@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -28,6 +29,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -79,6 +82,16 @@ public class SchematicDatabaseLifecycleTest
             {
                 return rs.next() ? rs.getInt(1) : -1;
             }
+        }
+    }
+
+    private int scalar(Path dbFile, String sql) throws SQLException
+    {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql))
+        {
+            return rs.next() ? rs.getInt(1) : -1;
         }
     }
 
@@ -199,6 +212,33 @@ public class SchematicDatabaseLifecycleTest
         }
     }
 
+    /** 历史库只预建迁移所需旧表，其余 schema 仍由生产 initialize 创建。 */
+    private static void createMigrationFailureDatabase(Path dbFile) throws SQLException
+    {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+             Statement stmt = conn.createStatement())
+        {
+            stmt.executeUpdate("PRAGMA foreign_keys=ON");
+            stmt.executeUpdate("""
+                CREATE TABLE schematics (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, file_path TEXT NOT NULL,
+                    uploaded_by TEXT, allow_self_claim INTEGER DEFAULT 1,
+                    created_at INTEGER DEFAULT (strftime('%s','now')*1000))
+                """);
+            stmt.executeUpdate("""
+                CREATE TABLE material_entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, schematic_id TEXT NOT NULL,
+                    item_id TEXT NOT NULL, count INTEGER NOT NULL,
+                    FOREIGN KEY (schematic_id) REFERENCES schematics(id) ON DELETE CASCADE)
+                """);
+            stmt.executeUpdate("INSERT INTO schematics (id,name,file_path) VALUES ('migration','m','/m')");
+            stmt.executeUpdate("INSERT INTO material_entries (id,schematic_id,item_id,count) "
+                + "VALUES (1,'migration','minecraft:stone',100),(2,'migration','minecraft:stone',100)");
+            stmt.executeUpdate("CREATE TRIGGER reject_migration_delete BEFORE DELETE ON material_entries "
+                + "BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END");
+        }
+    }
+
     private static Object readConnectionField(SchematicDatabase db) throws Exception
     {
         Field field = SchematicDatabase.class.getDeclaredField("connection");
@@ -220,6 +260,81 @@ public class SchematicDatabaseLifecycleTest
             original.close();
         }
         field.set(db, replacement);
+    }
+
+    /** 代理真实 SQLite 连接，仅在指定事务点注入失败，其余 JDBC 操作仍访问真实数据库。 */
+    private static Connection injectTransactionFailures(SchematicDatabase db, SQLException commitFailure,
+                                                        SQLException restoreFailure) throws Exception
+    {
+        return injectTransactionFailures(db, commitFailure, null, restoreFailure);
+    }
+
+    private static Connection injectTransactionFailures(SchematicDatabase db, SQLException commitFailure,
+                                                        SQLException rollbackFailure,
+                                                        SQLException restoreFailure) throws Exception
+    {
+        Field field = SchematicDatabase.class.getDeclaredField("connection");
+        field.setAccessible(true);
+        Connection actual = (Connection) field.get(db);
+        field.set(db, wrapTransactionFailures(actual, commitFailure, rollbackFailure, restoreFailure));
+        return actual;
+    }
+
+    private static Connection wrapTransactionFailures(Connection actual, SQLException commitFailure,
+                                                      SQLException rollbackFailure,
+                                                      SQLException restoreFailure)
+    {
+        AtomicBoolean failCommit = new AtomicBoolean(commitFailure != null);
+        AtomicBoolean failRollback = new AtomicBoolean(rollbackFailure != null);
+        AtomicBoolean failRestore = new AtomicBoolean(restoreFailure != null);
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+            SchematicDatabase.class.getClassLoader(), new Class<?>[] {Connection.class}, (ignored, method, arguments) ->
+            {
+                if ("commit".equals(method.getName()) && failCommit.compareAndSet(true, false))
+                {
+                    throw commitFailure;
+                }
+                if ("rollback".equals(method.getName()) && failRollback.compareAndSet(true, false))
+                {
+                    throw rollbackFailure;
+                }
+                if ("setAutoCommit".equals(method.getName()) && Boolean.TRUE.equals(arguments[0])
+                    && failRestore.compareAndSet(true, false))
+                {
+                    throw restoreFailure;
+                }
+                try
+                {
+                    return method.invoke(actual, arguments);
+                }
+                catch (java.lang.reflect.InvocationTargetException error)
+                {
+                    throw error.getCause();
+                }
+            });
+    }
+
+    private void assertFailClosedAndRejectsSql(SchematicDatabase db, Connection physical, String marker) throws Exception
+    {
+        assertFalse(db.isOpen(), "清理失败后数据库必须 fail-closed");
+        assertNull(readConnectionField(db), "清理失败后必须丢弃故障连接");
+        assertNotNull(physical, "故障注入必须捕获真实 SQLite 连接");
+        assertTrue(physical.isClosed(), "清理失败后必须物理关闭真实 SQLite 连接");
+        assertThrows(SQLException.class, () -> insertSchematic(db, "rejected-" + marker),
+            "封存后的后续 SQL 必须被拒绝");
+        assertEquals(0, countById(dbPath(), "rejected-" + marker), "被拒绝的 SQL 不得写入数据库");
+    }
+
+    private void assertFailClosedAndRolledBack(SchematicDatabase db, Connection physical, String id) throws Exception
+    {
+        assertFailClosedAndRejectsSql(db, physical, id);
+        assertEquals(0, countById(dbPath(), id), "独立连接重开后不得看到已回滚数据");
+    }
+
+    private static void assertSingleSuppressed(Throwable primary, SQLException expected)
+    {
+        assertEquals(1, primary.getSuppressed().length, "必须且只能保留一个清理异常");
+        assertSame(expected, primary.getSuppressed()[0], "清理异常必须按顺序成为首个 suppressed");
     }
 
     private static int openQueryResultCount(SchematicDatabase db) throws Exception
@@ -389,6 +504,170 @@ public class SchematicDatabaseLifecycleTest
         order.verify(connection).setAutoCommit(true);
         verify(connection, never()).close();
         assertTrue(db.isOpen());
+        db.close();
+    }
+
+    @Test
+    void rollbackTransaction_restoreFailureSealsAndPhysicallyClosesRealSqlite() throws Exception
+    {
+        SchematicDatabase db = open();
+        db.beginTransaction();
+        insertSchematic(db, "explicit-rollback-restore-failure");
+        SQLException restoreFailure = new SQLException("explicit rollback restore failed");
+        Connection physical = injectTransactionFailures(db, null, restoreFailure);
+
+        SQLException thrown = assertThrows(SQLException.class, db::rollbackTransaction);
+
+        assertSame(restoreFailure, thrown, "显式回滚必须抛出原始恢复异常");
+        assertEquals(0, thrown.getSuppressed().length, "显式回滚没有更早的 action/commit 异常");
+        assertFailClosedAndRolledBack(db, physical, "explicit-rollback-restore-failure");
+        db.close();
+    }
+
+    @Test
+    void inTransaction_actionFailureThenRestoreFailurePreservesFailureOrderAndSealsRealSqlite() throws Exception
+    {
+        SchematicDatabase db = open();
+        SQLException actionFailure = new SQLException("action failed");
+        SQLException restoreFailure = new SQLException("action rollback restore failed");
+        Connection physical = injectTransactionFailures(db, null, restoreFailure);
+        AtomicInteger actionRuns = new AtomicInteger();
+
+        SQLException thrown = assertThrows(SQLException.class, () -> db.inTransaction(() ->
+        {
+            actionRuns.incrementAndGet();
+            insertSchematic(db, "action-rollback-restore-failure");
+            throw actionFailure;
+        }));
+
+        assertSame(actionFailure, thrown, "action 原异常必须保持为主异常");
+        assertSingleSuppressed(thrown, restoreFailure);
+        assertEquals(1, actionRuns.get(), "恢复失败不得导致 action 重放");
+        assertFailClosedAndRolledBack(db, physical, "action-rollback-restore-failure");
+        db.close();
+    }
+
+    @Test
+    void inTransaction_commitFailureThenRestoreFailurePreservesFailureOrderAndSealsRealSqlite() throws Exception
+    {
+        SchematicDatabase db = open();
+        SQLException commitFailure = new SQLException("commit failed");
+        SQLException restoreFailure = new SQLException("commit rollback restore failed");
+        Connection physical = injectTransactionFailures(db, commitFailure, restoreFailure);
+        AtomicInteger actionRuns = new AtomicInteger();
+
+        SQLException thrown = assertThrows(SQLException.class, () -> db.inTransaction(() ->
+        {
+            actionRuns.incrementAndGet();
+            insertSchematic(db, "commit-rollback-restore-failure");
+            return null;
+        }));
+
+        assertSame(commitFailure, thrown, "commit 原异常必须保持为主异常");
+        assertSingleSuppressed(thrown, restoreFailure);
+        assertEquals(1, actionRuns.get(), "commit/恢复失败不得导致 action 重放");
+        assertFailClosedAndRolledBack(db, physical, "commit-rollback-restore-failure");
+        db.close();
+    }
+
+    @Test
+    void migration_rollbackFailurePreservesOriginalInitializeCauseAndSealsRealSqlite() throws Exception
+    {
+        assertMigrationCleanupFailurePreserved(new SQLException("migration rollback failed"), null);
+    }
+
+    @Test
+    void migration_restoreFailurePreservesOriginalInitializeCauseAndSealsRealSqlite() throws Exception
+    {
+        assertMigrationCleanupFailurePreserved(null, new SQLException("migration restore failed"));
+    }
+
+    private void assertMigrationCleanupFailurePreserved(SQLException rollbackFailure,
+                                                        SQLException restoreFailure) throws Exception
+    {
+        createMigrationFailureDatabase(dbPath());
+        SchematicDatabase db = new SchematicDatabase();
+        java.sql.Driver sqlite = DriverManager.getDriver("jdbc:sqlite:" + dbPath());
+        AtomicReference<Connection> physical = new AtomicReference<>();
+        java.sql.Driver wrapper = (java.sql.Driver) java.lang.reflect.Proxy.newProxyInstance(
+            SchematicDatabase.class.getClassLoader(), new Class<?>[] {java.sql.Driver.class},
+            (ignored, method, arguments) ->
+            {
+                if ("connect".equals(method.getName()))
+                {
+                    Connection actual = sqlite.connect((String) arguments[0], (java.util.Properties) arguments[1]);
+                    if (actual == null)
+                    {
+                        return null;
+                    }
+                    physical.set(actual);
+                    return wrapTransactionFailures(actual, null, rollbackFailure, restoreFailure);
+                }
+                try
+                {
+                    return method.invoke(sqlite, arguments);
+                }
+                catch (java.lang.reflect.InvocationTargetException error)
+                {
+                    throw error.getCause();
+                }
+            });
+        DriverManager.deregisterDriver(sqlite);
+        DriverManager.registerDriver(wrapper);
+        try
+        {
+            RuntimeException thrown = assertThrows(RuntimeException.class, () -> db.initialize(dbPath().toString()));
+            Connection physicalConnection = physical.get();
+
+            assertTrue(thrown.getCause() instanceof SQLException,
+                "initialize 必须保留迁移 SQLException 作为 cause，实际: " + thrown.getCause());
+            SQLException primary = (SQLException) thrown.getCause();
+            assertTrue(primary.getMessage().contains("injected migration failure"),
+                "清理失败不得覆盖原迁移异常，实际: " + primary);
+            assertSingleSuppressed(primary, rollbackFailure != null ? rollbackFailure : restoreFailure);
+            assertFailClosedAndRejectsSql(db, physicalConnection, "migration-cleanup");
+            assertEquals(2, scalar(dbPath(),
+                "SELECT COUNT(*) FROM material_entries WHERE schematic_id='migration'"),
+                "独立连接重开后，失败迁移不得删除历史重复行");
+        }
+        finally
+        {
+            db.close();
+            DriverManager.deregisterDriver(wrapper);
+            DriverManager.registerDriver(sqlite);
+        }
+    }
+
+    @Test
+    void deleteSchematicRecords_rollbackFailurePreservesOriginalFailureAndSealsRealSqlite() throws Exception
+    {
+        assertDeleteCleanupFailurePreserved(new SQLException("delete rollback failed"), null);
+    }
+
+    @Test
+    void deleteSchematicRecords_restoreFailurePreservesOriginalFailureAndSealsRealSqlite() throws Exception
+    {
+        assertDeleteCleanupFailurePreserved(null, new SQLException("delete restore failed"));
+    }
+
+    private void assertDeleteCleanupFailurePreserved(SQLException rollbackFailure,
+                                                     SQLException restoreFailure) throws Exception
+    {
+        SchematicDatabase db = open();
+        insertSchematic(db, "delete-cleanup-failure");
+        db.executeUpdate("CREATE TRIGGER reject_schematic_delete BEFORE DELETE ON schematics "
+            + "BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END");
+        Connection physical = injectTransactionFailures(db, null, rollbackFailure, restoreFailure);
+
+        SQLException thrown = assertThrows(SQLException.class,
+            () -> db.deleteSchematicRecords("delete-cleanup-failure"));
+
+        assertTrue(thrown.getMessage().contains("injected delete failure"),
+            "清理失败不得覆盖原删除异常，实际: " + thrown);
+        assertSingleSuppressed(thrown, rollbackFailure != null ? rollbackFailure : restoreFailure);
+        assertFailClosedAndRejectsSql(db, physical, "delete-cleanup");
+        assertEquals(1, countById(dbPath(), "delete-cleanup-failure"),
+            "独立连接重开后，删除事务回滚必须保留原行");
         db.close();
     }
 

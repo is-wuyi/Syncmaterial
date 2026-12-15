@@ -926,6 +926,9 @@ class ModNetworkHandlerBehaviorTest {
 
     @Test
     void leaveCollaboration_byParticipant_broadcastsAndSendsStatus() {
+        LegacyProjectViewNetworkAdapter projectViews = mock(LegacyProjectViewNetworkAdapter.class);
+        when(owner.projectViews()).thenReturn(projectViews);
+        when(cm.isCollaborating("s1", 42, "Player1")).thenReturn(true, false);
         when(cm.leaveCollaboration("s1", 42, "Player1")).thenReturn(true);
         when(cm.getCollaborationStatus("s1", 42)).thenReturn(new CollaborationStatusS2CPacket(
             "s1", 42, 10, 0, 0, List.of(), List.of()));
@@ -936,6 +939,9 @@ class ModNetworkHandlerBehaviorTest {
         verify(cm).leaveCollaboration("s1", 42, "Player1");
         networkingMock.verify(() -> ServerPlayNetworking.send(eq(player), any(CollaborationStatusS2CPacket.class)),
             times(1));
+        verify(owner).clearClaimEpoch("Player1", "s1", 42);
+        verify(owner).forgetInventory(player.getUUID(), "s1", 42);
+        verify(projectViews).markDirty("s1");
     }
 
     @Test
@@ -947,6 +953,25 @@ class ModNetworkHandlerBehaviorTest {
 
         verify(cm).leaveCollaboration("s1", 42, "Player1");
         verify(cm, never()).updatePlayerInventory(any(), any(), anyInt(), anyInt());
+        verify(owner, never()).clearClaimEpoch(any(), any(), anyInt());
+        verify(owner, never()).forgetInventory(any(), any(), anyInt());
+        networkingMock.verifyNoInteractions();
+    }
+
+    @Test
+    void leaveCollaboration_failedDelete_doesNotPublishOrClearObservations() {
+        LegacyProjectViewNetworkAdapter projectViews = mock(LegacyProjectViewNetworkAdapter.class);
+        when(owner.projectViews()).thenReturn(projectViews);
+        when(cm.isCollaborating("s1", 42, "Player1")).thenReturn(true, true);
+        when(cm.leaveCollaboration("s1", 42, "Player1")).thenReturn(false);
+
+        ModNetworkHandler.handleLeaveCollaboration(owner,
+            new LeaveCollaborationC2SPacket("s1", 42), player, server);
+
+        verify(owner, never()).clearClaimEpoch(any(), any(), anyInt());
+        verify(owner, never()).forgetInventory(any(), any(), anyInt());
+        verify(projectViews, never()).markDirty(any());
+        networkingMock.verifyNoInteractions();
     }
 
     // ========== 材料列表订阅（打开/关闭界面） ==========

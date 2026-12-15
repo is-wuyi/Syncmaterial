@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.nio.file.Path;
@@ -17,7 +19,9 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -74,6 +78,7 @@ class LegacyProjectViewNetworkAdapterTest {
     private CollaborationManager collaboration;
     private StagingAreaManager staging;
     private final List<CustomPacketPayload> sent = new ArrayList<>();
+    private final Map<ServerPlayer, List<CustomPacketPayload>> received = new IdentityHashMap<>();
 
     @BeforeAll
     static void bootstrap() {
@@ -108,8 +113,11 @@ class LegacyProjectViewNetworkAdapterTest {
 
         networking = mockStatic(ServerPlayNetworking.class);
         networking.when(() -> ServerPlayNetworking.send(any(), any())).thenAnswer(invocation -> {
-            if (invocation.getArgument(0) == support.player) {
-                sent.add(invocation.getArgument(1));
+            ServerPlayer recipient = invocation.getArgument(0);
+            CustomPacketPayload packet = invocation.getArgument(1);
+            received.computeIfAbsent(recipient, ignored -> new ArrayList<>()).add(packet);
+            if (recipient == support.player) {
+                sent.add(packet);
             }
             return null;
         });
@@ -836,6 +844,156 @@ class LegacyProjectViewNetworkAdapterTest {
     }
 
     @Test
+    void scopedFailedLeaveDoesNotPublishOrClearTheObservation() throws Exception {
+        ServerPlayer legacySubscriber = support.addPlayer("LegacyWatcher");
+        support.handshake(legacySubscriber, 1);
+        support.subscriptions.subscribeMaterials(legacySubscriber, PROJECT);
+        support.owner.trackInventory(support.player, PROJECT, 1, 9);
+        support.owner.markClaimEpoch("Player1", PROJECT, 1);
+        ProjectViewScope scope = ProjectViewScope.project(PROJECT);
+        handle(open(PROJECT, 1, VIEW, GENERATION, InterestKind.MATERIALS.bit()));
+        CollaborationManager failingDelete = spy(collaboration);
+        doReturn(false).when(failingDelete).leaveCollaboration(PROJECT, 1, "Player1");
+        when(support.owner.collaboration()).thenReturn(failingDelete);
+        clearPackets();
+
+        handle(new ProjectViewCommandC2SPacket(scope, 2, VIEW, GENERATION,
+                ProjectViewAction.LEAVE, null, 1, 0, 0, Optional.empty(), List.of()));
+
+        ProjectViewS2CPacket result = last(ProjectViewS2CPacket.Result.OPERATION);
+        assertFalse(result.success());
+        assertFalse(result.changed());
+        assertTrue(collaboration.isCollaborating(PROJECT, 1, "Player1"));
+        assertEquals(9, support.onlineInventories.count(support.player.getUUID(), PROJECT, 1));
+        assertTrue(support.claimEpochs.containsKey("Player1\u0000" + PROJECT + "\u00001"));
+        assertTrue(packets(legacySubscriber, CollaborationStatusS2CPacket.class).isEmpty());
+        assertTrue(packets(ProjectViewS2CPacket.Result.PROGRESS_PART).isEmpty(),
+                "failed LEAVE must not invent a typed progress change");
+    }
+
+    @Test
+    void scopedJoinAndLeaveSeparateMembershipBroadcastFromTypedInventoryProgress()
+            throws Exception {
+        insertMaterial(2, PROJECT, "minecraft:dirt", 20);
+        ServerPlayer legacySubscriber = support.addPlayer("LegacyWatcher");
+        support.handshake(legacySubscriber, 1);
+        support.subscriptions.subscribeMaterials(legacySubscriber, PROJECT);
+        ProjectViewScope scope = ProjectViewScope.project(PROJECT);
+        handle(open(PROJECT, 1, VIEW, GENERATION, InterestKind.MATERIALS.bit()));
+        clearPackets();
+
+        handle(new ProjectViewCommandC2SPacket(scope, 2, VIEW, GENERATION,
+                ProjectViewAction.JOIN, null, 99, 0, 0, Optional.empty(), List.of()));
+        assertFalse(last(ProjectViewS2CPacket.Result.OPERATION).success());
+        assertTrue(packets(legacySubscriber, CollaborationStatusS2CPacket.class).isEmpty());
+        assertTrue(packets(ProjectViewS2CPacket.Result.PROGRESS_PART).isEmpty(),
+                "failed JOIN must not invent a typed progress change");
+
+        clearPackets();
+        handle(new ProjectViewCommandC2SPacket(scope, 3, VIEW, GENERATION,
+                ProjectViewAction.JOIN, null, 2, 0, 0, Optional.empty(),
+                List.of(new ProjectViewCommandC2SPacket.InventoryCount(2, 7))));
+        ProjectViewS2CPacket joined = last(ProjectViewS2CPacket.Result.OPERATION);
+        assertTrue(joined.success());
+        assertTrue(joined.changed());
+        List<CollaborationStatusS2CPacket> joinStatuses =
+                packets(legacySubscriber, CollaborationStatusS2CPacket.class);
+        assertEquals(1, joinStatuses.size());
+        assertEquals(2, joinStatuses.getFirst().materialId());
+        assertEquals(7, joinStatuses.getFirst().participants().stream()
+                .filter(participant -> participant.playerName().equals("Player1"))
+                .findFirst().orElseThrow().count());
+        assertEquals(7, assemble(PROJECT, VIEW, GENERATION).material(2).orElseThrow()
+                .participants().getFirst().effectiveHeld());
+
+        clearPackets();
+        handle(new ProjectViewCommandC2SPacket(scope, 4, VIEW, GENERATION,
+                ProjectViewAction.JOIN, null, 2, 0, 0, Optional.empty(),
+                List.of(new ProjectViewCommandC2SPacket.InventoryCount(2, 11))));
+        assertTrue(last(ProjectViewS2CPacket.Result.OPERATION).success());
+        assertFalse(last(ProjectViewS2CPacket.Result.OPERATION).changed());
+        assertTrue(packets(legacySubscriber, CollaborationStatusS2CPacket.class).isEmpty(),
+                "idempotent JOIN must not re-broadcast legacy membership");
+        assertEquals(11, assemble(PROJECT, VIEW, GENERATION).material(2).orElseThrow()
+                .participants().getFirst().effectiveHeld(),
+                "an idempotent membership JOIN must still publish its changed inventory observation");
+
+        clearPackets();
+        handle(new ProjectViewCommandC2SPacket(scope, 5, VIEW, GENERATION,
+                ProjectViewAction.LEAVE, null, 2, 0, 0, Optional.empty(), List.of()));
+        assertTrue(last(ProjectViewS2CPacket.Result.OPERATION).changed());
+        List<CollaborationStatusS2CPacket> leaveStatuses =
+                packets(legacySubscriber, CollaborationStatusS2CPacket.class);
+        assertEquals(1, leaveStatuses.size());
+        assertTrue(leaveStatuses.getFirst().participants().stream()
+                .noneMatch(participant -> participant.playerName().equals("Player1")));
+        assertTrue(assemble(PROJECT, VIEW, GENERATION).material(2).orElseThrow()
+                .participants().isEmpty());
+        assertFalse(support.claimEpochs.containsKey("Player1\u0000" + PROJECT + "\u00002"));
+
+        clearPackets();
+        handle(new ProjectViewCommandC2SPacket(scope, 6, VIEW, GENERATION,
+                ProjectViewAction.LEAVE, null, 2, 0, 0, Optional.empty(), List.of()));
+        assertTrue(last(ProjectViewS2CPacket.Result.OPERATION).success());
+        assertFalse(last(ProjectViewS2CPacket.Result.OPERATION).changed());
+        assertTrue(packets(legacySubscriber, CollaborationStatusS2CPacket.class).isEmpty());
+        assertTrue(packets(ProjectViewS2CPacket.Result.PROGRESS_PART).isEmpty());
+    }
+
+    @Test
+    void legacyLeavePublishesToLegacySubscriberAndInvalidatesTypedObserver() throws Exception {
+        insertMaterial(2, PROJECT, "minecraft:dirt", 20);
+        ServerPlayer legacyActor = support.addPlayer("LegacyActor");
+        support.handshake(legacyActor, 1);
+        support.subscriptions.subscribeMaterials(legacyActor, PROJECT);
+        insertClaim(1, PROJECT, "LegacyActor");
+        insertClaim(2, PROJECT, "LegacyActor");
+        support.owner.trackInventory(legacyActor, PROJECT, 1, 12);
+        support.owner.trackInventory(legacyActor, PROJECT, 2, 8);
+        support.owner.markClaimEpoch("LegacyActor", PROJECT, 1);
+        support.owner.markClaimEpoch("LegacyActor", PROJECT, 2);
+        handle(open(PROJECT, 1, VIEW, GENERATION, InterestKind.MATERIALS.bit()));
+        clearPackets();
+
+        ModNetworkHandler.handleLeaveCollaboration(support.owner,
+                new LeaveCollaborationC2SPacket(PROJECT, 1), legacyActor, support.server);
+
+        assertFalse(collaboration.isCollaborating(PROJECT, 1, "LegacyActor"));
+        assertTrue(collaboration.isCollaborating(PROJECT, 1, "Player1"));
+        assertTrue(collaboration.isCollaborating(PROJECT, 2, "LegacyActor"));
+        List<CollaborationStatusS2CPacket> statuses =
+                packets(legacyActor, CollaborationStatusS2CPacket.class);
+        assertEquals(2, statuses.size(),
+                "preserve the legacy broadcast plus the direct final status for the leaving subscriber");
+        assertEquals(1, statuses.getFirst().materialId());
+        assertTrue(statuses.getFirst().participants().stream()
+                .noneMatch(participant -> participant.playerName().equals("LegacyActor")));
+        assertTrue(statuses.getFirst().participants().stream()
+                .anyMatch(participant -> participant.playerName().equals("Player1")));
+        assertEquals(0, support.onlineInventories.count(legacyActor.getUUID(), PROJECT, 1));
+        assertEquals(8, support.onlineInventories.count(legacyActor.getUUID(), PROJECT, 2));
+        assertFalse(support.claimEpochs.containsKey("LegacyActor\u0000" + PROJECT + "\u00001"));
+        assertTrue(support.claimEpochs.containsKey("LegacyActor\u0000" + PROJECT + "\u00002"));
+
+        support.projectViews.flush();
+        ProjectProgressSnapshot progress = assemble(PROJECT, VIEW, GENERATION);
+        assertTrue(progress.material(1).orElseThrow().participants().stream()
+                .noneMatch(participant -> participant.player().name().equals("LegacyActor")));
+        assertEquals(8, progress.material(2).orElseThrow().participants().stream()
+                .filter(participant -> participant.player().name().equals("LegacyActor"))
+                .findFirst().orElseThrow().effectiveHeld());
+
+        clearPackets();
+        ModNetworkHandler.handleLeaveCollaboration(support.owner,
+                new LeaveCollaborationC2SPacket(PROJECT, 1), legacyActor, support.server);
+        support.projectViews.flush();
+        assertTrue(packets(legacyActor, CollaborationStatusS2CPacket.class).isEmpty(),
+                "duplicate legacy LEAVE must not publish a phantom membership change");
+        assertTrue(packets(ProjectViewS2CPacket.Result.PROGRESS_PART).isEmpty(),
+                "duplicate legacy LEAVE must not dirty the typed project");
+    }
+
+    @Test
     void oldViewLeaveCannotRemoveAnExistingParticipation() {
         ProjectViewScope scope = ProjectViewScope.project(PROJECT);
         handle(open(PROJECT, 1, VIEW, GENERATION + 1, InterestKind.MATERIALS.bit()));
@@ -992,6 +1150,19 @@ class LegacyProjectViewNetworkAdapterTest {
             if (type.isInstance(payload)) packets.add(type.cast(payload));
         }
         return packets;
+    }
+
+    private <T extends CustomPacketPayload> List<T> packets(ServerPlayer recipient, Class<T> type) {
+        List<T> packets = new ArrayList<>();
+        for (CustomPacketPayload payload : received.getOrDefault(recipient, List.of())) {
+            if (type.isInstance(payload)) packets.add(type.cast(payload));
+        }
+        return packets;
+    }
+
+    private void clearPackets() {
+        sent.clear();
+        received.clear();
     }
 
     private <T extends CustomPacketPayload> T first(Class<T> type) {

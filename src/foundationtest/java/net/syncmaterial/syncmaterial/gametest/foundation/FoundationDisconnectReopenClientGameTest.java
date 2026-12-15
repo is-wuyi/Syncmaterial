@@ -59,7 +59,7 @@ import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
  * 与服务端连接/视图/订阅清理，以及同一 runtime 重连；{@link #runSameSaveReopenScenario}
  * 才证明 SERVER_STOPPING/STOPPED 后新 runtime、同存档路径、数据库持久性/租约和旧事件
  * 隔离。两段前置都用真实协议 5 建立项目、团队投递、typed 认领、取货与容器渲染；认领走
- * {@link ProjectViewClient#join}，不发送旧 JoinCollaboration 包。</p>
+ * {@link net.syncmaterial.syncmaterial.client.session.ClientSessionManager#join}，不发送旧 JoinCollaboration 包。</p>
  */
 public final class FoundationDisconnectReopenClientGameTest implements FabricClientGameTest {
     private static final String PLAYER_NAME = "Player0";

@@ -578,6 +578,179 @@ class AreaScanServiceTest {
     }
 
     @Test
+    void sameChunkContainerEventsOutsideEveryAreaDoNotInvalidateOrScan() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 7, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(12);
+        fixture.resetCounters();
+
+        // Same chunk 0,0 as the area, but outside its exact x/y bounds.
+        fixture.service.containerChanged(key(9, 1, 1));
+        fixture.service.containerChanged(key(1, 11, 1));
+        fixture.service.containerRemoved(key(9, 1, 1));
+        fixture.runTicks(8);
+
+        assertEquals(0, fixture.backend.invalidated.size(),
+                "an out-of-area event must not fence the shared chunk coverage");
+        assertEquals(0, fixture.backend.dirtyApplies.size(),
+                "an out-of-area event must not open a dirty update");
+        assertEquals(0, fixture.source.scanCalls,
+                "an out-of-area event must not start a chunk read");
+        assertTrue(fixture.broadcasts.isEmpty(), "no project may be notified for an out-of-area event");
+        assertFalse(fixture.service.hasPendingWork(), "an ignored event must not leave pending work");
+    }
+
+    @Test
+    void containerEventsOnInclusiveAreaBoundariesAreProcessedWhileOneBlockOutsideIsIgnored() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 7, 0, 14));
+        fixture.source.full.put(chunk(0, 0), List.of(
+                observation(0, 0, 0, "minecraft:stone", 5),
+                observation(7, 10, 14, "minecraft:dirt", 2)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(12);
+        fixture.resetCounters();
+
+        // One block past each inclusive limit stays in chunk 0,0 but outside the area.
+        fixture.service.containerChanged(key(8, 0, 0));
+        fixture.service.containerChanged(key(0, 11, 0));
+        fixture.service.containerChanged(key(0, 0, 15));
+        fixture.runTicks(8);
+        assertEquals(0, fixture.backend.invalidated.size());
+        assertEquals(0, fixture.backend.dirtyApplies.size());
+        assertEquals(0, fixture.source.scanCalls);
+
+        // Both corners are inside: a position touching a bound is still a real event.
+        fixture.source.selected.put(key(0, 0, 0), observation(0, 0, 0, "minecraft:stone", 6));
+        fixture.source.selected.put(key(7, 10, 14), observation(7, 10, 14, "minecraft:dirt", 3));
+        fixture.service.containerChanged(key(0, 0, 0));
+        fixture.service.containerChanged(key(7, 10, 14));
+        assertEquals(List.of(chunk(0, 0)), fixture.backend.invalidated,
+                "one burst inside the area still coalesces to one fence bump");
+
+        fixture.runTicks(12);
+        assertEquals(1, fixture.backend.dirtyApplies.size());
+        assertEquals(2, fixture.backend.dirtyApplies.get(0).upserts().size(),
+                "both boundary containers must be updated");
+        assertTrue(fixture.broadcasts.contains(PROJECT));
+        assertEquals(0, fixture.source.scanCalls, "a readable boundary update must not rescan the chunk");
+    }
+
+    @Test
+    void areaSpanningChunksKeepsInsideEventsPerChunkAndIgnoresOutOfBoundsPositions() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 8, 23, 0, 15));
+        ChunkKey left = chunk(0, 0);
+        ChunkKey right = chunk(1, 0);
+        fixture.source.full.put(left, List.of(observation(10, 1, 1, "minecraft:stone", 5)));
+        fixture.source.full.put(right, List.of(observation(16, 1, 1, "minecraft:dirt", 2)));
+        fixture.loaded(0, 0);
+        fixture.loaded(1, 0);
+        fixture.runTicks(20);
+        assertEquals(2, fixture.backend.chunkApplies.size(),
+                "the chunk-boundary-spanning area must scan both chunks");
+        fixture.resetCounters();
+
+        // Chunk 0,0 has area coverage, but this x is still before the area starts.
+        fixture.service.containerChanged(key(7, 1, 1));
+        fixture.runTicks(8);
+        assertEquals(0, fixture.backend.invalidated.size());
+        assertEquals(0, fixture.backend.dirtyApplies.size());
+        assertEquals(0, fixture.source.scanCalls);
+
+        // The same area's other chunk gets a normal exact-position update.
+        fixture.source.selected.put(key(16, 1, 1), observation(16, 1, 1, "minecraft:dirt", 4));
+        fixture.service.containerChanged(key(16, 1, 1));
+        assertEquals(List.of(right), fixture.backend.invalidated);
+        fixture.runTicks(12);
+        assertEquals(1, fixture.backend.dirtyApplies.size());
+        assertEquals(4L, fixture.backend.dirtyApplies.get(0).upserts().get(0).counts().get("minecraft:dirt"));
+        assertTrue(fixture.broadcasts.contains(PROJECT));
+        assertEquals(0, fixture.source.scanCalls);
+    }
+
+    @Test
+    void referencedWarehouseContainerEventsUseExactBoundsAndReachItsDirtyUpdate() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(warehouse(10, WORLD, 0, 0, 0, 7, 10, 15));
+        fixture.backend.addWarehouseReference(PROJECT, 10);
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(12);
+        fixture.resetCounters();
+
+        fixture.service.containerChanged(key(9, 1, 1));
+        fixture.runTicks(8);
+        assertEquals(0, fixture.backend.invalidated.size(),
+                "a same-chunk position outside the warehouse bounds must stay silent");
+
+        fixture.source.selected.put(key(1, 1, 1), observation(1, 1, 1, "minecraft:stone", 7));
+        fixture.service.containerChanged(key(1, 1, 1));
+        assertEquals(List.of(chunk(0, 0)), fixture.backend.invalidated);
+        fixture.runTicks(12);
+        assertEquals(1, fixture.backend.dirtyApplies.size());
+        assertEquals(10, fixture.backend.dirtyApplies.get(0).token().areaId(),
+                "the referenced warehouse must receive its own dirty token");
+        assertEquals(0, fixture.source.scanCalls);
+    }
+
+    @Test
+    void containerEventsOnUnloadedChunksStayIgnoredAfterCoverageIsMarkedStale() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        ChunkKey chunk = chunk(0, 0);
+        fixture.source.full.put(chunk, List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(12);
+        fixture.source.loaded.remove(chunk);
+        fixture.service.chunkUnloaded(chunk);
+        fixture.runTicks(8);
+        assertEquals(List.of(chunk), fixture.backend.stales, "unload keeps the canonical rows stale");
+        fixture.resetCounters();
+
+        fixture.service.containerChanged(key(1, 1, 1));
+        fixture.service.containerRemoved(key(1, 1, 1));
+        fixture.runTicks(8);
+
+        assertEquals(0, fixture.backend.invalidated.size());
+        assertEquals(0, fixture.backend.dirtyApplies.size());
+        assertEquals(0, fixture.source.scanCalls);
+        assertEquals(0, fixture.backend.stales.size(),
+                "an unloaded-chunk event must not touch coverage again");
+    }
+
+    @Test
+    void unobservableInsideChangeFallsBackToFullScanWhileOutOfAreaUnknownStaysSilent() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 7, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(12);
+        fixture.resetCounters();
+
+        // Same chunk, outside the area: even a position the source cannot observe is no work.
+        fixture.service.containerChanged(key(9, 1, 1));
+        fixture.runTicks(8);
+        assertEquals(0, fixture.backend.invalidated.size());
+        assertEquals(0, fixture.source.scanCalls);
+
+        // Inside the area the selected read cannot see the changed source. That is unknown,
+        // so the scheduler must fall back to a full read instead of committing a removal.
+        fixture.service.containerChanged(key(1, 1, 1));
+        fixture.runTicks(15);
+        assertTrue(fixture.source.scanCalls >= 1,
+                "an unobservable inside change must rescan the chunk");
+        assertTrue(fixture.backend.dirtyApplies.isEmpty(),
+                "no selected update may commit a source it could not read");
+        assertTrue(fixture.backend.chunkApplies.stream()
+                        .flatMap(applied -> applied.observations().stream())
+                        .anyMatch(observed -> observed.key().equals(key(1, 1, 1))),
+                "the full read supplies the authoritative observation instead of a deletion");
+    }
+
+    @Test
     void catalogAdditionDuringActiveScanIsRescannedAfterTheInFlightScanCompletes() {
         Fixture fixture = new Fixture();
         fixture.backend.addArea(area(1, PROJECT, 0, 15, 0, 15));
@@ -943,6 +1116,7 @@ class AreaScanServiceTest {
         private final Set<ChunkKey> complete = new HashSet<>();
         private final Set<ChunkKey> dirtyState = new HashSet<>();
         private final Map<Long, ScanToken> tokens = new HashMap<>();
+        private final Map<String, Set<Integer>> warehouseReferences = new HashMap<>();
         private long epoch;
         private long revision;
         private long catalogRevision;
@@ -977,10 +1151,16 @@ class AreaScanServiceTest {
             catalogRevision++;
         }
 
+        /** Registers a project reference so a warehouse area becomes project-visible. */
+        private void addWarehouseReference(String projectId, int areaId) {
+            warehouseReferences.computeIfAbsent(projectId, ignored -> new LinkedHashSet<>()).add(areaId);
+            catalogRevision++;
+        }
+
         @Override
         public CompletableFuture<AreaCatalog> areaCatalog() {
-            AreaCatalog catalog = new AreaCatalog(List.copyOf(areas), Map.of(), Map.of(PROJECT, "Project"),
-                    catalogRevision);
+            AreaCatalog catalog = new AreaCatalog(List.copyOf(areas), warehouseReferences,
+                    Map.of(PROJECT, "Project"), catalogRevision);
             if (deferCatalog) {
                 return deferredCatalog;
             }
@@ -1248,6 +1428,12 @@ class AreaScanServiceTest {
                                        int x1, int x2, int z1, int z2) {
         return new AreaDefinition(id, project, AreaKind.STAGING_AREA, "Area " + id, world,
                 new AreaBounds(x1, 0, z1, x2, 10, z2), id, id);
+    }
+
+    private static AreaDefinition warehouse(int id, String world,
+                                           int x1, int y1, int z1, int x2, int y2, int z2) {
+        return new AreaDefinition(id, null, AreaKind.WAREHOUSE, "Warehouse " + id, world,
+                new AreaBounds(x1, y1, z1, x2, y2, z2), id, id);
     }
 
     private static ChunkKey chunk(int x, int z) {

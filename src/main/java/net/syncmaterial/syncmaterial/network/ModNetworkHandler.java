@@ -140,14 +140,20 @@ public class ModNetworkHandler {
             SyncMaterial.LOGGER.warn("拒绝包含不属于目标项目材料的 Join: {} / {}", schematicId, materialId);
             return;
         }
+        boolean wasMember = collaboration.isCollaborating(schematicId, materialId, playerName);
         if (collaboration.joinCollaboration(schematicId, materialId, playerName)) {
             for (Map.Entry<Integer, Integer> entry : inventoryCounts.entrySet()) {
                 collaboration.updatePlayerInventory(playerName, schematicId, entry.getKey(), entry.getValue());
                 owner.trackInventory(player, schematicId, entry.getKey(), entry.getValue().longValue());
             }
-            owner.markClaimEpoch(playerName, schematicId, materialId);
-            broadcastStatus(owner, schematicId, materialId);
-            if (owner.projectViews() != null) owner.projectViews().markDirty(schematicId);
+            if (!wasMember) {
+                publishCollaborationMembershipChange(owner, player, schematicId, materialId, true);
+            } else {
+                // 旧 JOIN 同时承担全量库存刷新；重复 JOIN 不是成员变化，但保留其既有发布语义。
+                owner.markClaimEpoch(playerName, schematicId, materialId);
+                broadcastStatus(owner, schematicId, materialId);
+                if (owner.projectViews() != null) owner.projectViews().markDirty(schematicId);
+            }
         }
     }
 
@@ -263,8 +269,10 @@ public class ModNetworkHandler {
             SyncMaterial.LOGGER.warn("拒绝不属于目标项目材料的 Leave: {} / {}", schematicId, materialId);
             return;
         }
-        if (collaboration.leaveCollaboration(schematicId, materialId, playerName)) {
-            broadcastStatus(owner, schematicId, materialId);
+        boolean wasMember = collaboration.isCollaborating(schematicId, materialId, playerName);
+        boolean left = collaboration.leaveCollaboration(schematicId, materialId, playerName);
+        if (left && wasMember && !collaboration.isCollaborating(schematicId, materialId, playerName)) {
+            publishCollaborationMembershipChange(owner, player, schematicId, materialId, false);
             sendStatusToPlayer(owner, player, schematicId, materialId);
         }
     }
@@ -698,6 +706,20 @@ public class ModNetworkHandler {
             SyncMaterial.LOGGER.warn("获取原理图名称失败: {}", schematicId);
         }
         return "";
+    }
+
+    /** Publishes one committed membership transition through both legacy projection surfaces. */
+    static void publishCollaborationMembershipChange(LegacyServerContext owner, ServerPlayer player,
+                                                      String schematicId, int materialId, boolean joined) {
+        String playerName = player.getName().getString();
+        if (joined) {
+            owner.markClaimEpoch(playerName, schematicId, materialId);
+        } else {
+            owner.clearClaimEpoch(playerName, schematicId, materialId);
+            owner.forgetInventory(player.getUUID(), schematicId, materialId);
+        }
+        broadcastStatus(owner, schematicId, materialId);
+        if (owner.projectViews() != null) owner.projectViews().markDirty(schematicId);
     }
 
     static void broadcastStatus(LegacyServerContext owner, String schematicId, int materialId) {

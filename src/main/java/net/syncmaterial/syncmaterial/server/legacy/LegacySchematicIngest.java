@@ -79,8 +79,8 @@ public final class LegacySchematicIngest implements AutoCloseable {
     /** 提交句柄。关闭时由拥有者取消；取消后不会再写库或发布。 */
     public final class Job {
         private final String id;
-        private final String name;
-        private final Path file;
+        private volatile DisplayMetadata display;
+        private volatile DisplayMetadata committedDisplay;
         private final String hash;
         private final String uploader;
         private final Source source;
@@ -95,8 +95,7 @@ public final class LegacySchematicIngest implements AutoCloseable {
 
         private Job(Metadata metadata, UUID epoch, long generation) {
             this.id = metadata.id();
-            this.name = metadata.name();
-            this.file = metadata.file();
+            this.display = new DisplayMetadata(metadata.name(), metadata.file());
             this.hash = metadata.hash();
             this.uploader = metadata.uploader();
             this.source = metadata.source();
@@ -136,7 +135,31 @@ public final class LegacySchematicIngest implements AutoCloseable {
 
         /** 事务内获取提交租约：一旦成功，后续取消线性化到完整提交之后。 */
         private boolean beginCommit() {
-            return state.compareAndSet(OPEN, COMMITTING);
+            if (!state.compareAndSet(OPEN, COMMITTING)) return false;
+            // name/file 以同一个不可变快照提交；之后的改名由 finish 安排后续任务。
+            committedDisplay = display;
+            return true;
+        }
+
+        private void updateDisplay(Metadata metadata) {
+            DisplayMetadata latest = new DisplayMetadata(metadata.name(), metadata.file());
+            if (!display.equals(latest)) display = latest;
+        }
+
+        private DisplayMetadata currentDisplay() {
+            return display;
+        }
+
+        private DisplayMetadata commitDisplay() {
+            return committedDisplay;
+        }
+
+        private boolean reopenForDisplayUpdate() {
+            DisplayMetadata committed = committedDisplay;
+            if (committed == null || committed.equals(display)) return false;
+            if (!state.compareAndSet(COMMITTING, OPEN)) return false;
+            committedDisplay = null;
+            return true;
         }
 
         private boolean isOpen() {
@@ -216,7 +239,12 @@ public final class LegacySchematicIngest implements AutoCloseable {
                 if (existing.isInFlight() && existing.hash.equals(metadata.hash())) {
                     // 上传先到、文件监听后到：保留启动补扫信号，并升级为监听策略
                     // （既有记录按 hash 语义处理/变更时重新导入）。
-                    if (metadata.source() == Source.WATCHER) existing.watcherJoined = true;
+                    if (metadata.source() == Source.WATCHER) {
+                        existing.watcherJoined = true;
+                        // 同 hash 改名不改变内容意图，但必须让在途任务提交最新展示
+                        // 元数据；纯上传复用不进入此分支，仍不得覆盖已有项目。
+                        existing.updateDisplay(metadata);
+                    }
                     existing.announceUnchanged |= metadata.announceUnchanged();
                     existing.interests.add(interest);
                     return existing;
@@ -331,8 +359,9 @@ public final class LegacySchematicIngest implements AutoCloseable {
                 }
                 if (stored.hash != null && !stored.hash.isEmpty()) {
                     if (stored.hash.equals(job.hash)) {
-                        // 与旧文件监听一致：hash 未变不重复解析；首次发现时补一次通知。
-                        if (finish(job) && job.announceUnchanged) announce(job);
+                        // hash 未变不重复解析；名称/路径变化只做元数据更新，材料行、
+                        // 认领和区域配置保持原身份。首次发现仍补一次通知。
+                        completeMetadata(job);
                         return;
                     }
                     // hash 已变化：继续解析，完成后在同一事务里整体替换旧记录。
@@ -343,7 +372,8 @@ public final class LegacySchematicIngest implements AutoCloseable {
                 }
             }
 
-            if (!Files.isRegularFile(job.file)) {
+            DisplayMetadata display = job.currentDisplay();
+            if (!Files.isRegularFile(display.file())) {
                 fail(job, "原理图文件不存在");
                 return;
             }
@@ -355,7 +385,7 @@ public final class LegacySchematicIngest implements AutoCloseable {
 
             CompletableFuture<List<MaterialEntry>> future;
             try {
-                future = owner.parser().parseAsync(job.file.toString());
+                future = owner.parser().parseAsync(display.file().toString());
             } catch (RuntimeException error) {
                 fail(job, error);
                 return;
@@ -380,6 +410,34 @@ public final class LegacySchematicIngest implements AutoCloseable {
         } catch (SQLException | RuntimeException | Error error) {
             fail(job, error);
         }
+    }
+
+    private void completeMetadata(Job job) {
+        try {
+            Optional<Set<Integer>> written;
+            try {
+                written = owner.database().inTransaction(() -> commitMetadata(job));
+            } catch (SchematicDatabase.TransactionCommittedException committed) {
+                written = committedResult(committed);
+                SyncMaterial.LOGGER.warn("原理图元数据更新已提交，但数据库连接收尾失败；按已提交结果完成: {}",
+                        job.id, committed);
+            }
+            boolean stillCurrent = finish(job);
+            if (stillCurrent && (written.isPresent() || job.announceUnchanged)) announce(job);
+        } catch (SQLException | RuntimeException | Error failure) {
+            fail(job, failure);
+        }
+    }
+
+    private Optional<Set<Integer>> commitMetadata(Job job) throws SQLException {
+        if (closed.get() || !owner.isCurrent() || !Objects.equals(job.epoch, owner.epoch())) {
+            return Optional.empty();
+        }
+        if (!job.beginCommit()) return Optional.empty();
+        StoredSchematic stored = readStored(job.id);
+        if (!stored.exists || !usesWatcherPolicy(job) || stored.hash == null
+                || !stored.hash.equals(job.hash)) return Optional.empty();
+        return updateMetadata(job, stored);
     }
 
     private void complete(Job job, List<MaterialEntry> materials, Throwable error) {
@@ -432,7 +490,7 @@ public final class LegacySchematicIngest implements AutoCloseable {
         if (stored.exists) {
             if (!usesWatcherPolicy(job)) return Optional.empty();
             if (stored.hash != null && !stored.hash.isEmpty()) {
-                if (stored.hash.equals(job.hash)) return Optional.empty();
+                if (stored.hash.equals(job.hash)) return updateMetadata(job, stored);
             } else {
                 // 与旧行为一致：空 hash 已视为处理过，不覆盖。
                 return Optional.empty();
@@ -440,9 +498,10 @@ public final class LegacySchematicIngest implements AutoCloseable {
         }
 
         Set<Integer> removedMaterialIds = stored.exists ? deleteProjectRows(job.id) : Set.of();
+        DisplayMetadata display = job.commitDisplay();
         owner.database().executeUpdate(
                 "INSERT INTO schematics (id, name, file_path, uploaded_by, file_hash) VALUES (?, ?, ?, ?, ?)",
-                job.id, job.name, job.file.toString(), job.uploader, job.hash);
+                job.id, display.name(), display.file().toString(), job.uploader, job.hash);
 
         if (job.source == Source.UPLOAD && !job.watcherJoined) {
             insertUploadedMaterials(job.id, materials);
@@ -450,6 +509,17 @@ public final class LegacySchematicIngest implements AutoCloseable {
             insertWatchedMaterials(job.id, materials);
         }
         return Optional.of(removedMaterialIds);
+    }
+
+    private Optional<Set<Integer>> updateMetadata(Job job, StoredSchematic stored) throws SQLException {
+        DisplayMetadata display = job.commitDisplay();
+        String filePath = display.file().toString();
+        if (Objects.equals(stored.name, display.name()) && Objects.equals(stored.filePath, filePath)) {
+            return Optional.empty();
+        }
+        owner.database().executeUpdate("UPDATE schematics SET name = ?, file_path = ? WHERE id = ?",
+                display.name(), filePath, job.id);
+        return Optional.of(Set.of());
     }
 
     /**
@@ -571,9 +641,9 @@ public final class LegacySchematicIngest implements AutoCloseable {
 
     private StoredSchematic readStored(String schematicId) throws SQLException {
         try (var rows = owner.database().executeQuery(
-                "SELECT file_hash FROM schematics WHERE id = ?", schematicId)) {
+                "SELECT file_hash, name, file_path FROM schematics WHERE id = ?", schematicId)) {
             if (!rows.next()) return StoredSchematic.MISSING;
-            return new StoredSchematic(true, rows.getString(1));
+            return new StoredSchematic(true, rows.getString(1), rows.getString(2), rows.getString(3));
         }
     }
 
@@ -619,13 +689,26 @@ public final class LegacySchematicIngest implements AutoCloseable {
     /** @return true 表示完成任务时仍是当前意图（未被新意图/删除取代） */
     private boolean finish(Job job) {
         boolean stillCurrent;
+        boolean followUp = false;
         synchronized (lock) {
             stillCurrent = active.get(job.id) == job;
-            if (stillCurrent) active.remove(job.id);
+            if (stillCurrent && job.reopenForDisplayUpdate()) {
+                // 保留 active、generation 和参与方；旧提交不发布，后续任务只刷新
+                // 最新 name/file，完成前不得向调用方报告完成。
+                followUp = true;
+            } else {
+                if (stillCurrent) active.remove(job.id);
+                job.finishState();
+                job.completion.complete(null);
+            }
         }
-        job.finishState();
-        job.completion.complete(null);
-        return stillCurrent;
+        if (!followUp) return stillCurrent;
+        try {
+            serializer.execute(() -> begin(job));
+        } catch (RejectedExecutionException rejected) {
+            if (!closed.get()) fail(job, rejected);
+        }
+        return false;
     }
 
     private void fail(Job job, String message) {
@@ -638,7 +721,7 @@ public final class LegacySchematicIngest implements AutoCloseable {
             job.failState();
         }
         cancelParseFuture(job);
-        SyncMaterial.LOGGER.error("导入原理图失败: {} ({})", job.id, job.file, error);
+        SyncMaterial.LOGGER.error("导入原理图失败: {} ({})", job.id, job.currentDisplay().file(), error);
         job.completion.completeExceptionally(error);
     }
 
@@ -697,7 +780,10 @@ public final class LegacySchematicIngest implements AutoCloseable {
         return serializer.awaitTermination(timeout, unit);
     }
 
-    private record StoredSchematic(boolean exists, String hash) {
-        private static final StoredSchematic MISSING = new StoredSchematic(false, null);
+    private record DisplayMetadata(String name, Path file) {
+    }
+
+    private record StoredSchematic(boolean exists, String hash, String name, String filePath) {
+        private static final StoredSchematic MISSING = new StoredSchematic(false, null, null, null);
     }
 }

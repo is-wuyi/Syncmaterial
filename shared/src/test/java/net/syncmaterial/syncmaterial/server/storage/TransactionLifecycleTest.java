@@ -381,6 +381,55 @@ class TransactionLifecycleTest {
     }
 
     @Test
+    void failedRemovalOfCommittedProjectSameHashReappearanceRestoresFreshness() throws Exception {
+        Path schematics = Files.createDirectories(tempDir.resolve("syncmatics"));
+        Path schematic = Files.writeString(schematics.resolve("h1.litematic"), "fixture").toRealPath();
+        SchematicMetadata original = new SchematicMetadata(
+                "p1", "Project p1", schematic, "h1", named("Alice"));
+        await(store.ingest(original, List.of(new MaterialCount(STONE, 10))));
+        String announcement = "{\"placements\":[{\"id\":\"p1\",\"hash\":\"h1\""
+                + ",\"display_name\":\"Project p1\",\"owner\":{\"name\":\"Alice\"}}]}";
+        Path placements = Files.writeString(tempDir.resolve("placements.json"), announcement);
+        var changed = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var errors = new java.util.concurrent.CopyOnWriteArrayList<Throwable>();
+        AtomicInteger recoveries = new AtomicInteger();
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store, path -> List.of(new MaterialCount(STONE, 10)), executor)) {
+            var discovery = new PlacementsDiscovery(placements, schematics, ingest,
+                    changed::add, errors::add, recoveries::incrementAndGet);
+            discovery.scan();
+            var stored = await(store.findProject("p1")).orElseThrow();
+            assertTrue(ingest.isMaterialSnapshotCurrent(stored));
+            int recoveriesBeforeRemoval = recoveries.get();
+
+            FaultHandler faults = installFaultConnection();
+            faults.failNextCommit.set(true);
+            Files.writeString(placements, "{\"placements\":[]}");
+            discovery.scan();
+            awaitCondition(() -> errors.size() == 1);
+
+            var preserved = await(store.findProject("p1")).orElseThrow();
+            assertFalse(ingest.isMaterialSnapshotCurrent(preserved),
+                    "accepting R1 rejects the row even when its pre-commit write fails");
+            assertEquals(1, faults.rollbackCalls.get());
+            assertEquals(recoveriesBeforeRemoval, recoveries.get());
+            int changedAfterFailure = changed.size();
+
+            Files.writeString(placements, announcement);
+            discovery.scan();
+            awaitCondition(() -> recoveries.get() > recoveriesBeforeRemoval);
+
+            assertTrue(ingest.isMaterialSnapshotCurrent(preserved),
+                    "recovery requires a real ingest to clear R1's removedProjects marker");
+            assertEquals(changedAfterFailure + 1, changed.size());
+            var restored = await(store.findProject("p1")).orElseThrow();
+            assertTrue(ingest.isMaterialSnapshotCurrent(restored));
+            assertEquals(1, errors.size());
+            assertEquals(1, faults.rollbackCalls.get());
+        }
+    }
+
+    @Test
     void failedRemovalOfUncommittedRetryIsRetriedUntilQuiet() throws Exception {
         Path schematics = Files.createDirectories(tempDir.resolve("syncmatics"));
         Files.writeString(schematics.resolve("broken.litematic"), "broken fixture");

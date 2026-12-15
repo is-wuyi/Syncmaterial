@@ -16,11 +16,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.mojang.authlib.GameProfile;
+
+import net.minecraft.network.chat.Component;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
 import net.syncmaterial.syncmaterial.server.CollaborationManager;
 import net.syncmaterial.syncmaterial.server.DatabaseQueryService;
@@ -57,6 +61,7 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
     final AtomicReference<LegacyServerContext> installed = new AtomicReference<>();
     final AtomicBoolean deferOwnerExecution = new AtomicBoolean(false);
     final List<Runnable> queued = new ArrayList<>();
+    final List<ServerPlayer> players = new ArrayList<>();
 
     private final NetworkConnectionTestSupport connection;
     final AtomicBoolean deferServerExecution;
@@ -73,6 +78,13 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
         level = connection.level;
         playerList = connection.playerList;
         player = connection.player;
+        players.add(player);
+        when(playerList.getPlayers()).thenAnswer(inv -> List.copyOf(players));
+        when(playerList.getPlayer(any(UUID.class))).thenAnswer(inv -> {
+            UUID id = inv.getArgument(0);
+            return players.stream().filter(candidate -> candidate.getUUID().equals(id)).findFirst()
+                    .orElse(null);
+        });
 
         owner = mock(LegacyServerContext.class);
         installed.set(owner);
@@ -91,7 +103,7 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
             String projectId = inv.getArgument(1);
             int materialId = inv.getArgument(2);
             long count = inv.getArgument(3);
-            if (candidate != player || !open.get() || projectId == null || projectId.isBlank()
+            if (!players.contains(candidate) || !open.get() || projectId == null || projectId.isBlank()
                     || materialId <= 0 || count < 0) {
                 return 0L;
             }
@@ -143,8 +155,11 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
         }).when(owner).clearPlayerClaimEpochs(any());
         when(owner.findOnlinePlayer(any())).thenAnswer(inv -> {
             String name = inv.getArgument(0);
-            return name != null && name.equals(player.getName().getString()) && open.get()
-                    ? player : null;
+            if (name == null || !open.get()) return null;
+            return players.stream()
+                    .filter(candidate -> candidate.connection != null
+                            && name.equals(candidate.getName().getString()))
+                    .findFirst().orElse(null);
         });
         projectViews = new LegacyProjectViewNetworkAdapter(owner);
         warehouseProjection = new LegacyWarehouseNetworkAdapter(owner);
@@ -154,9 +169,9 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
         when(owner.isCurrent()).thenAnswer(inv -> open.get() && installed.get() == owner);
         when(owner.isConnected(any(ServerPlayer.class))).thenAnswer(inv -> {
             ServerPlayer candidate = inv.getArgument(0);
-            return open.get() && installed.get() == owner && candidate == player
-                    && player.connection != null
-                    && playerList.getPlayer(player.getUUID()) == player;
+            return open.get() && installed.get() == owner && players.contains(candidate)
+                    && candidate.connection != null
+                    && playerList.getPlayer(candidate.getUUID()) == candidate;
         });
         when(owner.placementNames()).thenAnswer(inv -> Map.copyOf(placementNames));
         doAnswer(inv -> {
@@ -210,6 +225,22 @@ final class LegacyNetworkTestSupport implements AutoCloseable {
 
     void handshake() {
         ProtocolHandshake.recordHandshake(server, player, ProtocolVersion.CURRENT, "test");
+    }
+
+    ServerPlayer addPlayer(String playerName) {
+        ServerPlayer added = mock(ServerPlayer.class);
+        UUID playerId = UUID.randomUUID();
+        when(added.getGameProfile()).thenReturn(new GameProfile(playerId, playerName));
+        when(added.getName()).thenReturn(Component.literal(playerName));
+        when(added.getUUID()).thenReturn(playerId);
+        when(added.level()).thenReturn(level);
+        added.connection = mock(ServerGamePacketListenerImpl.class);
+        players.add(added);
+        return added;
+    }
+
+    void handshake(ServerPlayer target, int protocolVersion) {
+        ProtocolHandshake.recordHandshake(server, target, protocolVersion, "test");
     }
 
     void closeOwnerAndInstall(LegacyServerContext replacement) {

@@ -4,6 +4,9 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.time.Duration;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -14,6 +17,7 @@ import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,9 +29,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.server.legacy.LegacySchematicIngest;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
+import net.syncmaterial.syncmaterial.server.legacy.LegacyTickTasks;
 
 /**
  * 旧后端原理图目录监控。
@@ -44,6 +50,12 @@ public final class SchematicFolderWatcher implements AutoCloseable {
 
     private static final String PLACEMENTS_FILE = "placements.json";
     private static final String PLACEMENTS_TEMP_FILE = "placements.json.new";
+    private static final int MAX_PLACEMENTS_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_PLACEMENTS = 4096;
+    private static final int MAX_IDENTITY_LENGTH = 100;
+    private static final int MAX_DISPLAY_FIELD_LENGTH = 256;
+    static final long RETRY_INTERVAL_NANOS = Duration.ofSeconds(30).toNanos();
+    static final int MAX_AUTOMATIC_RETRIES = 3;
 
     private final LegacyServerContext owner;
     private final Path syncmaticaFolder;
@@ -53,26 +65,38 @@ public final class SchematicFolderWatcher implements AutoCloseable {
     private final LegacySchematicIngest ingest;
     private final Gson gson = new Gson();
     private final Set<LegacySchematicIngest.Job> jobs = ConcurrentHashMap.newKeySet();
+    private final Map<String, LegacySchematicIngest.Job> latestJobs = new ConcurrentHashMap<>();
     private final Map<String, String> knownHashes = new ConcurrentHashMap<>();
     private final Set<String> removalRetries = ConcurrentHashMap.newKeySet();
+    private final Set<String> failedRemovals = ConcurrentHashMap.newKeySet();
+    private final Map<String, CompletableFuture<Boolean>> latestRemovals = new ConcurrentHashMap<>();
+    private final Set<String> failedImports = ConcurrentHashMap.newKeySet();
+    private final LegacyTickTasks.RetryGate retryGate;
     private final CompletableFuture<Void> initialScan = new CompletableFuture<>();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean scanning = new AtomicBoolean();
+    private volatile boolean documentRetry;
     private volatile WatchService watchService;
 
     public SchematicFolderWatcher(LegacyServerContext owner) {
-        this(owner, newWatchExecutor(), owner.ingest());
+        this(owner, newWatchExecutor(), owner.ingest(), System::nanoTime);
     }
 
     SchematicFolderWatcher(LegacyServerContext owner, ExecutorService watchExecutor,
                            LegacySchematicIngest ingest) {
+        this(owner, watchExecutor, ingest, System::nanoTime);
+    }
+
+    SchematicFolderWatcher(LegacyServerContext owner, ExecutorService watchExecutor,
+                           LegacySchematicIngest ingest, LongSupplier clock) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.syncmaticaFolder = owner.worldRoot().resolve("syncmatica");
         this.placementsFile = syncmaticaFolder.resolve(PLACEMENTS_FILE);
         this.schematicsRootFolder = owner.schematicsRoot();
         this.watchExecutor = Objects.requireNonNull(watchExecutor, "watchExecutor");
         this.ingest = Objects.requireNonNull(ingest, "ingest");
+        this.retryGate = new LegacyTickTasks.RetryGate(clock, RETRY_INTERVAL_NANOS, MAX_AUTOMATIC_RETRIES);
     }
 
     private static ExecutorService newWatchExecutor() {
@@ -181,12 +205,18 @@ public final class SchematicFolderWatcher implements AutoCloseable {
             if (service == null) return;
             WatchKey key;
             try {
-                key = service.take();
+                // 无故障时也只以重试间隔醒来；异步解析失败无需额外线程或自旋唤醒。
+                long retryDelay = hasFailedOperations() ? retryGate.delayNanos() : RETRY_INTERVAL_NANOS;
+                key = service.poll(retryDelay, TimeUnit.NANOSECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
             } catch (ClosedWatchServiceException closedService) {
                 return;
+            }
+            if (key == null) {
+                if (!closed.get()) retryFailedOperations();
+                continue;
             }
 
             boolean needsScan;
@@ -230,14 +260,39 @@ public final class SchematicFolderWatcher implements AutoCloseable {
      * 方法不持有 watcher monitor，关闭/等待不会被文件 IO 阻塞。
      */
     boolean scanOnce() {
-        if (!scanning.compareAndSet(false, true)) return false;
+        return scanOnce(false);
+    }
+
+    private boolean scanOnce(boolean automaticRetry) {
+        if (!automaticRetry) retryGate.reset();
+        if (!scanning.compareAndSet(false, true)) {
+            if (automaticRetry) scheduleRetry();
+            return false;
+        }
         try {
             return scanOnceLocked();
         } finally {
             scanning.set(false);
             // 关闭与扫描并发时避免扫描末尾把旧状态重新写回已结束的 owner。
-            if (closed.get()) knownHashes.clear();
+            if (closed.get()) {
+                knownHashes.clear();
+            } else if (hasFailedOperations()) {
+                scheduleRetry();
+            }
         }
+    }
+
+    boolean retryFailedOperations() {
+        if (closed.get() || !owner.isCurrent()) return false;
+        if (!hasFailedOperations()) {
+            retryGate.cancel();
+            return false;
+        }
+        if (!retryGate.tryAcquire()) return false;
+        // 返回值表示是否领取了一次重试，不把“仍在失败”误报成未调度；恢复与否由
+        // documentRetry/failedImports/failedRemovals 是否清空以及下一次轮询判断。
+        scanOnce(true);
+        return true;
     }
 
     private boolean scanOnceLocked() {
@@ -247,28 +302,48 @@ public final class SchematicFolderWatcher implements AutoCloseable {
                 ? placementsFile
                 : syncmaticaFolder.resolve(PLACEMENTS_TEMP_FILE);
         if (!Files.exists(actualFile)) {
+            markDocumentFailure();
             SyncMaterial.LOGGER.info("placements.json 文件不存在: {}", actualFile);
             return false;
         }
 
         JsonArray placements;
         try {
-            String content = Files.readString(actualFile);
+            String content = readPlacementsSnapshot(actualFile);
             JsonObject root = gson.fromJson(content, JsonObject.class);
             if (root == null || !root.has("placements") || !root.get("placements").isJsonArray()) {
+                markDocumentFailure();
                 SyncMaterial.LOGGER.warn("placements.json 缺少 placements 数组: {}", actualFile);
                 return false;
             }
             placements = root.getAsJsonArray("placements");
+            if (placements.size() > MAX_PLACEMENTS) {
+                markDocumentFailure();
+                SyncMaterial.LOGGER.warn("placements.json 条目超过 {}，拒绝用于对账", MAX_PLACEMENTS);
+                return false;
+            }
         } catch (IOException | RuntimeException error) {
+            markDocumentFailure();
             SyncMaterial.LOGGER.error("解析 placements.json 失败: {}", actualFile, error);
             return false;
         }
 
         Map<String, Placement> current = new LinkedHashMap<>();
+        Set<String> identities = new HashSet<>();
         boolean allValid = true;
         for (var element : placements) {
             try {
+                String id = readPlacementId(element);
+                if (id == null) {
+                    allValid = false;
+                    continue;
+                }
+                if (!identities.add(id)) {
+                    current.remove(id);
+                    allValid = false;
+                    SyncMaterial.LOGGER.warn("placement id 重复，整份清单不用于删除对账: {}", id);
+                    continue;
+                }
                 Placement placement = readPlacement(element);
                 if (placement == null) {
                     allValid = false;
@@ -285,20 +360,26 @@ public final class SchematicFolderWatcher implements AutoCloseable {
         for (Placement placement : current.values()) {
             if (closed.get() || !owner.isCurrent()) return false;
             try {
+                boolean removalPending = latestRemovals.containsKey(placement.id());
+                String previousHash = knownHashes.get(placement.id());
+                // 重现先使旧删除 generation 失效，再清理 watcher 回调标记；即使文件
+                // 缺失或歧义、无法 submit，也不能让 R1 继续删除持久项目。匹配的同 hash
+                // 解析 Job 由 invalidateStale 保留，不会被这一步取消。
+                if (removalPending || (previousHash != null && !previousHash.equals(placement.hash()))) {
+                    ingest.invalidateStale(placement.id(), placement.hash());
+                }
                 retryRemovals.remove(placement.id());
                 removalRetries.remove(placement.id());
+                failedRemovals.remove(placement.id());
+                latestRemovals.remove(placement.id());
                 boolean firstSeen = !knownHashes.containsKey(placement.id());
-                String previousHash = knownHashes.get(placement.id());
                 owner.setPlacementName(placement.id(), placement.displayName());
                 if (closed.get() || !owner.isCurrent()) return false;
 
-                // hash 变化立即作废旧解析，即使新文件尚未出现也不能让旧结果落库。
-                if (previousHash != null && !previousHash.equals(placement.hash())) {
-                    ingest.invalidateStale(placement.id(), placement.hash());
-                }
-
                 Path litematicFile = findLitematicFile(placement.hash());
                 if (litematicFile == null) {
+                    allValid = false;
+                    markFailedImport(placement.id());
                     SyncMaterial.LOGGER.warn("未找到 hash={} 对应的 litematic 文件", placement.hash());
                     continue;
                 }
@@ -310,15 +391,29 @@ public final class SchematicFolderWatcher implements AutoCloseable {
                         placement.ownerName(),
                         LegacySchematicIngest.Source.WATCHER,
                         firstSeen);
-                LegacySchematicIngest.Job job = ingest.submit(metadata, this);
-                if (job != null) {
+                failedImports.remove(placement.id());
+                latestJobs.remove(placement.id());
+                LegacySchematicIngest.Job job;
+                try {
+                    job = ingest.submit(metadata, this);
+                } catch (RuntimeException error) {
+                    markFailedImport(placement.id());
+                    throw error;
+                }
+                if (job == null) {
+                    if (!closed.get() && owner.isCurrent()) {
+                        markFailedImport(placement.id());
+                    }
+                } else {
                     if (closed.get()) {
                         job.release(this);
                         return false;
                     }
-                    track(job);
+                    track(job, placement.id());
                 }
             } catch (RuntimeException error) {
+                allValid = false;
+                markFailedImport(placement.id());
                 SyncMaterial.LOGGER.error("处理 placement 失败: {}", placement.id(), error);
             }
         }
@@ -331,6 +426,7 @@ public final class SchematicFolderWatcher implements AutoCloseable {
             // 上次删除失败/未确认的意图继续重试，直到数据库删除确实提交。
             for (String schematicId : retryRemovals) {
                 if (closed.get() || !owner.isCurrent()) return false;
+                failedRemovals.remove(schematicId);
                 requestRemoval(schematicId);
             }
 
@@ -340,6 +436,8 @@ public final class SchematicFolderWatcher implements AutoCloseable {
                 if (closed.get() || !owner.isCurrent()) return false;
                 try {
                     removalRetries.add(schematicId);
+                    failedImports.remove(schematicId);
+                    latestJobs.remove(schematicId);
                     requestRemoval(schematicId);
                     owner.forgetPlacementName(schematicId);
                 } catch (RuntimeException error) {
@@ -353,7 +451,39 @@ public final class SchematicFolderWatcher implements AutoCloseable {
                 knownHashes.put(placement.id(), placement.hash());
             }
         }
+        if (allValid) {
+            documentRetry = false;
+        } else {
+            markDocumentFailure();
+        }
         return true;
+    }
+
+    private String readPlacementsSnapshot(Path actualFile) throws IOException {
+        try (var input = Files.newInputStream(actualFile)) {
+            // 单次有界读取既避免 size/readString 的竞态，也保证后续解析只看到一个
+            // 不可变 UTF-8 快照；第 MAX+1 字节就是拒绝依据，不读取超限剩余内容。
+            byte[] snapshot = input.readNBytes(MAX_PLACEMENTS_BYTES + 1);
+            if (snapshot.length > MAX_PLACEMENTS_BYTES) {
+                throw new IOException("Placements file exceeds 8 MiB: " + actualFile);
+            }
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(snapshot)).toString();
+        }
+    }
+
+    private String readPlacementId(com.google.gson.JsonElement element) {
+        if (element == null || !element.isJsonObject()) return null;
+        JsonObject placement = element.getAsJsonObject();
+        if (!placement.has("id")) {
+            SyncMaterial.LOGGER.warn("placement 缺少 id，跳过");
+            return null;
+        }
+        String id = placement.get("id").getAsString();
+        if (id.isBlank() || id.length() > MAX_IDENTITY_LENGTH) {
+            SyncMaterial.LOGGER.warn("placement 的 id 为空或过长，跳过");
+            return null;
+        }
+        return id;
     }
 
     private Placement readPlacement(com.google.gson.JsonElement element) {
@@ -365,8 +495,10 @@ public final class SchematicFolderWatcher implements AutoCloseable {
         }
         String id = placement.get("id").getAsString();
         String hash = placement.get("hash").getAsString();
-        if (id.isEmpty() || hash.isEmpty()) {
-            SyncMaterial.LOGGER.warn("placement 的 id/hash 为空，跳过");
+        if (id.isBlank() || id.length() > MAX_IDENTITY_LENGTH
+                || hash.isBlank() || hash.length() > MAX_IDENTITY_LENGTH
+                || hash.contains("/") || hash.contains("\\")) {
+            SyncMaterial.LOGGER.warn("placement 的 id/hash 为空、过长或不安全，跳过");
             return null;
         }
         String displayName = placement.has("display_name")
@@ -377,11 +509,18 @@ public final class SchematicFolderWatcher implements AutoCloseable {
             JsonObject ownerObject = placement.getAsJsonObject("owner");
             if (ownerObject.has("name")) ownerName = ownerObject.get("name").getAsString();
         }
+        if (displayName.length() > MAX_DISPLAY_FIELD_LENGTH || ownerName.length() > MAX_DISPLAY_FIELD_LENGTH) {
+            SyncMaterial.LOGGER.warn("placement 的展示字段过长，跳过: {}", id);
+            return null;
+        }
         return new Placement(id, hash, displayName, ownerName);
     }
 
     private Path findLitematicFile(String hash) {
-        if (hash.isEmpty() || !Files.isDirectory(schematicsRootFolder)) return null;
+        if (hash.isEmpty()) return null;
+        if (!Files.isDirectory(schematicsRootFolder)) {
+            throw new IllegalStateException("Schematics directory is unavailable: " + schematicsRootFolder);
+        }
         List<NamedPath> candidates = new ArrayList<>();
         try (var files = Files.list(schematicsRootFolder)) {
             files.filter(Files::isRegularFile).forEach(file -> {
@@ -389,44 +528,98 @@ public final class SchematicFolderWatcher implements AutoCloseable {
                 if (fileName != null) candidates.add(new NamedPath(fileName.toString(), file));
             });
         } catch (IOException | RuntimeException error) {
-            SyncMaterial.LOGGER.error("查找 litematic 文件失败: {}", hash, error);
-            return null;
+            throw new IllegalStateException("Unable to list schematic files for hash: " + hash, error);
         }
         candidates.removeIf(candidate -> !candidate.name().startsWith(hash)
                 || !candidate.name().endsWith(".litematic"));
         candidates.sort(Comparator.comparing(NamedPath::name));
-        return candidates.isEmpty() ? null : candidates.get(0).path();
+        if (candidates.isEmpty()) return null;
+        String exactName = hash + ".litematic";
+        for (NamedPath candidate : candidates) {
+            if (candidate.name().equals(exactName)) return candidate.path();
+        }
+        if (candidates.size() == 1) return candidates.get(0).path();
+        throw new IllegalStateException("Ambiguous schematic files for hash: " + hash);
     }
 
     private void requestRemoval(String schematicId) {
+        failedRemovals.remove(schematicId);
+        latestRemovals.remove(schematicId);
         CompletableFuture<Boolean> removal;
         try {
             removal = ingest.remove(schematicId);
+            if (removal == null) throw new IllegalStateException("删除协调器返回了 null future");
         } catch (RuntimeException error) {
+            markFailedRemoval(schematicId);
             SyncMaterial.LOGGER.error("请求删除原理图失败: {}", schematicId, error);
             return;
         }
+        latestRemovals.put(schematicId, removal);
         removal.whenComplete((committed, error) -> {
+            // 只有最新删除意图可以消费重试状态；R1→重新导入→R2 时，
+            // R1 的迟到失败既不能取消 R2，也不能重新武装低频重试。
+            if (!latestRemovals.remove(schematicId, removal)) return;
             // 只有事务确实提交才退出待删集合；false/异常都保留重试意图，
             // 直到下一次扫描重新请求，或 placement 重新出现时由扫描循环剔除。
             if (error == null && Boolean.TRUE.equals(committed)) {
                 removalRetries.remove(schematicId);
+                failedRemovals.remove(schematicId);
+            } else {
+                markFailedRemoval(schematicId);
             }
         });
     }
 
-    private void track(LegacySchematicIngest.Job job) {
+    private void markFailedRemoval(String schematicId) {
+        if (closed.get() || !removalRetries.contains(schematicId)) return;
+        failedRemovals.add(schematicId);
+        scheduleRetry();
+    }
+
+    private void markFailedImport(String schematicId) {
+        if (closed.get()) return;
+        failedImports.add(schematicId);
+        scheduleRetry();
+    }
+
+    private boolean hasFailedOperations() {
+        return documentRetry || !failedImports.isEmpty() || !failedRemovals.isEmpty();
+    }
+
+    private void markDocumentFailure() {
+        if (closed.get()) return;
+        documentRetry = true;
+        scheduleRetry();
+    }
+
+    private void scheduleRetry() {
+        if (!closed.get() && hasFailedOperations()) retryGate.schedule();
+    }
+
+    private void track(LegacySchematicIngest.Job job, String schematicId) {
         if (closed.get()) {
             job.release(this);
             return;
         }
         jobs.add(job);
+        latestJobs.put(schematicId, job);
         if (closed.get()) {
+            latestJobs.remove(schematicId, job);
             job.release(this);
             jobs.remove(job);
             return;
         }
-        job.completion().whenComplete((ignored, error) -> jobs.remove(job));
+        job.completion().whenComplete((ignored, error) -> {
+            jobs.remove(job);
+            if (!latestJobs.remove(schematicId, job)) return;
+            if (!closed.get()) {
+                if (error == null) {
+                    failedImports.remove(schematicId);
+                } else {
+                    markFailedImport(schematicId);
+                }
+            }
+        });
     }
 
     private void closeWatchService() {
@@ -446,8 +639,14 @@ public final class SchematicFolderWatcher implements AutoCloseable {
         closeWatchService();
         for (LegacySchematicIngest.Job job : jobs) job.release(this);
         jobs.clear();
+        latestJobs.clear();
         knownHashes.clear();
         removalRetries.clear();
+        failedRemovals.clear();
+        latestRemovals.clear();
+        failedImports.clear();
+        documentRetry = false;
+        retryGate.reset();
         initialScan.complete(null);
         watchExecutor.shutdownNow();
     }

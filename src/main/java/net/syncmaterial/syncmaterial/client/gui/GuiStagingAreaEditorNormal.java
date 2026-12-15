@@ -39,8 +39,6 @@ import fi.dy.masa.malilib.util.KeyCodes;
 import fi.dy.masa.malilib.util.StringUtils;
 import fi.dy.masa.malilib.util.position.PositionUtils.CoordinateType;
 
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
 import net.syncmaterial.syncmaterial.client.gui.widgets.WidgetListStagingAreas;
@@ -53,7 +51,6 @@ import net.syncmaterial.syncmaterial.network.StagingAreaConfigResponseS2CPacket;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
 import net.syncmaterial.syncmaterial.selection.Box;
 import fi.dy.masa.litematica.gui.Icons;
-import fi.dy.masa.litematica.util.PositionUtils;
 import fi.dy.masa.litematica.util.PositionUtils.Corner;
 
 public class GuiStagingAreaEditorNormal extends GuiBase
@@ -84,8 +81,9 @@ public class GuiStagingAreaEditorNormal extends GuiBase
      * UPDATE 都会重扫备货区并广播状态。按钮类操作（微调、准星重选）走
      * flushNow 立即发出，它们是单次动作，等静默会让人以为没生效。
      */
-    protected final UpdateDebouncer coordinateDebouncer = new UpdateDebouncer(COORD_QUIET_TICKS);
-    private final EditorSaveTracker saveTracker = new EditorSaveTracker();
+    protected UpdateDebouncer coordinateDebouncer = new UpdateDebouncer(COORD_QUIET_TICKS);
+    private EditorSaveTracker saveTracker = new EditorSaveTracker();
+    @Nullable private AreaCoordinateEditor coordinateEditor;
     /** 坐标意图目标：失效丢弃时清空，正常意图进入 SAVED/IDLE 后清空。 */
     @Nullable private Integer pendingCoordinateServerId;
 
@@ -94,7 +92,17 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     }
 
     /** 10 tick ≈ 0.5 秒：停手半秒即生效，手感上仍是"改完就生效" */
-    protected static final int COORD_QUIET_TICKS = 10;
+    protected static final int COORD_QUIET_TICKS = AreaCoordinateEditor.COORD_QUIET_TICKS;
+
+    private AreaCoordinateEditor coordinates() {
+        if (this.coordinateEditor == null) {
+            this.coordinateEditor = new AreaCoordinateEditor(this.selection, this.schematicId,
+                    this::getBox, AreaCoordinateEditor.TargetMode.SELECTED_WITH_ORIGIN,
+                    this.coordinateDebouncer, this.saveTracker,
+                    target -> this.pendingCoordinateServerId = target);
+        }
+        return this.coordinateEditor;
+    }
 
     // 双列表
     @Nullable protected WidgetListStagingAreas stagingListWidget;
@@ -109,9 +117,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     private boolean needsListRefresh;
 
     protected static StagingAreaConfigC2SPacket.AreaData toAreaData(String name, BlockPos pos1, BlockPos pos2) {
-        return new StagingAreaConfigC2SPacket.AreaData(name,
-            pos1.getX(), pos1.getY(), pos1.getZ(),
-            pos2.getX(), pos2.getY(), pos2.getZ(), Optional.empty());
+        return AreaCoordinateEditor.toAreaData(name, pos1, pos2);
     }
 
     /** 带维度的重载：world 为 null 时退化为不改维度 */
@@ -183,12 +189,11 @@ public class GuiStagingAreaEditorNormal extends GuiBase
             // 其他目标的待发输入先补发，避免静默期输入被静默丢掉
             if (this.pendingCoordinateServerId != null && !this.pendingCoordinateServerId.equals(serverId))
             {
-                this.coordinateDebouncer.flushNow();
+                this.coordinates().flush();
             }
             else
             {
-                this.coordinateDebouncer.discard();
-                this.pendingCoordinateServerId = null;
+                this.coordinates().discard();
             }
 
             this.selection.removeSubRegionBox(name);
@@ -376,11 +381,11 @@ public class GuiStagingAreaEditorNormal extends GuiBase
             this.needsWarehouseRefLoad = false;
             readAreaConfig("LIST_WAREHOUSE_REFS");
         }
-        var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
-        if (coordinator != null && this.schematicId != null && !this.schematicId.isEmpty()) {
-            coordinator.subscribeConfigurations(this,
-                    net.syncmaterial.syncmaterial.core.ProjectViewScope.project(this.schematicId),
-                    this::applyProjectViewConfiguration);
+        if (this.schematicId != null && !this.schematicId.isEmpty()) {
+            net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current().ifPresent(session ->
+                    session.screenBindings().subscribeConfigurations(this,
+                            net.syncmaterial.syncmaterial.core.ProjectViewScope.project(this.schematicId),
+                            this::applyProjectViewConfiguration));
         }
     }
 
@@ -389,11 +394,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     public void tick()
     {
         super.tick();
-        this.coordinateDebouncer.tick();
-        if (saveTracker.state() == EditorSaveTracker.State.IDLE
-                || saveTracker.state() == EditorSaveTracker.State.SAVED) {
-            this.pendingCoordinateServerId = null;
-        }
+        this.coordinates().tick();
         // 推迟的列表刷新：等未落定意图结束（SAVED/IDLE）再重建，避免覆盖正在输入的文本框
         if (this.needsListRefresh
                 && (saveTracker.state() == EditorSaveTracker.State.IDLE
@@ -407,7 +408,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     public void closeGui(boolean showParent) {
         // 正常退出固定顺序：先补发未发出的编辑意图，再释放 editor 兴趣与工作副本预览。
         // 子区域页/准星选区等临时转场不经过 closeGui，工作副本与兴趣得以保留。
-        this.coordinateDebouncer.flushNow();
+        this.coordinates().flush();
         if (this.schematicId != null && !this.schematicId.isEmpty()) {
             net.syncmaterial.syncmaterial.client.ProjectViewClient.current().ifPresent(session ->
                     session.setEditor(this.schematicId, false));
@@ -420,7 +421,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     public void removed()
     {
         // 关界面前补发未发出的坐标改动，否则刚敲的值会被丢掉
-        this.coordinateDebouncer.flushNow();
+        this.coordinates().flush();
         super.removed();
         if (this.stagingListWidget != null) this.stagingListWidget.removed();
         if (this.warehouseListWidget != null) this.warehouseListWidget.removed();
@@ -798,7 +799,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     public void onSelectionConfirmed(@Nullable String boxName, BlockPos pos1, BlockPos pos2)
     {
         // 先补发已登记未发出的坐标输入（失效载荷会被去抖器丢弃），再应用本次选区结果
-        this.coordinateDebouncer.flushNow();
+        this.coordinates().flush();
 
         // 新建模式由 pendingAreaName 标记：名称已在弹窗中拿到，这里只补范围。
         // 取完立即清空，避免下次改坐标时被误判成新建。
@@ -997,69 +998,21 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     /** 应用一次坐标输入；返回 false 表示输入仍不合法（未产生编辑意图）。 */
     protected boolean updatePosition(String numberString, Corner corner, CoordinateType type)
     {
-        try
-        {
-            int value = Integer.parseInt(numberString);
-            this.selection.setCoordinate(this.getBox(), corner, type, value);
-            return true;
-        }
-        catch (NumberFormatException e)
-        {
-            return false;
-        }
+        return this.coordinates().updatePosition(numberString, corner, type);
     }
 
     protected void moveCoordinate(int amount, Corner corner, CoordinateType type)
     {
-        int oldValue = 0;
-        if (corner == Corner.NONE)
-        {
-            oldValue = PositionUtils.getCoordinate(this.selection.getEffectiveOrigin(), type);
-        }
-        else if (this.getBox() != null)
-        {
-            oldValue = this.getBox().getCoordinate(corner, type);
-        }
-        this.selection.setCoordinate(this.getBox(), corner, type, oldValue + amount);
+        this.coordinates().moveCoordinate(amount, corner, type);
     }
 
     protected void sendCoordinateUpdate(Corner corner)
     {
-        if (corner == Corner.NONE || this.schematicId == null)
-        {
-            return;
-        }
-
-        Box box = this.getBox();
-        if (box == null)
-        {
-            box = this.selection.getSelectedSubRegionBox();
-        }
-        if (box == null)
-        {
-            return;
-        }
-
-        Integer serverId = this.selection.getServerId(box.getName());
-        if (serverId == null)
-        {
-            return;
-        }
-
-        // 先补发已登记未发出的输入（上下文/版本失效的会被去抖器丢弃），再立即发送本次动作，
-        // 避免逐字符输入的旧值晚于按钮动作到达服务端
-        this.coordinateDebouncer.flushNow();
-        BlockPos pos1 = box.getPos1();
-        BlockPos pos2 = box.getPos2();
-        AreaData areaData = toAreaData(box.getName(), pos1, pos2);
-        this.pendingCoordinateServerId = serverId;
-        writeAreaConfig("UPDATE", serverId, Optional.of(areaData));
+        this.coordinates().sendCoordinateUpdate(corner);
     }
 
     private long writeAreaConfig(String action, int areaId, Optional<AreaData> data) {
-        int legacyId = areaId == 0 ? -1 : areaId;
-        return ProjectViewEditorSupport.write(net.syncmaterial.syncmaterial.core.ProjectViewScope.project(schematicId),
-                areaId, action, data, new StagingAreaConfigC2SPacket(schematicId, action, legacyId, data), saveTracker);
+        return this.coordinates().write(action, areaId, data);
     }
 
     private long readAreaConfig(String action) {
@@ -1089,10 +1042,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
 
         // 协议 5 下首个权威 LIST 即完成初始装载（旧路径由 onServerResponse 复位该标记）
         this.loadingFromServer = false;
-        if (saveTracker.state() == EditorSaveTracker.State.IDLE
-                || saveTracker.state() == EditorSaveTracker.State.SAVED) {
-            this.pendingCoordinateServerId = null;
-        }
+        this.coordinates().clearProtectionIfSettled();
         boolean protecting = switch (saveTracker.state()) {
             case IDLE, SAVED -> false;
             default -> true;
@@ -1172,42 +1122,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
      */
     protected void scheduleCoordinateUpdate(Corner corner)
     {
-        if (this.schematicId == null || this.schematicId.isEmpty())
-        {
-            return;
-        }
-        Box box = this.getBox();
-        if (box == null)
-        {
-            box = this.selection.getSelectedSubRegionBox();
-        }
-        if (box == null || box.getPos1() == null || box.getPos2() == null)
-        {
-            return;
-        }
-        Integer serverId = this.selection.getServerId(box.getName());
-        if (serverId == null)
-        {
-            return;
-        }
-
-        long version = this.saveTracker.edit();
-        net.syncmaterial.syncmaterial.core.ProjectViewScope scope =
-                net.syncmaterial.syncmaterial.core.ProjectViewScope.project(this.schematicId);
-        ProjectViewEditorSupport.EditFence fence = ProjectViewEditorSupport.captureFence(scope);
-        // 登记时刻的不可变载荷：目标主键 + 完整坐标（world 保持既有语义：文本编辑不改维度）
-        AreaData payload = toAreaData(box.getName(), box.getPos1(), box.getPos2());
-        int targetId = serverId;
-        String projectId = this.schematicId;
-        this.pendingCoordinateServerId = targetId;
-        this.coordinateDebouncer.schedule(() -> {
-                    ProjectViewEditorSupport.writePrepared(scope, targetId, "UPDATE",
-                            Optional.of(payload),
-                            new StagingAreaConfigC2SPacket(projectId, "UPDATE", targetId, Optional.of(payload)),
-                            this.saveTracker, version);
-                },
-                ProjectViewEditorSupport.intentValidity(fence, version, this.saveTracker),
-                () -> this.pendingCoordinateServerId = null);
+        this.coordinates().scheduleCoordinateUpdate(corner);
     }
 
     // ========== 内部类 ==========

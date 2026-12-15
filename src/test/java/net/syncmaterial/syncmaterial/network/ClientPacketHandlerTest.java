@@ -18,6 +18,7 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.server.level.ServerPlayer;
+import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
 import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
@@ -58,7 +59,16 @@ class ClientPacketHandlerTest {
 
     private static StagingAreaConfigResponseS2CPacket.AreaInfo area(int id, String name) {
         return new StagingAreaConfigResponseS2CPacket.AreaInfo(
-            id, name, 0, 64, 0, 5, 70, 5, "minecraft:overworld");
+                id, name, 0, 64, 0, 5, 70, 5, "minecraft:overworld");
+    }
+
+    private static void presentProjectB() {
+        var session = ClientSessionManager.current().orElseThrow();
+        try (var ignored = mockConstruction(GuiMaterialList.class)) {
+            session.projectCoordinator().presentMaterialList(
+                    "project-b", "B", List.of(), false, false, "", List.of(), true);
+            assertEquals(1, ignored.constructed().size());
+        }
     }
 
     @Test
@@ -130,7 +140,7 @@ class ClientPacketHandlerTest {
     @Test
     void configResponse_otherProjectDoesNotReinjectWhileAnotherIsActive() {
         var session = ClientSessionManager.current().orElseThrow();
-        session.materialList(new net.syncmaterial.syncmaterial.client.gui.SyncMaterialList("project-b", "B"));
+        presentProjectB();
 
         ModNetworkHandlerClient.handleStagingAreaConfigResponseForWorld(
                 new StagingAreaConfigResponseS2CPacket("LIST", "project-a", "A", true, "", List.of(area(1, "区域A"))));
@@ -144,7 +154,7 @@ class ClientPacketHandlerTest {
     @Test
     void configResponse_otherProjectEmptyAndDeletedStillClean() {
         var session = ClientSessionManager.current().orElseThrow();
-        session.materialList(new net.syncmaterial.syncmaterial.client.gui.SyncMaterialList("project-b", "B"));
+        presentProjectB();
         StagingAreaRenderer.getInstance().updateSelection("project-a", new AreaSelection());
         ModNetworkHandlerClient.handleStagingAreaConfigResponseForWorld(
                 new StagingAreaConfigResponseS2CPacket("LIST", "project-a", "", true, "", List.of()));

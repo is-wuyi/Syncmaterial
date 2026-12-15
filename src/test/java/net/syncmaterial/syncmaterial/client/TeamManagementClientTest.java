@@ -630,17 +630,24 @@ class TeamManagementClientTest {
         var status = new net.syncmaterial.syncmaterial.network.CollaborationStatusS2CPacket(
                 PROJECT, 11, 64, 0, 0, List.of(), List.of());
         var session = net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current().orElseThrow();
-        SyncMaterialList previous = session.materialList();
-        session.materialList(syncList);
-        try {
+        try (var minecraft = org.mockito.Mockito.mockStatic(net.minecraft.client.Minecraft.class);
+                var screens = org.mockito.Mockito.mockConstruction(GuiMaterialList.class, (mock, context) -> {
+                    SyncMaterialList projection = (SyncMaterialList) context.arguments().getFirst();
+                    when(mock.getSchematicId()).thenAnswer(ignored -> projection.getSchematicId());
+                    when(mock.getMaterialList()).thenReturn(projection);
+                })) {
+            minecraft.when(net.minecraft.client.Minecraft::getInstance)
+                    .thenReturn(mock(net.minecraft.client.Minecraft.class));
+            session.projectCoordinator().presentMaterialList(PROJECT, "Project A", List.of(),
+                    false, false, "", List.of(), true);
+            assertEquals(1, screens.constructed().size());
+            SyncMaterialList model = session.projectCoordinator().materialList();
             long current = TeamManagementClient.connectionToken();
             SyncMaterialClient.onCollaborationStatus(current - 1, status);
-            verify(syncList, never()).onCollaborationStatus(status);
+            assertNull(model.getCollaborationStatusFor(11));
 
             SyncMaterialClient.onCollaborationStatus(current, status);
-            verify(syncList).onCollaborationStatus(status);
-        } finally {
-            session.materialList(previous);
+            assertSame(status, model.getCollaborationStatusFor(11));
         }
     }
 

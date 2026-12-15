@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
@@ -14,7 +13,6 @@ import net.minecraft.world.Container;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.syncmaterial.syncmaterial.compat.McCompat;
-import net.syncmaterial.syncmaterial.core.AreaCatalog;
 import net.syncmaterial.syncmaterial.core.ChunkKey;
 import net.syncmaterial.syncmaterial.core.ContainerKey;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
@@ -27,7 +25,8 @@ import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
  * rows. Only the existing block-entity map is inspected; nothing is loaded or promoted.
  *
  * <p>Removal checks are coalesced per position and drained with a hard per-tick cap, and
- * only positions covered by a configured area are queued. A queue overflow is not allowed
+ * only positions inside a configured project-visible area (exact block bounds, not merely
+ * the chunk) are queued. A queue overflow is not allowed
  * to grow without bound: the position was already invalidated immediately, and the
  * periodic dirty-chunk reconciliation remains able to resolve it.</p>
  */
@@ -200,12 +199,11 @@ public final class FoundationAreaEvents {
     }
 
     private static boolean isInteresting(ServerRuntime runtime, ContainerKey key) {
-        Optional<AreaCatalog> catalog = runtime.areas().configuration();
-        if (catalog.isEmpty()) {
-            // No area configuration is visible yet; startup scans cover configured areas.
-            return false;
-        }
-        return !catalog.get().areasCovering(key.chunk()).isEmpty();
+        // The scanner owns the authoritative exact-position filter (configured area bounds
+        // plus project visibility). Asking it here keeps the bridge and the service from
+        // disagreeing about what "inside an area" means: a shared chunk can hold many
+        // block entities outside every area, and those must not be queued or fenced.
+        return runtime.areas().isContainerRelevant(key);
     }
 
     private static ServerLevel findLevel(MinecraftServer server, String world) {

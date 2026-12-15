@@ -20,12 +20,16 @@ import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket;
 import net.syncmaterial.syncmaterial.network.ProjectViewPackets;
 import net.syncmaterial.syncmaterial.network.ProjectViewS2CPacket;
+import net.syncmaterial.syncmaterial.client.session.ClientConnectionSession;
+import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProjectViewClientTest {
@@ -1134,6 +1138,30 @@ class ProjectViewClientTest {
 
         assertTrue(client.projectStore().isEmpty());
         assertEquals(OTHER, client.previewStore().orElseThrow().scope());
+    }
+
+    /**
+     * 已删除的静态 join/discard/disconnect 入口在生产中没有调用方；当前视图只能来自
+     * {@link ClientSessionManager} 持有的连接会话，重连后必须换成新会话的实例。
+     */
+    @Test
+    void currentViewComesFromTheLiveConnectionSession() {
+        ClientSessionManager.resetForTesting();
+        try {
+            assertTrue(ProjectViewClient.current().isEmpty(), "无会话时不得暴露可读写的当前视图");
+
+            ClientConnectionSession first = ClientSessionManager.join(new Object(), payload -> {});
+            assertSame(first.projectView(), ProjectViewClient.current().orElseThrow(),
+                    "current 必须来自当前连接的会话");
+
+            ClientConnectionSession replacement = ClientSessionManager.join(new Object(), payload -> {});
+            assertSame(replacement.projectView(), ProjectViewClient.current().orElseThrow(),
+                    "重连后 current 必须换成新会话的视图");
+            assertNotSame(first.projectView(), ProjectViewClient.current().orElseThrow(),
+                    "旧会话视图不得继续作为当前视图");
+        } finally {
+            ClientSessionManager.resetForTesting();
+        }
     }
 
     private ProjectViewCommandC2SPacket lastCommand() {

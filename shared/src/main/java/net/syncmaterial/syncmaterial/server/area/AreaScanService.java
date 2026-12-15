@@ -337,6 +337,19 @@ public final class AreaScanService implements AutoCloseable {
         return out;
     }
 
+    /**
+     * Projects of the configured areas that contain the exact block position. A shared
+     * chunk also holds block entities outside every area; {@link #projectsForChunk} is not
+     * a valid answer for an individual container event.
+     */
+    private Set<String> projectsForContainer(ContainerKey key) {
+        Set<String> out = new LinkedHashSet<>();
+        for (AreaDefinition area : catalog.areasCovering(key)) {
+            addProjectsForArea(out, area, warehouseProjectRefs);
+        }
+        return out;
+    }
+
     // ==================================================================
     // Chunk / container events
     // ==================================================================
@@ -392,12 +405,28 @@ public final class AreaScanService implements AutoCloseable {
         onContainerEvent(key, false);
     }
 
+    /**
+     * Exact-position relevance shared by the event gate and the platform bridge: a
+     * container event matters only when a configured area that contains this block
+     * position (not merely its chunk) is visible to a project. The bridge asks the same
+     * predicate before queueing a deferred removal verification, so "inside an area" can
+     * never mean different things on the two boundaries.
+     */
+    public boolean isContainerRelevant(ContainerKey key) {
+        if (!open.get() || key == null) {
+            return false;
+        }
+        return !projectsForContainer(key).isEmpty();
+    }
+
     private void onContainerEvent(ContainerKey key, boolean changed) {
         if (!open.get() || key == null || !loadedChunks.contains(key.chunk())) {
             return;
         }
-        Set<String> projects = projectsForChunk(key.chunk());
+        Set<String> projects = projectsForContainer(key);
         if (projects.isEmpty()) {
+            // A same-chunk position outside every project-visible area must not bump the
+            // chunk sequence, fence the shared coverage row or start a dirty/full read.
             return;
         }
         ChunkState state = state(key.chunk());

@@ -376,7 +376,7 @@ public class SchematicDatabase implements AutoCloseable {
             commitTransaction();
             SyncMaterial.LOGGER.info("数据库迁移：material_entries 重复行合并完成");
         } catch (SQLException e) {
-            rollbackTransaction();
+            rollbackAfterFailure(e);
             SyncMaterial.LOGGER.error("数据库迁移：合并 material_entries 重复行失败", e);
             throw e;
         }
@@ -535,7 +535,13 @@ public class SchematicDatabase implements AutoCloseable {
             sealAfterFailedCleanup(conn, "事务回滚失败");
             throw rollbackFailure;
         }
-        endOutermostTransaction();
+        try {
+            endOutermostTransaction();
+        } catch (SQLException restoreFailure) {
+            // 回滚虽已成功，但连接模式未知；不能继续保持 OPEN 接受后续 SQL。
+            sealAfterFailedCleanup(conn, "事务回滚后 autoCommit 恢复失败");
+            throw restoreFailure;
+        }
     }
 
     /**
@@ -627,12 +633,14 @@ public class SchematicDatabase implements AutoCloseable {
         }
     }
 
-    /** 已成功回滚后收尾；恢复 autoCommit 失败只作为原异常的抑制异常。 */
+    /** 已成功回滚后收尾；恢复失败保留为原异常的抑制异常，并封存故障连接。 */
     private void endTransactionAfterCleanup(SQLException primary) {
+        Connection conn = connection;
         try {
             endOutermostTransaction();
         } catch (SQLException cleanupFailure) {
             primary.addSuppressed(cleanupFailure);
+            sealAfterFailedCleanup(conn, "事务回滚后 autoCommit 恢复失败");
         }
     }
 
@@ -1042,7 +1050,7 @@ public class SchematicDatabase implements AutoCloseable {
             executeUpdate("DELETE FROM schematics WHERE id = ?", schematicId);
             commitTransaction();
         } catch (SQLException e) {
-            rollbackTransaction();
+            rollbackAfterFailure(e);
             throw e;
         }
     }

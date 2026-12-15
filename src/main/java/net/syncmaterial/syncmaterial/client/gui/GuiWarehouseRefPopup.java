@@ -150,14 +150,12 @@ public class GuiWarehouseRefPopup extends GuiDialogBase
     }
 
     private void subscribeToGlobalConfiguration() {
-        var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
-        if (coordinator != null) {
-            coordinator.subscribeConfigurations(this,
+        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current().ifPresent(session ->
+            session.screenBindings().subscribeConfigurations(this,
                     net.syncmaterial.syncmaterial.core.ProjectViewScope.globalWarehouse(),
                     (action, areas) -> {
                         if ("LIST_WAREHOUSES".equals(action)) this.applyProjectViewConfiguration(areas);
-                    }, false);
-        }
+                    }, false));
     }
 
     /**

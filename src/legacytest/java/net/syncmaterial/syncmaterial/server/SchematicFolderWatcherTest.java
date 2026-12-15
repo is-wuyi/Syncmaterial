@@ -13,6 +13,7 @@ import java.nio.file.WatchKey;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +31,7 @@ import org.mockito.ArgumentCaptor;
 
 import net.syncmaterial.syncmaterial.server.legacy.LegacySchematicIngest;
 import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
+import net.syncmaterial.syncmaterial.engine.LitematicaParser;
 
 /**
  * 文件监听职责测试：只验证 owner 作用域、扫描意图与生命周期；数据库语义由
@@ -44,6 +47,7 @@ public class SchematicFolderWatcherTest {
     private LegacyServerContext owner;
     private LegacySchematicIngest ingest;
     private AtomicBoolean current;
+    private AtomicLong clock;
     private Map<String, String> names;
     private RecordingExecutor watchExecutor;
     private SchematicFolderWatcher watcher;
@@ -54,6 +58,7 @@ public class SchematicFolderWatcherTest {
         syncmaticaFolder = Files.createDirectories(worldRoot.resolve("syncmatica"));
         syncmaticsFolder = Files.createDirectories(tempDir.resolve("game").resolve("syncmatics"));
         current = new AtomicBoolean(true);
+        clock = new AtomicLong();
         names = new ConcurrentHashMap<>();
         owner = mock(LegacyServerContext.class);
         when(owner.isCurrent()).thenAnswer(invocation -> current.get());
@@ -71,7 +76,7 @@ public class SchematicFolderWatcherTest {
         ingest = mock(LegacySchematicIngest.class);
         when(ingest.remove(anyString())).thenReturn(CompletableFuture.completedFuture(true));
         watchExecutor = new RecordingExecutor();
-        watcher = new SchematicFolderWatcher(owner, watchExecutor, ingest);
+        watcher = new SchematicFolderWatcher(owner, watchExecutor, ingest, clock::get);
     }
 
     @AfterEach
@@ -167,6 +172,94 @@ public class SchematicFolderWatcherTest {
     }
 
     @Test
+    void missingLitematic_blocksDeletionAndRetriesWithoutFileEvent() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        writeLitematic("hash1");
+        writeLitematic("hash2");
+        writePlacementsDocument(placementEntry("s1", "hash1", "缺文件"),
+                placementEntry("s2", "hash2", "另一个项目"));
+        watcher.scanOnce();
+        clearInvocations(ingest);
+        Files.delete(syncmaticsFolder.resolve("hash1.litematic"));
+        writePlacements("s1", "hash1", "缺文件");
+
+        assertTrue(watcher.scanOnce());
+        verify(ingest, never()).remove("s2");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, never()).submit(any(), any());
+        verify(ingest, never()).remove("s2");
+    }
+
+    @Test
+    void unavailableSchematicsDirectory_blocksDeletionAndRetries() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        writeLitematic("hash1");
+        writeLitematic("hash2");
+        writePlacementsDocument(placementEntry("s1", "hash1", "目录失败"),
+                placementEntry("s2", "hash2", "另一个项目"));
+        watcher.scanOnce();
+        clearInvocations(ingest);
+        Files.delete(syncmaticsFolder.resolve("hash1.litematic"));
+        Files.delete(syncmaticsFolder.resolve("hash2.litematic"));
+        Files.delete(syncmaticsFolder);
+        Files.writeString(syncmaticsFolder, "not a directory");
+        writePlacements("s1", "hash1", "目录失败");
+
+        assertTrue(watcher.scanOnce());
+        verify(ingest, never()).remove("s2");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, never()).remove("s2");
+    }
+
+    @Test
+    void reappearingMissingPlacement_invalidatesPendingRemovalBeforeFileLookup() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        when(ingest.remove("s1")).thenReturn(removal);
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), "{\"placements\":[]}");
+        watcher.scanOnce();
+        Files.delete(syncmaticsFolder.resolve("hash1.litematic"));
+
+        writePlacements("s1", "hash1", "主城堡");
+        assertTrue(watcher.scanOnce());
+
+        verify(ingest).invalidateStale("s1", "hash1");
+        verify(ingest, times(1)).submit(any(), any());
+    }
+
+    @Test
+    void reappearingAmbiguousPlacement_invalidatesPendingRemovalBeforeFileLookup() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        when(ingest.remove("s1")).thenReturn(removal);
+        writeLitematic("hash-one");
+        writePlacements("s1", "hash", "主城堡");
+        watcher.scanOnce();
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), "{\"placements\":[]}");
+        watcher.scanOnce();
+        writeLitematic("hash-two");
+
+        writePlacements("s1", "hash", "主城堡");
+        assertTrue(watcher.scanOnce());
+
+        verify(ingest).invalidateStale("s1", "hash");
+        verify(ingest, times(1)).submit(any(), any());
+    }
+
+    @Test
     void invalidJson_doesNotChangeKnownOrSubmit() throws Exception {
         writeLitematic("hash1");
         writePlacements("s1", "hash1", "主城堡");
@@ -175,6 +268,227 @@ public class SchematicFolderWatcherTest {
         Files.writeString(syncmaticaFolder.resolve("placements.json"), "not valid json");
         assertFalse(watcher.scanOnce());
         verify(ingest, never()).remove(anyString());
+    }
+
+    @Test
+    void oversizedPlacementsDocument_isUntrustedAndCannotDelete() throws Exception {
+        stubSuccessfulImports();
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+        clearInvocations(ingest);
+        String padding = "x".repeat(8 * 1024 * 1024);
+        Files.writeString(syncmaticaFolder.resolve("placements.json"),
+                "{\"placements\":[],\"padding\":\"" + padding + "\"}");
+
+        assertFalse(watcher.scanOnce());
+        verify(ingest, never()).remove(anyString());
+        verify(ingest, never()).submit(any(), any());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        writePlacements("s1", "hash1", "主城堡");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest).submit(any(), any());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
+    }
+
+    @Test
+    void excessivePlacementCount_isUntrustedAndCannotDelete() throws Exception {
+        stubSuccessfulImports();
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+        clearInvocations(ingest);
+        String entry = placementEntry("s1", "hash1", "主城堡");
+        StringBuilder json = new StringBuilder("{\"placements\":[");
+        for (int index = 0; index <= 4096; index++) {
+            if (index > 0) json.append(',');
+            json.append(entry);
+        }
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), json.append("]}"));
+
+        assertFalse(watcher.scanOnce());
+        verify(ingest, never()).remove(anyString());
+        verify(ingest, never()).submit(any(), any());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        writePlacements("s1", "hash1", "主城堡");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest).submit(any(), any());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
+    }
+
+    @Test
+    void badJson_retriesAndOnlyCompleteDocumentClearsFailure() throws Exception {
+        stubSuccessfulImports();
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), "not valid json");
+        assertFalse(watcher.scanOnce());
+
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, times(1)).submit(any(), any());
+        writePlacements("s1", "hash1", "主城堡");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, times(2)).submit(any(), any());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
+    }
+
+    @Test
+    void exactlyEightMiBDocument_isAcceptedAsBoundedSnapshot() throws Exception {
+        String prefix = "{\"placements\":[],\"padding\":\"";
+        String suffix = "\"}";
+        int limit = 8 * 1024 * 1024;
+        String padding = "x".repeat(limit - prefix.length() - suffix.length());
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), prefix + padding + suffix);
+        assertEquals(limit, Files.size(syncmaticaFolder.resolve("placements.json")));
+
+        assertTrue(watcher.scanOnce());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
+    }
+
+    @Test
+    void excessiveOrUnsafeFields_areUntrustedAndCannotDelete() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        writeLitematic("hash1");
+        writeLitematic("hash2");
+        writePlacementsDocument(placementEntry("s1", "hash1", "主城堡"),
+                placementEntry("s2", "hash2", "另一个项目"));
+        watcher.scanOnce();
+        List<String> invalidEntries = List.of(
+                placementEntry("x".repeat(101), "hash1", "长 ID"),
+                placementEntry("s1", "x".repeat(101), "长 hash"),
+                placementEntry("s1", "../hash1", "路径穿越"),
+                placementEntry("s1", "hash1", "x".repeat(257)),
+                placementEntry("s1", "hash1", "长 owner").replace("Player1", "x".repeat(257)));
+
+        for (String invalid : invalidEntries) {
+            clearInvocations(ingest);
+            writePlacementsDocument(invalid);
+            assertTrue(watcher.scanOnce());
+            verify(ingest, never()).submit(any(), any());
+            verify(ingest, never()).remove(anyString());
+        }
+    }
+
+    @Test
+    void duplicateId_doesNotSelectWinnerOrDeleteAnotherKnownProject() throws Exception {
+        stubSuccessfulImports();
+        writeLitematic("hash1");
+        writeLitematic("hash2");
+        writePlacementsDocument(
+                placementEntry("s1", "hash1", "主城堡"),
+                placementEntry("s2", "hash2", "另一个项目"));
+        assertTrue(watcher.scanOnce());
+        clearInvocations(ingest);
+
+        writeLitematic("hash3");
+        writePlacementsDocument(
+                placementEntry("s1", "hash3", "重复 ID 的第一个赢家"),
+                placementEntry("s1", "hash3", "重复 ID 的第二个赢家"));
+        assertTrue(watcher.scanOnce());
+
+        verify(ingest, never()).submit(any(), any());
+        verify(ingest, never()).remove("s2");
+        assertEquals("主城堡", names.get("s1"));
+        assertEquals("另一个项目", names.get("s2"));
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, never()).submit(any(), any());
+        verify(ingest, never()).remove("s2");
+
+        writePlacementsDocument(placementEntry("s1", "hash1", "主城堡"));
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest).submit(any(), any());
+        verify(ingest).remove("s2");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
+    }
+
+    @Test
+    void ambiguousPrefix_doesNotChooseWinnerOrDeleteAnotherKnownProject_exactHashWins() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        writeLitematic("hash-one");
+        writeLitematic("gone");
+        writePlacementsDocument(
+                placementEntry("s1", "hash", "歧义项目"),
+                placementEntry("s2", "gone", "另一个项目"));
+        assertTrue(watcher.scanOnce());
+        clearInvocations(ingest);
+
+        writeLitematic("hash-two");
+        writePlacementsDocument(placementEntry("s1", "hash", "歧义项目"));
+        assertTrue(watcher.scanOnce());
+
+        verify(ingest, never()).submit(any(), any());
+        verify(ingest, never()).remove("s2");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, never()).submit(any(), any());
+        verify(ingest, never()).remove("s2");
+
+        writeLitematic("hash");
+        assertTrue(watcher.scanOnce());
+        ArgumentCaptor<LegacySchematicIngest.Metadata> captor =
+                ArgumentCaptor.forClass(LegacySchematicIngest.Metadata.class);
+        verify(ingest).submit(captor.capture(), any());
+        assertEquals(syncmaticsFolder.resolve("hash.litematic"), captor.getValue().file());
+        verify(ingest).remove("s2");
+    }
+
+    @Test
+    void ambiguousPrefix_preservesAnotherPersistedDatabaseProject() throws Exception {
+        watcher.stop();
+        SchematicDatabase database = new SchematicDatabase();
+        LegacySchematicIngest realIngest = null;
+        try {
+            database.initialize(tempDir.resolve("watcher-ingest.db").toString());
+            LitematicaParser parser = mock(LitematicaParser.class);
+            when(parser.parseAsync(anyString())).thenReturn(CompletableFuture.completedFuture(List.of()));
+            when(owner.database()).thenReturn(database);
+            when(owner.parser()).thenReturn(parser);
+            when(owner.epoch()).thenReturn(UUID.randomUUID());
+            realIngest = new LegacySchematicIngest(owner);
+            watcher = new SchematicFolderWatcher(owner, new RecordingExecutor(), realIngest, clock::get);
+
+            writeLitematic("hash-one");
+            writeLitematic("gone");
+            writePlacementsDocument(
+                    placementEntry("s1", "hash", "歧义项目"),
+                    placementEntry("s2", "gone", "数据库中的另一个项目"));
+            assertTrue(watcher.scanOnce());
+            awaitPersisted(database, "s1", "s2");
+
+            writeLitematic("hash-two");
+            writePlacementsDocument(placementEntry("s1", "hash", "歧义项目"));
+            assertTrue(watcher.scanOnce());
+
+            assertTrue(realIngest.remove("read-fence").get(5, TimeUnit.SECONDS),
+                    "串行删除读屏障必须完成，以排除迟到的错误删除");
+            assertTrue(persisted(database, "s2"),
+                    "歧义文档之外的持久项目不得被删除");
+        } finally {
+            watcher.stop();
+            if (realIngest != null) {
+                realIngest.close();
+                assertTrue(realIngest.awaitTermination(5, TimeUnit.SECONDS));
+            }
+            database.close();
+        }
     }
 
     // ========== 删除 ==========
@@ -233,7 +547,115 @@ public class SchematicFolderWatcherTest {
     }
 
     @Test
+    void failedRemoval_retriesOnClockWithoutFileEventsAndStopsAtBound() throws Exception {
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+        when(ingest.remove("s1"))
+                .thenReturn(CompletableFuture.failedFuture(new RuntimeException("db busy")));
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), "{\"placements\": []}");
+        assertTrue(watcher.scanOnce());
+        verify(ingest, times(1)).remove("s1");
+
+        assertFalse(watcher.retryFailedOperations());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS - 1);
+        assertFalse(watcher.retryFailedOperations());
+        verify(ingest, times(1)).remove("s1");
+
+        for (int attempt = 1; attempt <= SchematicFolderWatcher.MAX_AUTOMATIC_RETRIES; attempt++) {
+            clock.incrementAndGet();
+            assertTrue(watcher.retryFailedOperations());
+            verify(ingest, times(attempt + 1)).remove("s1");
+            clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS - 1);
+        }
+        clock.incrementAndGet();
+        assertFalse(watcher.retryFailedOperations(), "稳定文件达到重试上限后不得盲循环");
+        verify(ingest, times(SchematicFolderWatcher.MAX_AUTOMATIC_RETRIES + 1)).remove("s1");
+    }
+
+    @Test
+    void failedParse_retriesOnClockWithoutFileEventsAndRecovers() throws Exception {
+        LegacySchematicIngest.Job failed = mock(LegacySchematicIngest.Job.class);
+        when(failed.completion()).thenReturn(CompletableFuture.failedFuture(new RuntimeException("broken")));
+        LegacySchematicIngest.Job recovered = mock(LegacySchematicIngest.Job.class);
+        when(recovered.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(failed, recovered);
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        assertTrue(watcher.scanOnce());
+        verify(ingest, times(1)).submit(any(), any());
+
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS - 1);
+        assertFalse(watcher.retryFailedOperations());
+        clock.incrementAndGet();
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, times(2)).submit(any(), any());
+
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations(), "成功恢复后不得继续重试");
+        verify(ingest, times(2)).submit(any(), any());
+    }
+
+    @Test
+    void supersededRemoval_completionCannotConsumeLatestRetryIntent() throws Exception {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+        CompletableFuture<Boolean> firstRemoval = new CompletableFuture<>();
+        CompletableFuture<Boolean> secondRemoval = new CompletableFuture<>();
+        when(ingest.remove("s1"))
+                .thenReturn(firstRemoval)
+                .thenReturn(secondRemoval)
+                .thenReturn(CompletableFuture.completedFuture(true));
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), "{\"placements\": []}");
+        watcher.scanOnce();
+        writePlacements("s1", "hash1", "主城堡");
+        watcher.scanOnce();
+        Files.writeString(syncmaticaFolder.resolve("placements.json"), "{\"placements\": []}");
+        watcher.scanOnce();
+        verify(ingest, times(2)).remove("s1");
+
+        firstRemoval.completeExceptionally(new RuntimeException("stale failure"));
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations(),
+                "旧删除的迟到失败不得在新删除仍在途时安排重试");
+        verify(ingest, times(2)).remove("s1");
+
+        secondRemoval.completeExceptionally(new RuntimeException("latest failure"));
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, times(3)).remove("s1");
+    }
+
+    @Test
+    void supersededParse_failureCannotRearmRetryAfterReplacement() throws Exception {
+        LegacySchematicIngest.Job oldJob = mock(LegacySchematicIngest.Job.class);
+        CompletableFuture<Void> oldCompletion = new CompletableFuture<>();
+        when(oldJob.completion()).thenReturn(oldCompletion);
+        LegacySchematicIngest.Job newJob = mock(LegacySchematicIngest.Job.class);
+        when(newJob.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(oldJob, newJob);
+        writeLitematic("hash1");
+        writePlacements("s1", "hash1", "旧文件");
+        watcher.scanOnce();
+
+        writeLitematic("hash2");
+        writePlacements("s1", "hash2", "新文件");
+        watcher.scanOnce();
+        oldCompletion.completeExceptionally(new RuntimeException("stale parse failure"));
+
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
+        verify(ingest, times(2)).submit(any(), any());
+    }
+
+    @Test
     void missingPlacementsFile_doesNotRemoveKnownProjects() throws Exception {
+        stubSuccessfulImports();
         writeLitematic("hash1");
         writePlacements("s1", "hash1", "主城堡");
         watcher.scanOnce();
@@ -241,6 +663,15 @@ public class SchematicFolderWatcherTest {
 
         assertFalse(watcher.scanOnce());
         verify(ingest, never()).remove(anyString());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, times(1)).submit(any(), any());
+        writePlacements("s1", "hash1", "主城堡");
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertTrue(watcher.retryFailedOperations());
+        verify(ingest, times(2)).submit(any(), any());
+        clock.addAndGet(SchematicFolderWatcher.RETRY_INTERVAL_NANOS);
+        assertFalse(watcher.retryFailedOperations());
     }
 
     // ========== WatchKey 消费 ==========
@@ -365,11 +796,41 @@ public class SchematicFolderWatcherTest {
     }
 
     private void writePlacements(String id, String hash, String displayName) throws Exception {
-        String json = """
-            {"placements": [{"id": "%s", "hash": "%s", "display_name": "%s",
-              "file_name": "%s.litematic", "owner": {"name": "Player1"}}]}
-            """.formatted(id, hash, displayName, hash);
-        Files.writeString(syncmaticaFolder.resolve("placements.json"), json);
+        writePlacementsDocument(placementEntry(id, hash, displayName));
+    }
+
+    private void writePlacementsDocument(String... entries) throws Exception {
+        Files.writeString(syncmaticaFolder.resolve("placements.json"),
+                "{\"placements\":[" + String.join(",", entries) + "]}");
+    }
+
+    private static String placementEntry(String id, String hash, String displayName) {
+        return "{\"id\":\"" + id + "\",\"hash\":\"" + hash
+                + "\",\"display_name\":\"" + displayName + "\",\"file_name\":\"" + hash
+                + ".litematic\",\"owner\":{\"name\":\"Player1\"}}";
+    }
+
+    private void stubSuccessfulImports() {
+        LegacySchematicIngest.Job imported = mock(LegacySchematicIngest.Job.class);
+        when(imported.completion()).thenReturn(CompletableFuture.completedFuture(null));
+        when(ingest.submit(any(), any())).thenReturn(imported);
+    }
+
+    private static void awaitPersisted(SchematicDatabase database, String... ids) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            boolean allPresent = true;
+            for (String id : ids) allPresent &= persisted(database, id);
+            if (allPresent) return;
+            Thread.onSpinWait();
+        }
+        fail("真实 SQLite 项目未在有界时间内入库: " + String.join(",", ids));
+    }
+
+    private static boolean persisted(SchematicDatabase database, String id) throws Exception {
+        try (var rows = database.executeQuery("SELECT 1 FROM schematics WHERE id = ?", id)) {
+            return rows.next();
+        }
     }
 
     /** 不实际运行 watch 循环的测试执行器，避免测试依赖真实文件事件。 */

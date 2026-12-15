@@ -90,14 +90,12 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
         // 被子界面遮挡期间错过的后台配置更新，在恢复时从最新权威 store 补齐，
         // 不依赖"收到配置时 currentScreen 恰好是本界面"
         applyLatestGlobalStoreConfiguration();
-        var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
-        if (coordinator != null) {
-            coordinator.subscribeConfigurations(this,
+        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current().ifPresent(session ->
+            session.screenBindings().subscribeConfigurations(this,
                     net.syncmaterial.syncmaterial.core.ProjectViewScope.globalWarehouse(),
                     (action, areas) -> {
                         if ("LIST_WAREHOUSES".equals(action)) this.applyProjectViewConfiguration(areas);
-                    });
-        }
+                    }));
     }
 
     /**

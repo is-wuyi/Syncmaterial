@@ -195,15 +195,15 @@ public final class ProjectPreviewSwitchScenario {
                     && previewTitle.contains(fi.dy.masa.malilib.util.StringUtils.translate(
                     "syncmaterial.gui.label.preview"))
                     && net.syncmaterial.syncmaterial.client.SyncmaticaProjectState
-                    .isCurrentProject(session.materialList().getSchematicId());
+                    .isCurrentProject(session.projectCoordinator().materialList().getSchematicId());
         }), "HUD、预览页或Syncmatica的项目身份不一致");
     }
 
     private static void assertActiveIdentity(ClientGameTestContext context, String projectId) {
         require(context, () -> context.computeOnClient(client -> {
             var session = ClientSessionManager.current().orElseThrow();
-            String title = session.materialList().getTitle();
-            return title != null && projectId.equals(session.materialList().getSchematicId())
+            String title = session.projectCoordinator().materialList().getTitle();
+            return title != null && projectId.equals(session.projectCoordinator().materialList().getSchematicId())
                     && net.syncmaterial.syncmaterial.client.gui.MaterialListHudRenderer
                     .titleText(title, session.pickup().isActive()).contains(title)
                     && net.syncmaterial.syncmaterial.client.SyncmaticaProjectState
