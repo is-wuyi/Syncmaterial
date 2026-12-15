@@ -60,15 +60,17 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                 waitFor(context, () -> context.computeOnClient(client ->
                         ClientProtocolState.isUsable()), "protocol handshake before project request");
                 Fixture fixture = prepareFixture(server, projectId);
-                context.runOnClient(client -> {
-                    if (!SyncMaterialClient.requestMaterialList(projectId)) {
-                        throw new AssertionError("Unable to open the real project view");
-                    }
-                });
-                context.waitForScreen(GuiMaterialList.class);
+                // 记录器必须先于材料清单请求安装：首个权威进度（初始 16）可能在任何 tick
+                // 边界之前落地，安装晚了首个 await 就会漏事件；scope 过滤仍在记录器内保持不变。
                 ProjectViewClient view = context.computeOnClient(client ->
                         ProjectViewClient.current().orElseThrow());
                 try (ClientProjectionRecorder recorder = ClientProjectionRecorder.install(view, projectId)) {
+                    context.runOnClient(client -> {
+                        if (!SyncMaterialClient.requestMaterialList(projectId)) {
+                            throw new AssertionError("Unable to open the real project view");
+                        }
+                    });
+                    context.waitForScreen(GuiMaterialList.class);
                     runStableUnknownScenario(context, server, projectId, fixture, recorder);
                     runDirtyRefreshScenario(context, server, projectId, fixture, recorder);
                 }
@@ -166,9 +168,12 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                 600, "server must be quiescent before client retry evidence");
         long revisionBeforeRetry = inventoryRevision(server, projectId);
         int retryStart = recorder.size();
+        // 只接受刷新后的新视图代次：同代次的 unavailable 可能仍是落定广播的迟到投递，
+        // 不能当作客户端重试证据；重试在 opaque 持续期间每 40 tick 重复，不会漏掉。
         Event retried = recorder.awaitAfter(context, retryStart,
-                event -> event.warehouseUnavailable(), 240,
-                "client must retry pickup refresh while the server publishes nothing");
+                event -> event.warehouseUnavailable()
+                        && event.generation() > unavailable.generation(),
+                240, "client must retry pickup refresh while the server publishes nothing");
         long revisionAfterRetry = inventoryRevision(server, projectId);
         if (revisionAfterRetry != revisionBeforeRetry) {
             throw new AssertionError("server inventory changed while proving retry: "
