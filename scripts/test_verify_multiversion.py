@@ -590,6 +590,22 @@ class WP10ATestLayerGuardTest(unittest.TestCase):
             }
         """
 
+    def optional_probe_fixture(self):
+        return """
+            package net.syncmaterial.syncmaterial.gametest.optional;
+            import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
+            import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
+            final class OptionalLegacyBackendProbe {
+                static LegacyServerContext assertActive(Object server) {
+                    LegacyServerContext owner = LegacyServerRegistry.get(server);
+                    if (owner == null || LegacyServerRegistry.onlyOpenContext() != owner) {
+                        throw new AssertionError("legacy context must be current");
+                    }
+                    return owner;
+                }
+            }
+        """
+
     def probe_allowlist(self):
         baseline = json.loads((ROOT / "scripts/multiversion_baseline.json").read_text(encoding="utf-8"))
         return {"import_boundary": baseline["guards"]["allowlists"]["import_boundary"]}
@@ -597,6 +613,7 @@ class WP10ATestLayerGuardTest(unittest.TestCase):
     def test_exact_negative_probe_exception_passes_and_remains_live(self):
         self.write("build.gradle", self.complete_build())
         self.write(GUARD.PROBE_PATH, self.probe_fixture())
+        self.write(GUARD.OPTIONAL_PROBE_PATH, self.optional_probe_fixture())
         guard = GUARD.Guard(self.root, {"guards": {"allowlists": self.probe_allowlist()}})
         guard.check_test_layer_guards()
         self.assertEqual(GUARD.PASS, guard.results["testlayers.import_boundary"][0])
@@ -627,6 +644,85 @@ class WP10ATestLayerGuardTest(unittest.TestCase):
         guard.check_test_layer_guards()
         self.assertEqual(GUARD.FAIL, guard.results["guards.stale_allowlist"][0])
         self.assertIn("BackendIsolationProbe.java", guard.results["guards.stale_allowlist"][1])
+
+    def test_optional_probe_is_the_only_optional_legacy_exception(self):
+        self.write(GUARD.OPTIONAL_PROBE_PATH, self.optional_probe_fixture())
+        path = "src/optionaltest/java/example/OtherOptionalLegacy.java"
+        self.write(path, """
+            package example;
+            import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
+            class OtherOptionalLegacy { Object owner() { return LegacyServerRegistry.onlyOpenContext(); } }
+        """)
+        problems = GUARD.test_import_boundary_problems(self.root, self.probe_allowlist())
+        self.assertTrue(any(path in problem for problem in problems), problems)
+
+    def test_optional_probe_exception_cannot_cover_copied_or_platform_file(self):
+        self.write(GUARD.OPTIONAL_PROBE_PATH, self.optional_probe_fixture())
+        copied = "src/optionaltest/java/example/CopiedProbe.java"
+        self.write(copied, self.optional_probe_fixture())
+        platform = "src/test/java/example/PlatformProbeCopy.java"
+        self.write(platform, self.optional_probe_fixture())
+        problems = GUARD.test_import_boundary_problems(self.root, self.probe_allowlist())
+        self.assertTrue(any(copied in problem for problem in problems), problems)
+        self.assertTrue(any(platform in problem for problem in problems), problems)
+
+    def test_optional_probe_state_write_is_rejected(self):
+        text = self.optional_probe_fixture().replace(
+            "LegacyServerContext owner = LegacyServerRegistry.get(server);",
+            "LegacyServerRegistry.install(null); LegacyServerContext owner = LegacyServerRegistry.get(server);")
+        self.write(GUARD.OPTIONAL_PROBE_PATH, text)
+        self.assertTrue(any("probe writes legacy state" in value for value in
+                            GUARD.test_import_boundary_problems(self.root, self.probe_allowlist())))
+
+    def test_optional_probe_reference_outside_approved_method_fails(self):
+        text = self.optional_probe_fixture().replace(
+            "final class OptionalLegacyBackendProbe {",
+            """
+            final class OptionalLegacyBackendProbe {
+                static LegacyServerContext extra(Object server) { return LegacyServerRegistry.get(server); }
+            """)
+        self.write(GUARD.OPTIONAL_PROBE_PATH, text)
+        problems = GUARD.test_import_boundary_problems(self.root, self.probe_allowlist())
+        self.assertTrue(any("outside assertActive" in value for value in problems), problems)
+
+    def test_optional_probe_exception_requires_exact_method_and_target(self):
+        base = {"source": GUARD.OPTIONAL_PROBE_PATH,
+                "target": "net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry",
+                "method": "assertActive"}
+        for change in ({"method": "assertUnknown"},
+                       {"target": "net.syncmaterial.syncmaterial.server.SchematicDatabase"},
+                       {"source": "src/optionaltest/java/example/Other.java"},
+                       {"method": "assertLegacyBackendAbsent"}):
+            entry = dict(base)
+            entry.update(change)
+            with self.subTest(change=change):
+                accepted, problems = GUARD.configured_allowlist({"import_boundary": [entry]}, "import_boundary")
+                self.assertEqual(GUARD.Counter(), accepted)
+                self.assertTrue(problems)
+
+    def test_baseline_keeps_migrated_platform_minimums(self):
+        baseline = json.loads((ROOT / "scripts/multiversion_baseline.json").read_text(encoding="utf-8"))
+        junit = baseline["junit"]
+        required = set(junit["required_classes"]["platform"])
+        minimums = junit["required_class_min_tests"]["platform"]
+        expected = {
+            "net.syncmaterial.syncmaterial.LitematicaParserUnitTest": 8,
+            "net.syncmaterial.syncmaterial.MaterialStatisticsEngineTest": 4,
+            "net.syncmaterial.syncmaterial.PlacementsUtilTest": 5,
+            "net.syncmaterial.syncmaterial.DefaultLitematicaParserLifecycleTest": 2,
+            "net.syncmaterial.syncmaterial.engine.DefaultMaterialStatisticsEngineLifecycleTest": 6,
+        }
+        for name, count in expected.items():
+            self.assertIn(name, required)
+            self.assertEqual(count, minimums[name])
+
+    def test_baseline_import_boundary_has_only_approved_probes(self):
+        baseline = json.loads((ROOT / "scripts/multiversion_baseline.json").read_text(encoding="utf-8"))
+        rows = baseline["guards"]["allowlists"]["import_boundary"]
+        self.assertEqual(4, len(rows))
+        for row in rows:
+            self.assertIn(row["source"], (GUARD.PROBE_PATH, GUARD.OPTIONAL_PROBE_PATH))
+            self.assertIn(row["target"], GUARD.PROBE_SYMBOLS)
 
     def test_new_static_facade_definition_static_import_and_method_reference_fail(self):
         self.write("src/main/java/example/NewFacade.java", """

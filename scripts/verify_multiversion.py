@@ -98,6 +98,17 @@ PROBE_SYMBOLS = frozenset({
     "net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext",
     "net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry",
 })
+OPTIONAL_PROBE_PATH = ("src/optionaltest/java/net/syncmaterial/syncmaterial/"
+                       "gametest/optional/OptionalLegacyBackendProbe.java")
+OPTIONAL_PROBE_METHOD = "assertActive"
+# Exact negative-probe exceptions: file -> (primary method, approved reading methods, symbols).
+# No other file, symbol or method may use these entries; legacytest and optional legacy
+# assertions outside the approved probe must fail instead of receiving a blanket exemption.
+IMPORT_BOUNDARY_PROBES = {
+    PROBE_PATH: (PROBE_METHOD, frozenset({PROBE_METHOD}), PROBE_SYMBOLS),
+    OPTIONAL_PROBE_PATH: (OPTIONAL_PROBE_METHOD, frozenset({OPTIONAL_PROBE_METHOD, "assertQueryable"}),
+                          PROBE_SYMBOLS),
+}
 JAVA_LEXEMES = re.compile(
     r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 ARGS = None
@@ -1502,32 +1513,50 @@ def method_span(text, name):
     return (match.start(), end + 1) if end is not None else None
 
 
+def declaration_span(text, name):
+    """Method span including its declaration line, so a probe return type is not "outside"."""
+    span = method_span(text, name)
+    if span is None:
+        return None
+    return (text.rfind("\n", 0, span[0]) + 1, span[1])
+
+
 def test_import_boundary_findings(root):
     findings = Counter()
     owners = test_class_owners(root)
     production_names = legacy_production_names(root)
     # The shared platform test layer (`test`) must not reference legacy production or
     # legacy-only test helpers; `legacytest` is the only source set allowed to do so.
-    for source_set in ("foundationtest", "gametestcommon", "testcommon", "test"):
+    # The optional test mod may only reach legacy through its approved negative probe.
+    for source_set in ("foundationtest", "gametestcommon", "testcommon", "test", "optionaltest"):
         base = root / "src" / source_set / "java"
         for path in base.rglob("*.java"):
             text = read(path)
             relative = path.relative_to(root).as_posix()
             for target in legacy_reference_targets(text, owners, production_names):
                 findings[(relative, target)] = 1
-            if relative == PROBE_PATH:
-                span = method_span(text, PROBE_METHOD)
-                if span is None:
-                    findings[(relative, "missing " + PROBE_METHOD)] = 1
+            probe = IMPORT_BOUNDARY_PROBES.get(relative)
+            if probe is not None:
+                primary_method, probe_methods, probe_symbols = probe
+                if method_span(text, primary_method) is None:
+                    findings[(relative, "missing " + primary_method)] = 1
                     continue
-                outside = code_text(text[:span[0]] + text[span[1]:])
+                spans = [span for span in (declaration_span(text, method) for method in probe_methods)
+                         if span is not None]
+                outside_parts, cursor = [], 0
+                for start, end in sorted(spans):
+                    outside_parts.append(text[cursor:start])
+                    cursor = end
+                outside_parts.append(text[cursor:])
+                outside = code_text("".join(outside_parts))
                 outside = re.sub(r"\bimport\s+(?:static\s+)?[^;]+;", "", outside)
-                for target in PROBE_SYMBOLS:
-                    if (target in referenced_classes(outside, PROBE_SYMBOLS)
+                for target in probe_symbols:
+                    if (target in referenced_classes(outside, probe_symbols)
                             or re.search(r"\b" + re.escape(target.rsplit(".", 1)[-1]) + r"\b", outside)):
-                        findings[(relative, "outside " + PROBE_METHOD + ": " + target)] = 1
-                # The approved negative probe can only observe the registry, not install/open old state.
-                body = code_text(text[span[0]:span[1]])
+                        findings[(relative, "outside " + primary_method + ": " + target)] = 1
+                # An approved probe may only observe the registry from its allowed methods;
+                # it must not install/open legacy state or expose these symbols elsewhere.
+                body = code_text("".join(text[start:end] for start, end in sorted(spans)))
                 for owner, allowed in (("LegacyServerRegistry", {"get", "onlyOpenContext"}),
                                        ("LegacyServerContext", set())):
                     for match in re.finditer(r"\b" + owner + r"\s*(?:\.|::)\s*(\w+)\b", body):
@@ -1652,10 +1681,11 @@ def configured_allowlist(allowlists, name):
         key = (source, target)
         if key in result:
             problems.append("%s duplicate allowlist entry: %s -> %s" % (name, source, target))
-        if name == "import_boundary" and (
-                source != PROBE_PATH or target not in PROBE_SYMBOLS or value.get("method") != PROBE_METHOD):
-            problems.append("import_boundary exception is not the approved negative probe: %r" % value)
-            continue
+        if name == "import_boundary":
+            approved = IMPORT_BOUNDARY_PROBES.get(source)
+            if approved is None or target not in approved[2] or value.get("method") not in approved[1]:
+                problems.append("import_boundary exception is not an approved negative probe: %r" % value)
+                continue
         result[key] = count
     return result, problems
 

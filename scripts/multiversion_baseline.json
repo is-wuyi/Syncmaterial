@@ -301,8 +301,11 @@
         "net.syncmaterial.syncmaterial.network.FoundationNetworkAdapterTest",
         "net.syncmaterial.syncmaterial.SchematicDatabaseLifecycleTest",
         "net.syncmaterial.syncmaterial.DefaultLitematicaParserLifecycleTest",
+        "net.syncmaterial.syncmaterial.LitematicaParserUnitTest",
         "net.syncmaterial.syncmaterial.engine.internal.ParsingThreadPoolTest",
         "net.syncmaterial.syncmaterial.engine.DefaultMaterialStatisticsEngineLifecycleTest",
+        "net.syncmaterial.syncmaterial.MaterialStatisticsEngineTest",
+        "net.syncmaterial.syncmaterial.PlacementsUtilTest",
         "net.syncmaterial.syncmaterial.network.ProtocolHandshakeTest",
         "net.syncmaterial.syncmaterial.network.ModNetworkHandlerHandshakeTest",
         "net.syncmaterial.syncmaterial.server.SchematicFolderWatcherTest",
@@ -368,8 +371,11 @@
         "net.syncmaterial.syncmaterial.adapter.minecraft.MinecraftAreaSnapshotSourceTest": 15,
         "net.syncmaterial.syncmaterial.SchematicDatabaseLifecycleTest": 23,
         "net.syncmaterial.syncmaterial.DefaultLitematicaParserLifecycleTest": 2,
+        "net.syncmaterial.syncmaterial.LitematicaParserUnitTest": 8,
         "net.syncmaterial.syncmaterial.engine.internal.ParsingThreadPoolTest": 14,
         "net.syncmaterial.syncmaterial.engine.DefaultMaterialStatisticsEngineLifecycleTest": 6,
+        "net.syncmaterial.syncmaterial.MaterialStatisticsEngineTest": 4,
+        "net.syncmaterial.syncmaterial.PlacementsUtilTest": 5,
         "net.syncmaterial.syncmaterial.network.ProtocolHandshakeTest": 15,
         "net.syncmaterial.syncmaterial.network.ModNetworkHandlerHandshakeTest": 8,
         "net.syncmaterial.syncmaterial.server.SchematicFolderWatcherTest": 18,
@@ -528,6 +534,16 @@
           "source": "src/gametestcommon/java/net/syncmaterial/syncmaterial/gametest/common/BackendIsolationProbe.java",
           "target": "net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry",
           "method": "assertLegacyBackendAbsent"
+        },
+        {
+          "source": "src/optionaltest/java/net/syncmaterial/syncmaterial/gametest/optional/OptionalLegacyBackendProbe.java",
+          "target": "net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext",
+          "method": "assertActive"
+        },
+        {
+          "source": "src/optionaltest/java/net/syncmaterial/syncmaterial/gametest/optional/OptionalLegacyBackendProbe.java",
+          "target": "net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry",
+          "method": "assertActive"
         }
       ],
       "foundation_production": [],
