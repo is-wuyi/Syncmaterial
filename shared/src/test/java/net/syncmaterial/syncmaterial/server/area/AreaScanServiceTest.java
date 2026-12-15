@@ -13,7 +13,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import net.syncmaterial.syncmaterial.core.AreaBounds;
 import net.syncmaterial.syncmaterial.core.AreaCatalog;
@@ -1000,6 +1003,305 @@ class AreaScanServiceTest {
         }
     }
 
+    // ==================================================================
+    // Automatic failure backoff (no-spin) and recovery
+    // ==================================================================
+
+    @Test
+    void catalogAutoRefreshFailureBacksOffByMonotonicTimeAndRecovers() {
+        Fixture fixture = new Fixture(backend -> backend.failCatalog = true);
+        fixture.runTicks(2);
+        assertEquals(1, fixture.backend.catalogCalls,
+                "the startup attempt must be the only frozen-time catalog call");
+        assertEquals(1, fixture.failures.count(), "the first failure is reported once");
+        assertFalse(fixture.service.configuration().isPresent());
+
+        fixture.runTicks(200);
+        assertEquals(1, fixture.backend.catalogCalls,
+                "tick count must not drive automatic catalog retries");
+
+        for (int i = 0; i < 5; i++) {
+            fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+            fixture.runTicks(2);
+        }
+        assertEquals(6, fixture.backend.catalogCalls, "one retry per explicit backoff window");
+        assertEquals(1, fixture.failures.count(), "retries inside one log interval stay quiet");
+
+        fixture.advance(AreaScanService.FAILURE_LOG_NANOS);
+        fixture.runTicks(2);
+        assertEquals(7, fixture.backend.catalogCalls, "a persistent failure stays retried");
+        assertEquals(2, fixture.failures.count(), "a persistent failure is reported periodically");
+
+        fixture.backend.failCatalog = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(4);
+        assertTrue(fixture.service.configuration().isPresent(),
+                "the next due automatic retry must apply the catalog");
+    }
+
+    @Test
+    void explicitRefreshBypassesAutomaticBackoffAndKeepsFailuresBounded() {
+        Fixture fixture = new Fixture(backend -> backend.failCatalog = true);
+        fixture.runTicks(2);
+        assertEquals(1, fixture.backend.catalogCalls);
+
+        CompletableFuture<Void> explicit = fixture.service.refreshConfiguration();
+        fixture.runTicks(2);
+        assertTrue(explicit.isCompletedExceptionally());
+        assertEquals(2, fixture.backend.catalogCalls,
+                "an explicit refresh must attempt immediately instead of waiting for the backoff");
+
+        fixture.runTicks(200);
+        assertEquals(2, fixture.backend.catalogCalls,
+                "one failed explicit refresh must not re-enable tick polling");
+        assertEquals(1, fixture.failures.count(), "explicit failures share the bounded log slot");
+
+        fixture.backend.failCatalog = false;
+        CompletableFuture<Void> recovered = fixture.service.refreshConfiguration();
+        fixture.runTicks(2);
+        assertFalse(recovered.isCompletedExceptionally());
+        assertTrue(fixture.service.configuration().isPresent(),
+                "an explicit refresh must not wait for the automatic backoff window");
+    }
+
+    @Test
+    void persistentSourceExceptionBacksOffKeepsChangesAndRecovers() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        ChunkKey chunk = chunk(0, 0);
+        fixture.source.full.put(chunk, List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.source.scanThrows = true;
+        fixture.loaded(0, 0);
+
+        fixture.runTicks(30);
+        assertEquals(1, fixture.source.scanCalls, "a throwing source must not rescan every tick");
+        assertTrue(fixture.backend.chunkApplies.isEmpty(),
+                "a failed source read must never commit a snapshot");
+        assertTrue(fixture.failures.count() >= 1 && fixture.failures.count() <= 2,
+                () -> "source failure logs must be bounded: " + fixture.failures.messages);
+
+        fixture.source.selected.put(key(1, 1, 1), observation(1, 1, 1, "minecraft:stone", 9));
+        fixture.service.containerChanged(key(1, 1, 1));
+        fixture.runTicks(30);
+        int frozenCalls = fixture.source.scanCalls;
+        fixture.runTicks(300);
+        assertEquals(frozenCalls, fixture.source.scanCalls,
+                "frozen time must not add automatic scan retries");
+        assertTrue(fixture.service.hasPendingWork(), "the pending change keeps the chunk fenced");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)),
+                "a failing scan must stay unknown instead of publishing old rows as current");
+        assertTrue(fixture.backend.chunkApplies.isEmpty(), "no empty snapshot may be committed");
+
+        fixture.source.scanThrows = false;
+        fixture.source.full.put(chunk, List.of(observation(1, 1, 1, "minecraft:stone", 9)));
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(60);
+
+        assertFalse(fixture.backend.chunkApplies.isEmpty(),
+                "recovery must commit the authoritative full read");
+        AppliedChunk recovery = fixture.backend.chunkApplies.get(fixture.backend.chunkApplies.size() - 1);
+        assertEquals(1, recovery.observations().size());
+        assertEquals(9L, recovery.observations().get(0).counts().get("minecraft:stone"));
+        tickUntil(fixture.service, () -> "the recovered scanner must settle",
+                () -> !fixture.service.hasPendingWork());
+    }
+
+    @Test
+    void storageBeginAndApplyFailuresBackOffWithoutCommitting() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        assertEquals(1, fixture.backend.chunkApplies.size(), "baseline scan must commit");
+        fixture.backend.chunkApplies.clear();
+
+        fixture.backend.failChunkBegins = true;
+        CompletableFuture<AreaScanService.RescanResult> rescan = fixture.service.rescan(PROJECT);
+        fixture.runTicks(30);
+        int beginCalls = fixture.backend.chunkBeginCalls;
+        assertTrue(beginCalls >= 1);
+        fixture.runTicks(300);
+        assertEquals(beginCalls, fixture.backend.chunkBeginCalls,
+                "a failing begin token must not be requested every tick");
+        assertFalse(rescan.isDone());
+        assertTrue(fixture.backend.chunkApplies.isEmpty(), "no scan may apply without a token");
+
+        // An explicit user refresh keeps its prompt attempt even while the backoff is armed.
+        int explicitBeginCalls = fixture.backend.chunkBeginCalls;
+        CompletableFuture<AreaScanService.RescanResult> explicitRescan = fixture.service.rescan(PROJECT);
+        fixture.runTicks(4);
+        assertTrue(fixture.backend.chunkBeginCalls > explicitBeginCalls,
+                "an explicit rescan must attempt immediately despite the automatic backoff");
+        assertFalse(explicitRescan.isDone());
+
+        fixture.backend.failChunkBegins = false;
+        fixture.backend.failChunkApply = true;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(30);
+        int applyCalls = fixture.backend.chunkApplyCalls;
+        assertTrue(applyCalls >= 1, "the due retry must reach the storage apply");
+        fixture.runTicks(300);
+        assertEquals(applyCalls, fixture.backend.chunkApplyCalls,
+                "a failing apply must not be retried every tick");
+        assertTrue(fixture.backend.chunkApplies.isEmpty(), "a rejected apply must never be recorded");
+        assertTrue(fixture.failures.count() <= 4,
+                () -> "failure logs must stay bounded: " + fixture.failures.messages);
+
+        fixture.backend.failChunkApply = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(60);
+        assertTrue(rescan.isDone() && rescan.join().success(),
+                "recovery must complete the pending explicit rescan");
+        assertEquals(1, fixture.backend.chunkApplies.size());
+        assertFalse(fixture.backend.chunkApplies.get(0).observations().isEmpty(),
+                "recovery must commit the real snapshot, never an empty one");
+        tickUntil(fixture.service, () -> "the recovered scanner must settle",
+                () -> !fixture.service.hasPendingWork());
+    }
+
+    @Test
+    void invalidationFailureBacksOffAndKeepsPendingDirtyChanges() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        fixture.backend.chunkApplies.clear();
+
+        fixture.backend.failInvalidation = true;
+        fixture.source.selected.put(key(1, 1, 1), observation(1, 1, 1, "minecraft:stone", 9));
+        fixture.service.containerChanged(key(1, 1, 1));
+        fixture.runTicks(2);
+        int invalidations = fixture.backend.invalidationCalls;
+        assertEquals(1, invalidations);
+        fixture.runTicks(300);
+        assertEquals(1, fixture.backend.invalidationCalls,
+                "a failed fence invalidation must not be retried every tick");
+        assertTrue(fixture.backend.dirtyApplies.isEmpty());
+        assertTrue(fixture.service.hasPendingWork());
+        assertEquals(1, fixture.failures.count());
+
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(4);
+        assertTrue(fixture.backend.invalidationCalls > invalidations,
+                "the backoff expiry must retry the fence");
+        assertTrue(fixture.backend.dirtyApplies.isEmpty());
+
+        fixture.backend.failInvalidation = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(30);
+        assertEquals(1, fixture.backend.dirtyApplies.size(),
+                "the preserved dirty change must apply after recovery");
+        assertEquals(9L, fixture.backend.dirtyApplies.get(0).upserts().get(0).counts().get("minecraft:stone"));
+        tickUntil(fixture.service, () -> "the recovered scanner must settle",
+                () -> !fixture.service.hasPendingWork());
+    }
+
+    @Test
+    void partialDirtyApplyFailureKeepsSuccessfulAreaAndRecoversTheRest() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.backend.areas.add(area(2, PROJECT, 8, 23, 0, 15));
+        ChunkKey chunk = chunk(0, 0);
+        fixture.source.full.put(chunk, List.of(
+                observation(1, 1, 1, "minecraft:stone", 5),
+                observation(10, 1, 1, "minecraft:dirt", 2)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        assertEquals(2, fixture.backend.chunkApplies.size(), "both overlapping areas must scan");
+        fixture.backend.chunkApplies.clear();
+
+        fixture.backend.failDirtyApplyAreas.add(2);
+        fixture.source.selected.put(key(10, 1, 1), observation(10, 1, 1, "minecraft:stone", 9));
+        fixture.service.containerChanged(key(10, 1, 1));
+        fixture.runTicks(30);
+
+        assertEquals(1, fixture.backend.dirtyApplies.size(),
+                "the healthy area must keep its committed dirty update");
+        assertEquals(1, fixture.backend.dirtyApplies.get(0).token().areaId());
+        assertEquals(9L, fixture.backend.dirtyApplies.get(0).upserts().get(0).counts().get("minecraft:stone"));
+        assertTrue(fixture.service.hasPendingWork(),
+                "a partially failed dirty apply must keep the failed area fenced");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+
+        int frozenScans = fixture.source.scanCalls;
+        int frozenDirtyApplies = fixture.backend.dirtyApplies.size();
+        fixture.runTicks(300);
+        assertEquals(frozenScans, fixture.source.scanCalls,
+                "a failed multi-area dirty apply must not rescan every tick");
+        assertEquals(frozenDirtyApplies, fixture.backend.dirtyApplies.size(),
+                "a failed multi-area dirty apply must not retry every tick");
+        assertEquals(1, fixture.backend.dirtyApplies.size(),
+                "the failed area must never receive a fake successful apply");
+
+        fixture.backend.failDirtyApplyAreas.clear();
+        fixture.source.full.put(chunk, List.of(
+                observation(1, 1, 1, "minecraft:stone", 5),
+                observation(10, 1, 1, "minecraft:stone", 9)));
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(60);
+
+        List<AppliedChunk> recoveryApplies = new ArrayList<>(fixture.backend.chunkApplies);
+        assertFalse(recoveryApplies.isEmpty(), "the failed area must recover through a full read");
+        assertTrue(recoveryApplies.stream().allMatch(applied -> !applied.observations().isEmpty()),
+                "recovery must never publish an empty snapshot");
+        assertTrue(recoveryApplies.stream()
+                        .filter(applied -> applied.token().areaId() == 2)
+                        .flatMap(applied -> applied.observations().stream())
+                        .anyMatch(observed -> Long.valueOf(9).equals(observed.counts().get("minecraft:stone"))),
+                "the failed area must receive the preserved dirty change");
+        tickUntil(fixture.service, () -> "the recovered scanner must settle",
+                () -> !fixture.service.hasPendingWork());
+    }
+
+    @Test
+    void partialScanApplyFailureDoesNotPublishPartialStateAndRecovers() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.backend.areas.add(area(2, PROJECT, 8, 23, 0, 15));
+        ChunkKey chunk = chunk(0, 0);
+        fixture.source.full.put(chunk, List.of(observation(10, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        assertEquals(2, fixture.backend.chunkApplies.size());
+        fixture.backend.chunkApplies.clear();
+
+        fixture.source.full.put(chunk, List.of(observation(10, 1, 1, "minecraft:stone", 7)));
+        fixture.backend.failChunkApplyAreas.add(2);
+        CompletableFuture<AreaScanService.RescanResult> rescan = fixture.service.rescan(PROJECT);
+        fixture.runTicks(30);
+
+        assertEquals(1, fixture.backend.chunkApplies.size(),
+                "only the successfully applied area may be recorded");
+        assertEquals(1, fixture.backend.chunkApplies.get(0).token().areaId());
+        assertFalse(fixture.backend.chunkApplies.get(0).observations().isEmpty());
+        assertFalse(rescan.isDone());
+        assertTrue(fixture.service.hasPendingWork());
+        int applyCalls = fixture.backend.chunkApplyCalls;
+        fixture.runTicks(300);
+        assertEquals(applyCalls, fixture.backend.chunkApplyCalls,
+                "a failed multi-area scan apply must not retry every tick");
+
+        fixture.backend.failChunkApplyAreas.clear();
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(60);
+        assertTrue(rescan.isDone() && rescan.join().success(),
+                "the explicit rescan must complete once both areas recover");
+        assertTrue(fixture.backend.chunkApplies.stream().allMatch(applied -> !applied.observations().isEmpty()),
+                "no partial or empty snapshot may be published");
+        assertTrue(fixture.backend.chunkApplies.stream()
+                        .filter(applied -> applied.token().areaId() == 1)
+                        .anyMatch(applied -> containsCount(applied, "minecraft:stone", 7)),
+                "the healthy area must reconcile to the new snapshot");
+        assertTrue(fixture.backend.chunkApplies.stream()
+                        .filter(applied -> applied.token().areaId() == 2)
+                        .anyMatch(applied -> containsCount(applied, "minecraft:stone", 7)),
+                "the failed area must recover to the same snapshot");
+        tickUntil(fixture.service, () -> "the recovered scanner must settle",
+                () -> !fixture.service.hasPendingWork());
+    }
+
     private static void applyRefresh(Fixture fixture) {
         CompletableFuture<Void> refresh = fixture.service.refreshConfiguration();
         tickUntil(fixture.service, () -> "the catalog refresh must complete", refresh::isDone);
@@ -1069,15 +1371,51 @@ class AreaScanServiceTest {
 
     // ==================================================================
 
+    /** Mutable monotonic clock so backoff can be driven without sleeping. */
+    private static final class FakeClock implements LongSupplier {
+        private long nanos;
+
+        @Override
+        public long getAsLong() {
+            return nanos;
+        }
+
+        private void advance(long delta) {
+            nanos += delta;
+        }
+    }
+
+    /** Bounded-log sink; production wires this to the SLF4J warning logger. */
+    private static final class RecordingFailures implements BiConsumer<String, Throwable> {
+        private final List<String> messages = new ArrayList<>();
+
+        @Override
+        public void accept(String message, Throwable error) {
+            messages.add(message);
+        }
+
+        private int count() {
+            return messages.size();
+        }
+    }
+
     private static final class Fixture {
         private final FakeBackend backend = new FakeBackend();
         private final FakeSource source = new FakeSource();
         private final List<String> broadcasts = new ArrayList<>();
+        private final FakeClock clock = new FakeClock();
+        private final RecordingFailures failures = new RecordingFailures();
         private final AreaScanService service;
 
         private Fixture() {
+            this(backend -> {
+            });
+        }
+
+        private Fixture(Consumer<FakeBackend> backendSetup) {
+            backendSetup.accept(backend);
             backend.projects.add(PROJECT);
-            service = new AreaScanService(RUNTIME, broadcasts::add, backend);
+            service = new AreaScanService(RUNTIME, broadcasts::add, backend, clock, failures);
             service.attachSource(source);
         }
 
@@ -1091,6 +1429,10 @@ class AreaScanServiceTest {
             for (int i = 0; i < ticks; i++) {
                 service.tick();
             }
+        }
+
+        private void advance(long nanos) {
+            clock.advance(nanos);
         }
 
         private void resetCounters() {
@@ -1128,6 +1470,21 @@ class AreaScanServiceTest {
         private boolean deferInvalidation;
         private boolean deferRevision;
         private int invalidationCalls;
+        private boolean failCatalog;
+        private boolean failChunkBegins;
+        private boolean failChunkApply;
+        private boolean failDirtyBegins;
+        private boolean failDirtyApply;
+        private boolean failInvalidation;
+        private final Set<Integer> failChunkBeginAreas = new HashSet<>();
+        private final Set<Integer> failChunkApplyAreas = new HashSet<>();
+        private final Set<Integer> failDirtyBeginAreas = new HashSet<>();
+        private final Set<Integer> failDirtyApplyAreas = new HashSet<>();
+        private int catalogCalls;
+        private int chunkBeginCalls;
+        private int chunkApplyCalls;
+        private int dirtyBeginCalls;
+        private int dirtyApplyCalls;
         private final List<CompletableFuture<Optional<ScanToken>>> pendingBegins = new ArrayList<>();
         private final List<ScanToken> pendingBeginTokens = new ArrayList<>();
         private final List<CompletableFuture<Optional<ScanToken>>> pendingContainerBegins = new ArrayList<>();
@@ -1159,6 +1516,10 @@ class AreaScanServiceTest {
 
         @Override
         public CompletableFuture<AreaCatalog> areaCatalog() {
+            catalogCalls++;
+            if (failCatalog) {
+                return simulatedFailure();
+            }
             AreaCatalog catalog = new AreaCatalog(List.copyOf(areas), warehouseReferences,
                     Map.of(PROJECT, "Project"), catalogRevision);
             if (deferCatalog) {
@@ -1179,6 +1540,10 @@ class AreaScanServiceTest {
 
         @Override
         public CompletableFuture<Optional<ScanToken>> beginChunkScan(int areaId, long geometryRevision, ChunkKey chunk) {
+            chunkBeginCalls++;
+            if (failChunkBegins || failChunkBeginAreas.contains(areaId)) {
+                return simulatedFailure();
+            }
             AreaDefinition area = find(areaId);
             if (area == null || area.geometryRevision() != geometryRevision
                     || !area.world().equals(chunk.world())
@@ -1221,6 +1586,10 @@ class AreaScanServiceTest {
 
         @Override
         public CompletableFuture<Boolean> applyChunkScan(ScanToken token, List<ContainerObservation> observations) {
+            chunkApplyCalls++;
+            if (failChunkApply || failChunkApplyAreas.contains(token.areaId())) {
+                return simulatedFailure();
+            }
             if (!tokens.containsKey(token.generation())) {
                 return CompletableFuture.completedFuture(false);
             }
@@ -1239,6 +1608,10 @@ class AreaScanServiceTest {
 
         @Override
         public CompletableFuture<Optional<ScanToken>> beginContainerUpdates(int areaId, long geometryRevision, ChunkKey chunk) {
+            dirtyBeginCalls++;
+            if (failDirtyBegins || failDirtyBeginAreas.contains(areaId)) {
+                return simulatedFailure();
+            }
             AreaDefinition area = find(areaId);
             if (area == null || area.geometryRevision() != geometryRevision
                     || !complete.contains(chunk) && !dirtyState.contains(chunk)) {
@@ -1271,6 +1644,10 @@ class AreaScanServiceTest {
         @Override
         public CompletableFuture<Boolean> applyContainerUpdates(ScanToken token, List<ContainerObservation> upserts,
                                                                 List<ContainerKey> removals) {
+            dirtyApplyCalls++;
+            if (failDirtyApply || failDirtyApplyAreas.contains(token.areaId())) {
+                return simulatedFailure();
+            }
             if (!tokens.containsKey(token.generation())) {
                 return CompletableFuture.completedFuture(false);
             }
@@ -1284,6 +1661,9 @@ class AreaScanServiceTest {
         @Override
         public CompletableFuture<Integer> invalidateChunk(ChunkKey chunk) {
             invalidationCalls++;
+            if (failInvalidation) {
+                return simulatedFailure();
+            }
             if (!deferInvalidation) {
                 commitInvalidation(chunk);
                 return CompletableFuture.completedFuture(1);
@@ -1355,6 +1735,10 @@ class AreaScanServiceTest {
             }
             return null;
         }
+
+        private static <T> CompletableFuture<T> simulatedFailure() {
+            return CompletableFuture.failedFuture(new IllegalStateException("simulated storage failure"));
+        }
     }
 
     private record AppliedChunk(AreaScanBackend.ScanToken token, List<ContainerObservation> observations) {
@@ -1374,6 +1758,7 @@ class AreaScanServiceTest {
         private int scanCalls;
         private int dirtyReads;
         private int maxSlotsPerCall;
+        private boolean scanThrows;
 
         @Override
         public boolean isAvailable() {
@@ -1396,6 +1781,9 @@ class AreaScanServiceTest {
             scanCalls++;
             scanFilters.add(filter.bounds());
             maxSlotsPerCall = Math.max(maxSlotsPerCall, budget.maxSlots());
+            if (scanThrows) {
+                throw new IllegalStateException("simulated source read failure");
+            }
             List<ChunkScanSlice> slices = scripted.get(chunk);
             if (slices != null && !slices.isEmpty()) {
                 return slices.remove(0);

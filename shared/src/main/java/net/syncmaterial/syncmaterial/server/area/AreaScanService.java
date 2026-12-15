@@ -19,7 +19,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import net.syncmaterial.syncmaterial.core.AreaBounds;
 import net.syncmaterial.syncmaterial.core.AreaCatalog;
 import net.syncmaterial.syncmaterial.core.AreaDefinition;
@@ -52,12 +54,19 @@ public final class AreaScanService implements AutoCloseable {
     static final int RECONCILE_INTERVAL_TICKS = 200;
     static final int MAX_RESCAN_CHUNKS = 4096;
     static final int MAX_CURSOR_CONTAINERS = 2048;
+    /** Explicit automatic-retry backoff for failed catalog/scan/dirty storage work. */
+    static final long AUTO_RETRY_NANOS = 1_000_000_000L;
+    /** Minimum wall-clock spacing between repeated failure logs for one operation slot. */
+    static final long FAILURE_LOG_NANOS = 30_000_000_000L;
 
     private static final AreaCatalog EMPTY_CATALOG = new AreaCatalog(List.of(), Map.of(), Map.of(), 0);
 
     private final UUID runtimeEpoch;
     private final Consumer<String> onProjectChanged;
     private final AreaScanBackend backend;
+    private final LongSupplier clock;
+    private final BiConsumer<String, Throwable> failureLog;
+    private final FailureLog catalogFailures = new FailureLog();
     private final Queue<Runnable> completions = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean open = new AtomicBoolean(true);
 
@@ -76,6 +85,8 @@ public final class AreaScanService implements AutoCloseable {
     private final AtomicInteger refreshInFlight = new AtomicInteger();
     private final Set<CompletableFuture<Void>> pendingRefreshFutures = ConcurrentHashMap.newKeySet();
     private final Set<CompletableFuture<RescanResult>> pendingRescanFutures = ConcurrentHashMap.newKeySet();
+    /** Monotonic deadline of the next automatic catalog refresh after a failure (0 = none). */
+    private long catalogRetryAtNanos;
 
     private final Set<ChunkKey> loadedChunks = new LinkedHashSet<>();
     private final Map<ChunkKey, ChunkState> chunks = new HashMap<>();
@@ -103,10 +114,22 @@ public final class AreaScanService implements AutoCloseable {
 
     /** Test constructor: fake backends live in the scanner package. */
     AreaScanService(UUID runtimeEpoch, Consumer<String> onProjectChanged, AreaScanBackend backend) {
+        this(runtimeEpoch, onProjectChanged, backend, System::nanoTime,
+                (message, error) -> LOGGER.warn(message, error));
+    }
+
+    /**
+     * Test seam: an injected monotonic clock drives automatic-retry backoff without ticking
+     * wall time, and the failure sink keeps bounded-log assertions free of SLF4J capture.
+     */
+    AreaScanService(UUID runtimeEpoch, Consumer<String> onProjectChanged, AreaScanBackend backend,
+                    LongSupplier clock, BiConsumer<String, Throwable> failureLog) {
         this.runtimeEpoch = Objects.requireNonNull(runtimeEpoch, "runtimeEpoch");
         this.onProjectChanged = onProjectChanged == null ? ignored -> {
         } : onProjectChanged;
         this.backend = Objects.requireNonNull(backend, "backend");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.failureLog = Objects.requireNonNull(failureLog, "failureLog");
         requestEpoch();
         refreshConfiguration().exceptionally(error -> null);
     }
@@ -165,14 +188,29 @@ public final class AreaScanService implements AutoCloseable {
                 return;
             }
             if (error != null) {
-                LOGGER.warn("区域配置刷新失败", error);
+                catalogFailed(error);
                 future.completeExceptionally(error);
                 return;
             }
+            catalogRetryAtNanos = 0;
             applyCatalog(nextCatalog);
             future.complete(null);
         }));
         return future;
+    }
+
+    /**
+     * A failed catalog read (automatic or explicit) arms the next automatic retry. The
+     * explicit call itself has already attempted immediately; this only stops the per-tick
+     * auto poll from hammering a broken store while keeping the failure reported.
+     */
+    private void catalogFailed(Throwable error) {
+        long now = clock.getAsLong();
+        catalogRetryAtNanos = now + AUTO_RETRY_NANOS;
+        if (catalogFailures.shouldLog(now)) {
+            catalogFailures.markLogged(now);
+            failureLog.accept("区域配置刷新失败，稍后按退避重试", error);
+        }
     }
 
     private void requestEpoch() {
@@ -359,6 +397,9 @@ public final class AreaScanService implements AutoCloseable {
             return;
         }
         ChunkState state = state(chunk);
+        // A fresh load is new evidence: retry immediately instead of waiting for a backoff.
+        state.scanRetryAtNanos = 0;
+        state.dirtyRetryAtNanos = 0;
         state.sequence++;
         if (!catalog.areasCovering(chunk).isEmpty()) {
             markScan(state, false);
@@ -375,6 +416,8 @@ public final class AreaScanService implements AutoCloseable {
         if (state != null) {
             state.sequence++;
             state.scanWanted = false;
+            state.scanRetryAtNanos = 0;
+            state.dirtyRetryAtNanos = 0;
             scanQueued.remove(chunk);
             state.changed.clear();
             state.removed.clear();
@@ -462,6 +505,7 @@ public final class AreaScanService implements AutoCloseable {
             epochRetryTick = Long.MAX_VALUE;
             requestEpoch();
         }
+        resumeDueChunkRetries();
         maybeRefreshCatalog();
         reconcileLoadedChunks(budget);
         processDirty(budget);
@@ -489,12 +533,69 @@ public final class AreaScanService implements AutoCloseable {
         if (refreshInFlight.get() > 0) {
             return;
         }
-        long nowTick = tickCount.get();
-        if (nowTick - lastRefreshTick.get() < (catalogApplied ? CATALOG_POLL_TICKS : 1)) {
+        long now = clock.getAsLong();
+        boolean retryNeeded = catalogRetryAtNanos != 0 && now - catalogRetryAtNanos >= 0;
+        if (catalogRetryAtNanos != 0 && !retryNeeded) {
             return;
         }
+        long nowTick = tickCount.get();
+        if (!retryNeeded && nowTick - lastRefreshTick.get() < (catalogApplied ? CATALOG_POLL_TICKS : 1)) {
+            return;
+        }
+        catalogRetryAtNanos = 0;
         lastRefreshTick.set(nowTick);
         refreshConfiguration().exceptionally(error -> null);
+    }
+
+    private static boolean retryDue(long deadline, long now) {
+        return deadline == 0L || now - deadline >= 0L;
+    }
+
+    /**
+     * Defers the next automatic retry of one chunk while leaving every captured dirty key and
+     * the last-known storage rows untouched. The retry still runs through the normal queues
+     * and budgets; only the scheduling decision becomes monotonic-time based.
+     */
+    private void deferScanRetry(ChunkState state, String message, Throwable error) {
+        long now = clock.getAsLong();
+        state.scanRetryAtNanos = now + AUTO_RETRY_NANOS;
+        reportChunkFailure(state, message, error, now);
+    }
+
+    private void deferDirtyRetry(ChunkState state, String message, Throwable error) {
+        long now = clock.getAsLong();
+        state.dirtyRetryAtNanos = now + AUTO_RETRY_NANOS;
+        reportChunkFailure(state, message, error, now);
+    }
+
+    private void reportChunkFailure(ChunkState state, String message, Throwable error, long now) {
+        if (state.failures.shouldLog(now)) {
+            state.failures.markLogged(now);
+            failureLog.accept(message, error);
+        }
+    }
+
+    /**
+     * Wakes chunks whose automatic-retry deadline elapsed. Clearing the gate only re-queues
+     * the chunk; the operation still has to succeed (or fail again and re-arm the deadline).
+     */
+    private void resumeDueChunkRetries() {
+        long now = clock.getAsLong();
+        for (ChunkState state : new ArrayList<>(chunks.values())) {
+            boolean scanDue = state.scanRetryAtNanos != 0 && now - state.scanRetryAtNanos >= 0;
+            boolean dirtyDue = state.dirtyRetryAtNanos != 0 && now - state.dirtyRetryAtNanos >= 0;
+            if (!scanDue && !dirtyDue) {
+                continue;
+            }
+            if (scanDue) {
+                state.scanRetryAtNanos = 0;
+            }
+            if (dirtyDue) {
+                state.dirtyRetryAtNanos = 0;
+            }
+            syncState(state);
+            enqueueDirty(state);
+        }
     }
 
     private void reconcileLoadedChunks(TickBudget budget) {
@@ -541,6 +642,7 @@ public final class AreaScanService implements AutoCloseable {
                 progressed++;
             }
         }
+        long now = clock.getAsLong();
         int attempts = dirtyQueue.size();
         while (attempts-- > 0 && progressed < MAX_DIRTY_CHUNKS_PER_TICK && budget.hasTime()) {
             ChunkKey chunk = dirtyQueue.poll();
@@ -570,6 +672,10 @@ public final class AreaScanService implements AutoCloseable {
             }
             if (!source.isChunkLoaded(state.chunk)) {
                 handleMissingChunk(state);
+                continue;
+            }
+            if (!retryDue(state.dirtyRetryAtNanos, now)) {
+                // Backoff gated: resumeDueChunkRetries re-queues the preserved changes later.
                 continue;
             }
             if (!ensureInvalidation(state)) {
@@ -603,7 +709,7 @@ public final class AreaScanService implements AutoCloseable {
             state.invalidationInFlight = false;
             if (error != null) {
                 state.invalidatedSequence = -1L;
-                LOGGER.warn("区域区块 fence 失效标记失败: {}", state.chunk, error);
+                deferDirtyRetry(state, "区域区块 fence 失效标记失败，保留变更并按退避重试", error);
             } else {
                 broadcast(projects);
                 captureWatermark(state, projects);
@@ -653,6 +759,7 @@ public final class AreaScanService implements AutoCloseable {
                             op.waits--;
                             if (error != null) {
                                 op.failures++;
+                                op.rememberFailure(error);
                             } else if (token.isEmpty()) {
                                 op.needsFullScan = true;
                             } else {
@@ -685,7 +792,12 @@ public final class AreaScanService implements AutoCloseable {
             return;
         }
         if (op.needsFullScan || op.failures > 0 || op.tokens.isEmpty()) {
+            boolean storageFailure = op.failures > 0;
+            op.restoreKeys();
             endDirtyOp(op);
+            if (storageFailure) {
+                deferScanRetry(state, "脏容器更新令牌获取失败，保留变更并按退避重试", op.firstFailure);
+            }
             state.scanWanted = true;
             syncState(state);
             return;
@@ -706,8 +818,9 @@ public final class AreaScanService implements AutoCloseable {
         try {
             read = source.readContainers(state.chunk, filter, keys, slice);
         } catch (RuntimeException error) {
-            LOGGER.warn("读取脏容器失败，改为整区块重扫: {}", state.chunk, error);
+            op.restoreKeys();
             endDirtyOp(op);
+            deferScanRetry(state, "读取脏容器失败，保留变更并按退避重试", error);
             state.scanWanted = true;
             syncState(state);
             return;
@@ -720,6 +833,7 @@ public final class AreaScanService implements AutoCloseable {
         }
         if (read.truncated()) {
             // The selected read cannot prove it saw every change; a full chunk read can.
+            op.restoreKeys();
             endDirtyOp(op);
             state.scanWanted = true;
             syncState(state);
@@ -743,6 +857,7 @@ public final class AreaScanService implements AutoCloseable {
         if (missing) {
             // A just-created/replaced source was not visible to the selected read: only a
             // full chunk read can distinguish "new" from "already gone".
+            op.restoreKeys();
             endDirtyOp(op);
             state.scanWanted = true;
             syncState(state);
@@ -752,6 +867,7 @@ public final class AreaScanService implements AutoCloseable {
         op.phase = DirtyPhase.APPLY;
         op.waits = op.tokens.size();
         if (op.waits == 0) {
+            op.restoreKeys();
             endDirtyOp(op);
             state.scanWanted = true;
             syncState(state);
@@ -788,6 +904,7 @@ public final class AreaScanService implements AutoCloseable {
                         op.waits--;
                         if (error != null || !Boolean.TRUE.equals(success)) {
                             op.failures++;
+                            op.rememberFailure(error);
                         } else {
                             op.applied = true;
                         }
@@ -816,8 +933,13 @@ public final class AreaScanService implements AutoCloseable {
         if (state.dirty != op) {
             return;
         }
+        boolean storageFailure = op.failures > 0;
+        if (storageFailure) {
+            op.restoreKeys();
+        }
         endDirtyOp(op);
-        if (op.failures > 0) {
+        if (storageFailure) {
+            deferScanRetry(state, "脏容器更新提交失败，保留变更并按退避重试", op.firstFailure);
             state.scanWanted = true;
         } else if (op.applied) {
             broadcast(projectsForChunk(state.chunk));
@@ -834,6 +956,8 @@ public final class AreaScanService implements AutoCloseable {
             return;
         }
         state.sequence++;
+        state.scanRetryAtNanos = 0;
+        state.dirtyRetryAtNanos = 0;
         state.changed.clear();
         state.removed.clear();
         queueStale(state, projectsForChunk(state.chunk));
@@ -866,6 +990,10 @@ public final class AreaScanService implements AutoCloseable {
         scanQueued.remove(chunk);
         ChunkState state = chunks.get(chunk);
         if (state == null || !state.scanWanted || state.scan != null) {
+            return;
+        }
+        if (!retryDue(state.scanRetryAtNanos, clock.getAsLong())) {
+            // Backoff gated: resumeDueChunkRetries re-queues the scan after the deadline.
             return;
         }
         if (!loadedChunks.contains(chunk)) {
@@ -904,6 +1032,7 @@ public final class AreaScanService implements AutoCloseable {
                             op.waits--;
                             if (error != null) {
                                 op.beginFailures++;
+                                op.rememberFailure(error);
                             } else if (token.isEmpty()) {
                                 op.missingAreas++;
                             } else {
@@ -934,7 +1063,14 @@ public final class AreaScanService implements AutoCloseable {
             op.finished = true;
             activeScan = null;
             state.scan = null;
-            state.scanWanted = op.beginFailures > 0 || state.scanRequestSequence != op.requestSequence;
+            boolean requestedAgain = state.scanRequestSequence != op.requestSequence;
+            boolean storageFailure = op.beginFailures > 0;
+            if (storageFailure && !requestedAgain) {
+                deferScanRetry(state, "区块扫描令牌获取失败，保留旧观测并按退避重试", op.firstFailure);
+            } else {
+                state.scanRetryAtNanos = 0;
+            }
+            state.scanWanted = storageFailure || requestedAgain;
             captureWatermark(state, projectsForChunk(state.chunk));
             syncState(state);
             return;
@@ -976,7 +1112,7 @@ public final class AreaScanService implements AutoCloseable {
         try {
             result = source.scanChunk(state.chunk, filter, op.cursor, slice);
         } catch (RuntimeException error) {
-            LOGGER.warn("区块扫描失败，保留旧观测并稍后重试: {}", state.chunk, error);
+            deferScanRetry(state, "区块扫描失败，保留旧观测并按退避重试", error);
             cancelScan(op, true);
             return;
         }
@@ -1038,6 +1174,7 @@ public final class AreaScanService implements AutoCloseable {
                         op.waits--;
                         if (error != null || !Boolean.TRUE.equals(success)) {
                             op.failures++;
+                            op.rememberFailure(error);
                         } else {
                             op.applied = true;
                         }
@@ -1060,10 +1197,17 @@ public final class AreaScanService implements AutoCloseable {
         activeScan = null;
         state.scan = null;
         boolean requestedAgain = state.scanRequestSequence != op.requestSequence;
-        boolean requiresRescan = requestedAgain || op.failures > 0 || op.errors
+        boolean storageFailure = op.failures > 0 || op.errors;
+        boolean requiresRescan = requestedAgain || storageFailure
                 || state.sequence != op.sequence || !state.changed.isEmpty() || !state.removed.isEmpty();
         if (requiresRescan) {
             op.restoreCapturedKeys();
+            if (storageFailure && requestedAgain) {
+                // An explicit refresh keeps its immediate follow-up attempt, as before.
+                state.scanRetryAtNanos = 0;
+            } else if (storageFailure) {
+                deferScanRetry(state, "区块扫描提交失败，保留旧观测并按退避重试", op.firstFailure);
+            }
             state.scanWanted = loadedChunks.contains(state.chunk);
             enqueueDirty(state);
         } else {
@@ -1546,7 +1690,8 @@ public final class AreaScanService implements AutoCloseable {
             return;
         }
         ensureReason(state, projects);
-        if (state.scanWanted && state.scan == null && !scanQueued.contains(state.chunk)) {
+        if (state.scanWanted && state.scan == null && !scanQueued.contains(state.chunk)
+                && retryDue(state.scanRetryAtNanos, clock.getAsLong())) {
             scanQueue.add(state.chunk);
             scanQueued.add(state.chunk);
         }
@@ -1558,6 +1703,8 @@ public final class AreaScanService implements AutoCloseable {
         }
         if (!catalog.areasCovering(state.chunk).isEmpty()) {
             state.scanWanted = true;
+            // A real event (load, area change, explicit rescan) may retry immediately.
+            state.scanRetryAtNanos = 0;
             state.scanRequestSequence++;
             if (state.scan == null && !scanQueued.contains(state.chunk)) {
                 scanQueue.add(state.chunk);
@@ -1694,6 +1841,10 @@ public final class AreaScanService implements AutoCloseable {
         private final Set<ContainerKey> changed = new LinkedHashSet<>();
         private final Set<ContainerKey> removed = new LinkedHashSet<>();
         private boolean scanWanted;
+        /** Automatic retry deadlines after scan/dirty storage or source failures (0 = none). */
+        private long scanRetryAtNanos;
+        private long dirtyRetryAtNanos;
+        private final FailureLog failures = new FailureLog();
         /** Bumped per accepted scan request; an op only clears requests it captured. */
         private long scanRequestSequence;
         private int stalePending;
@@ -1721,6 +1872,7 @@ public final class AreaScanService implements AutoCloseable {
         private boolean errors;
         private boolean finished;
         private boolean applied;
+        private Throwable firstFailure;
         private ScanPhase phase = ScanPhase.BEGINS;
         private long sequence;
         private final long requestSequence;
@@ -1742,6 +1894,12 @@ public final class AreaScanService implements AutoCloseable {
             state.changed.addAll(capturedChanged);
             state.removed.addAll(capturedRemoved);
         }
+
+        private void rememberFailure(Throwable failure) {
+            if (firstFailure == null) {
+                firstFailure = failure;
+            }
+        }
     }
 
     private final class DirtyOp {
@@ -1756,11 +1914,27 @@ public final class AreaScanService implements AutoCloseable {
         private boolean applied;
         private boolean needsFullScan;
         private boolean finished;
+        private Throwable firstFailure;
 
         private DirtyOp(ChunkState state, Set<ContainerKey> changed, Set<ContainerKey> removed) {
             this.state = state;
             this.changed = Set.copyOf(changed);
             this.removed = Set.copyOf(removed);
+        }
+
+        /**
+         * Restores the captured source keys so an escalated full read or a later retry still
+         * sees them. A successful full read captures and clears them again.
+         */
+        private void restoreKeys() {
+            state.changed.addAll(changed);
+            state.removed.addAll(removed);
+        }
+
+        private void rememberFailure(Throwable failure) {
+            if (firstFailure == null) {
+                firstFailure = failure;
+            }
         }
     }
 
@@ -1784,6 +1958,28 @@ public final class AreaScanService implements AutoCloseable {
         private void consume(int usedContainers, int usedSlots) {
             containers = Math.max(0, containers - Math.max(0, usedContainers));
             slots = Math.max(0, slots - Math.max(0, usedSlots));
+        }
+    }
+
+    /**
+     * Fixed-memory, monotonic-clock rate limit for repeated failure logs. Automatic retries
+     * are already time-gated, so this only prevents a long outage from flooding the log.
+     */
+    private static final class FailureLog {
+        private boolean logged;
+        private long lastLogNanos;
+
+        private boolean shouldLog(long now) {
+            if (!logged) {
+                return true;
+            }
+            long elapsed = now - lastLogNanos;
+            return elapsed < 0 || elapsed >= FAILURE_LOG_NANOS;
+        }
+
+        private void markLogged(long now) {
+            logged = true;
+            lastLogNanos = now;
         }
     }
 }
