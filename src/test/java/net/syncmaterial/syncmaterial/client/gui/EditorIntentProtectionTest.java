@@ -3,7 +3,6 @@ package net.syncmaterial.syncmaterial.client.gui;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -19,7 +18,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -214,7 +212,7 @@ class EditorIntentProtectionTest {
         assertEquals(areaConfigWrites(), writesBefore, "失效载荷必须先 discard，不得 flush 发出");
         assertEquals(EditorSaveTracker.State.UNCONFIRMED, tracker.state(),
                 "被丢弃的载荷标记未确认，不伪装已保存");
-        assertNull(field(editor, "pendingCoordinateServerId"), "失效丢弃后不得继续保护旧坐标");
+        assertFalse(sessionOf(editor).hasPendingTargets(), "失效丢弃后不得继续保护旧坐标");
     }
 
     @Test
@@ -235,7 +233,7 @@ class EditorIntentProtectionTest {
         editor.applyProjectViewConfiguration("LIST", List.of(area(1, "区域A", 500, 0, 0, 510, 10, 10)));
         assertEquals(500, selectionOf(editor).getSubRegionBox("区域A").getPos1().getX(),
                 "SAVED 后权威值必须生效");
-        assertNull(field(editor, "pendingCoordinateServerId"), "正常完成后必须清空目标字段");
+        assertFalse(sessionOf(editor).hasPendingTargets(), "正常完成后必须清空目标字段");
     }
 
     @Test
@@ -335,7 +333,13 @@ class EditorIntentProtectionTest {
     }
 
     private void setPendingTarget(GuiStagingAreaEditorNormal editor, int serverId) {
-        setField(editor, "pendingCoordinateServerId", serverId);
+        session.openProject("project", InterestKind.AREA_CONFIG.bit());
+        sessionOf(editor).registerPending(serverId, trackerOf(editor).version(),
+                ProjectViewEditorSupport.captureFence(PROJECT));
+    }
+
+    private AreaEditSession sessionOf(GuiStagingAreaEditorNormal editor) {
+        return editor.editSession();
     }
 
     private boolean booleanField(Object target, String name) {

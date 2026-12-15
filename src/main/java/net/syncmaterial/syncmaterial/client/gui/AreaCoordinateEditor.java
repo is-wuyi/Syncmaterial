@@ -28,31 +28,23 @@ final class AreaCoordinateEditor {
         FIXED_BOX
     }
 
-    @FunctionalInterface
-    interface PendingTargetListener {
-        void onChange(@Nullable Integer serverId);
-    }
-
     private final AreaSelection selection;
     @Nullable private final String schematicId;
     private final Supplier<Box> boxSupplier;
     private final TargetMode targetMode;
     private final UpdateDebouncer debouncer;
-    private final EditorSaveTracker saveTracker;
-    private final PendingTargetListener pendingTargetListener;
-    @Nullable private Integer pendingCoordinateServerId;
+    private final AreaEditSession session;
+    @Nullable private Integer debounceTarget;
 
     AreaCoordinateEditor(AreaSelection selection, @Nullable String schematicId,
             Supplier<Box> boxSupplier, TargetMode targetMode,
-            UpdateDebouncer debouncer, EditorSaveTracker saveTracker,
-            PendingTargetListener pendingTargetListener) {
+            UpdateDebouncer debouncer, AreaEditSession session) {
         this.selection = selection;
         this.schematicId = schematicId;
         this.boxSupplier = boxSupplier;
         this.targetMode = targetMode;
         this.debouncer = debouncer;
-        this.saveTracker = saveTracker;
-        this.pendingTargetListener = pendingTargetListener;
+        this.session = session;
     }
 
     static AreaData toAreaData(String name, BlockPos pos1, BlockPos pos2) {
@@ -100,8 +92,9 @@ final class AreaCoordinateEditor {
 
         flush();
         AreaData payload = toAreaData(box.getName(), box.getPos1(), box.getPos2());
-        setPendingTarget(serverId);
-        write("UPDATE", serverId, Optional.of(payload));
+        ProjectViewScope scope = ProjectViewScope.project(this.schematicId);
+        long version = this.session.edit(serverId, ProjectViewEditorSupport.captureFence(scope));
+        writePrepared(scope, serverId, "UPDATE", payload, this.schematicId, version);
     }
 
     /** Capture an immutable target/payload/version triple for debounced autosave. */
@@ -112,17 +105,24 @@ final class AreaCoordinateEditor {
         Integer serverId = this.selection.getServerId(box.getName());
         if (serverId == null) return;
 
-        long version = this.saveTracker.edit();
         ProjectViewScope scope = ProjectViewScope.project(this.schematicId);
         ProjectViewEditorSupport.EditFence fence = ProjectViewEditorSupport.captureFence(scope);
         AreaData payload = toAreaData(box.getName(), box.getPos1(), box.getPos2());
         int targetId = serverId;
         String projectId = this.schematicId;
-        setPendingTarget(targetId);
-        this.debouncer.schedule(() -> writePrepared(scope, targetId, "UPDATE", payload,
-                        projectId, version),
-                ProjectViewEditorSupport.intentValidity(fence, version, this.saveTracker),
-                this::clearPendingTarget);
+        long version = this.session.edit(targetId, fence);
+        this.debounceTarget = targetId;
+        java.util.function.BooleanSupplier validity =
+                ProjectViewEditorSupport.intentValidity(fence, version, this.session.tracker());
+        this.debouncer.schedule(() -> {
+                    this.debounceTarget = null;
+                    writePrepared(scope, targetId, "UPDATE", payload, projectId, version);
+                },
+                () -> this.session.isRegistered(targetId, version) && validity.getAsBoolean(),
+                () -> {
+                    this.debounceTarget = null;
+                    this.session.discard(targetId, version);
+                });
     }
 
     /** Shared immediate writer for coordinate and other area actions. */
@@ -130,7 +130,7 @@ final class AreaCoordinateEditor {
         ProjectViewScope scope = ProjectViewScope.project(this.schematicId);
         return ProjectViewEditorSupport.write(scope, areaId, action, data,
                 new StagingAreaConfigC2SPacket(this.schematicId, action, legacyAreaId(areaId), data),
-                this.saveTracker);
+                this.session.tracker());
     }
 
     private void writePrepared(ProjectViewScope scope, int areaId, String action,
@@ -138,42 +138,34 @@ final class AreaCoordinateEditor {
         Optional<AreaData> data = Optional.of(payload);
         ProjectViewEditorSupport.writePrepared(scope, areaId, action, data,
                 new StagingAreaConfigC2SPacket(projectId, action, legacyAreaId(areaId), data),
-                this.saveTracker, version);
+                this.session.tracker(), version);
     }
 
     void tick() {
         this.debouncer.tick();
-        clearProtectionIfSettled();
+        this.session.reconcile();
     }
 
     void flush() {
         this.debouncer.flushNow();
     }
 
-    void discard() {
-        this.debouncer.discard();
-        // Also clears when there was no queued callback (for example, an immediate write).
-        clearPendingTarget();
-    }
-
-    void clearProtectionIfSettled() {
-        EditorSaveTracker.State state = this.saveTracker.state();
-        if (state == EditorSaveTracker.State.IDLE || state == EditorSaveTracker.State.SAVED) {
-            clearPendingTarget();
+    void discardTarget(int areaId) {
+        this.session.discardTarget(areaId);
+        if (this.debounceTarget != null && this.debounceTarget != areaId) {
+            flush();
+        } else {
+            this.debouncer.discard();
         }
+        this.debounceTarget = null;
     }
 
-    @Nullable Integer pendingCoordinateServerId() {
-        return this.pendingCoordinateServerId;
+    void reconcileProtection() {
+        this.session.reconcile();
     }
 
-    private void setPendingTarget(@Nullable Integer serverId) {
-        this.pendingCoordinateServerId = serverId;
-        this.pendingTargetListener.onChange(serverId);
-    }
-
-    private void clearPendingTarget() {
-        setPendingTarget(null);
+    AreaEditSession session() {
+        return this.session;
     }
 
     @Nullable

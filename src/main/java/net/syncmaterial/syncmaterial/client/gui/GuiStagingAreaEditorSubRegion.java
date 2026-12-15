@@ -50,20 +50,33 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
      */
     protected final UpdateDebouncer coordinateDebouncer =
             new UpdateDebouncer(AreaCoordinateEditor.COORD_QUIET_TICKS);
-    private final EditorSaveTracker saveTracker = new EditorSaveTracker();
+    private EditorSaveTracker saveTracker = new EditorSaveTracker();
     @Nullable private AreaCoordinateEditor coordinateEditor;
+    @Nullable private AreaEditSession editSession;
+    private boolean ownsEditSession;
 
     private AreaCoordinateEditor coordinates() {
         if (this.coordinateEditor == null) {
             this.coordinateEditor = new AreaCoordinateEditor(this.selection, this.schematicId,
                     () -> this.box, AreaCoordinateEditor.TargetMode.FIXED_BOX,
-                    this.coordinateDebouncer, this.saveTracker, target -> { });
+                    this.coordinateDebouncer, editSession());
         }
         return this.coordinateEditor;
     }
 
+    AreaEditSession editSession() {
+        if (this.editSession == null) {
+            AreaEditSession shared = AreaEditSession.shared(this.selection, this.schematicId);
+            this.ownsEditSession = shared == null;
+            this.editSession = shared != null ? shared
+                    : AreaEditSession.parent(this.selection, this.schematicId, this.saveTracker);
+            this.saveTracker = this.editSession.tracker();
+        }
+        return this.editSession;
+    }
+
     public EditorSaveTracker.State getSaveState() {
-        return saveTracker.state();
+        return editSession().tracker().state();
     }
 
     public GuiStagingAreaEditorSubRegion(AreaSelection selection, Box box, @Nullable String selectionId)
@@ -76,6 +89,11 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
         this.selection = selection;
         this.schematicId = schematicId;
         this.box = box;
+        AreaEditSession shared = AreaEditSession.shared(selection, schematicId);
+        this.ownsEditSession = shared == null;
+        this.editSession = shared != null ? shared
+                : AreaEditSession.parent(selection, schematicId, this.saveTracker);
+        this.saveTracker = this.editSession.tracker();
         this.useTitleHierarchy = false;
         this.title = StringUtils.translate("litematica.gui.title.area_editor_sub_region");
     }
@@ -285,6 +303,9 @@ public class GuiStagingAreaEditorSubRegion extends GuiBase
     public void closeGui(boolean showParent) {
         // 正常退出固定顺序：先补发未发出的编辑意图，再释放 editor 兴趣
         this.coordinates().flush();
+        if (this.ownsEditSession) {
+            this.editSession().close(this.selection, this.schematicId);
+        }
         if (this.schematicId != null && !this.schematicId.isEmpty()) {
             net.syncmaterial.syncmaterial.client.ProjectViewClient.current().ifPresent(session ->
                     session.setEditor(this.schematicId, false));

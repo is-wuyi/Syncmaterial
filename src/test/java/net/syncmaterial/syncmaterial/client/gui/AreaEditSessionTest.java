@@ -1,0 +1,236 @@
+package net.syncmaterial.syncmaterial.client.gui;
+
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.syncmaterial.syncmaterial.client.ProjectViewClient;
+import net.syncmaterial.syncmaterial.core.AreaBounds;
+import net.syncmaterial.syncmaterial.core.AreaDefinition;
+import net.syncmaterial.syncmaterial.core.AreaKind;
+import net.syncmaterial.syncmaterial.core.InterestKind;
+import net.syncmaterial.syncmaterial.network.ClientProtocolState;
+import net.syncmaterial.syncmaterial.network.ProtocolVersion;
+import net.syncmaterial.syncmaterial.selection.AreaSelection;
+import net.syncmaterial.syncmaterial.selection.Box;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+
+import fi.dy.masa.litematica.util.PositionUtils.Corner;
+import fi.dy.masa.malilib.util.position.PositionUtils.CoordinateType;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+
+/** Parent/child editors must protect the same AreaSelection working copy. */
+class AreaEditSessionTest {
+    private final Object connection = new Object();
+    private final List<CustomPacketPayload> sent = new ArrayList<>();
+    private final AtomicLong requestIds = new AtomicLong(1);
+    private ProjectViewClient session;
+    private MockedStatic<ProjectViewClient> current;
+
+    @BeforeEach
+    void setUp() {
+        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.resetForTesting();
+        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.join(new Object());
+        session = new ProjectViewClient(connection, 1, sent::add, requestIds::getAndIncrement, () -> true);
+        current = mockStatic(ProjectViewClient.class);
+        current.when(ProjectViewClient::current).thenReturn(Optional.of(session));
+        ClientProtocolState.onHandshakeResponse(ProtocolVersion.CURRENT, "test", true);
+        session.openProject("project", InterestKind.AREA_CONFIG.bit());
+    }
+
+    @AfterEach
+    void tearDown() {
+        EditorResponseRouter.clear();
+        current.close();
+        ClientProtocolState.reset();
+        net.syncmaterial.syncmaterial.client.session.ClientSessionManager.resetForTesting();
+    }
+
+    @Test
+    void childEditSurvivesParentReplayUntilItsOwnAck() {
+        AreaSelection selection = selectionWithAreas();
+        Box sharedBox = selection.getSubRegionBox("区域A");
+        GuiStagingAreaEditorNormal parent = mock(GuiStagingAreaEditorNormal.class, CALLS_REAL_METHODS);
+        setField(parent, "selection", selection);
+        setField(parent, "schematicId", "project");
+        setField(parent, "saveTracker", new EditorSaveTracker());
+        setField(parent, "coordinateDebouncer", new UpdateDebouncer(10));
+        setField(parent, "areaWorlds", new java.util.HashMap<String, String>());
+        parent.editSession();
+        GuiStagingAreaEditorSubRegion child = mock(GuiStagingAreaEditorSubRegion.class, CALLS_REAL_METHODS);
+        setField(child, "selection", selection);
+        setField(child, "box", sharedBox);
+        setField(child, "schematicId", "project");
+        setField(child, "saveTracker", new EditorSaveTracker());
+        setField(child, "coordinateDebouncer", new UpdateDebouncer(10));
+        child.editSession();
+        doNothing().when(parent).initGui();
+
+        child.updatePosition("40", Corner.CORNER_1, CoordinateType.X);
+        child.scheduleCoordinateUpdate(Corner.CORNER_1);
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+
+        assertEquals(40, sharedBox.getPos1().getX(), "父回放不得覆盖子编辑器尚未落定的共享 Box");
+        assertEquals(200, selection.getSubRegionBox("区域B").getPos1().getX(),
+                "未编辑的多区域目标仍须及时接受权威更新");
+        assertSame(field(parent, "saveTracker"), field(child, "saveTracker"),
+                "父子必须使用同一个 ACK/自动保存 tracker");
+
+        UpdateDebouncer debouncer = (UpdateDebouncer) field(child, "coordinateDebouncer");
+        EditorSaveTracker tracker = (EditorSaveTracker) field(child, "saveTracker");
+        debouncer.flushNow();
+        parent.applyProjectViewConfiguration("LIST", List.of(area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertEquals(40, sharedBox.getPos1().getX(), "SAVING 窗口同样受父级共享会话保护");
+
+        tracker.complete(tracker.requestId(), true);
+        parent.applyProjectViewConfiguration("LIST", List.of(area(1, "区域A", 500), area(2, "区域B", 200)));
+        assertEquals(500, sharedBox.getPos1().getX(), "该目标自己的 ACK 落定后才释放并应用权威值");
+    }
+
+    @Test
+    void multipleChildTargetsReleaseIndependently() {
+        AreaSelection selection = selectionWithAreas();
+        Box boxA = selection.getSubRegionBox("区域A");
+        Box boxB = selection.getSubRegionBox("区域B");
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        GuiStagingAreaEditorSubRegion childA = newChild(selection, boxA);
+        GuiStagingAreaEditorSubRegion childB = newChild(selection, boxB);
+        AreaEditSession shared = parent.editSession();
+        doNothing().when(parent).initGui();
+
+        childA.updatePosition("40", Corner.CORNER_1, CoordinateType.X);
+        childA.scheduleCoordinateUpdate(Corner.CORNER_1);
+        childB.updatePosition("60", Corner.CORNER_1, CoordinateType.X);
+        childB.scheduleCoordinateUpdate(Corner.CORNER_1);
+        assertSame(childA.editSession(), childB.editSession());
+        assertTrue(shared.protects(1));
+        assertTrue(shared.protects(2));
+
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertEquals(40, boxA.getPos1().getX(), "多目标 pending 不得只保留最后一个区域");
+        assertEquals(60, boxB.getPos1().getX());
+
+        ((UpdateDebouncer) field(childA, "coordinateDebouncer")).flushNow();
+        assertFalse(shared.protects(1), "被新版本取代的 A 载荷失效后只释放 A");
+        assertTrue(shared.protects(2), "A 失效不得误清 B 的保护");
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertEquals(100, boxA.getPos1().getX());
+        assertEquals(60, boxB.getPos1().getX());
+
+        EditorSaveTracker tracker = shared.tracker();
+        ((UpdateDebouncer) field(childB, "coordinateDebouncer")).flushNow();
+        tracker.complete(tracker.requestId(), true);
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 500)));
+        assertEquals(500, boxB.getPos1().getX());
+        assertFalse(shared.hasPendingTargets());
+    }
+
+    @Test
+    void closingParentSessionReleasesAndUnregistersSharedState() {
+        AreaSelection selection = selectionWithAreas();
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        GuiStagingAreaEditorSubRegion child = newChild(selection, selection.getSubRegionBox("区域A"));
+        child.scheduleCoordinateUpdate(Corner.CORNER_1);
+        AreaEditSession shared = parent.editSession();
+
+        assertSame(shared, child.editSession());
+        assertFalse((boolean) field(child, "ownsEditSession"),
+                "子编辑器 Back 不能拥有或销毁父会话");
+        assertTrue(shared.hasPendingTargets());
+        shared.close(selection, "project");
+
+        assertFalse(shared.hasPendingTargets(), "父关闭必须释放全部区域保护");
+        assertNull(AreaEditSession.shared(selection, "project"),
+                "关闭后新子编辑器不得再捡到旧会话");
+    }
+
+    private static GuiStagingAreaEditorNormal newParent(AreaSelection selection) {
+        GuiStagingAreaEditorNormal parent = mock(GuiStagingAreaEditorNormal.class, CALLS_REAL_METHODS);
+        setField(parent, "selection", selection);
+        setField(parent, "schematicId", "project");
+        setField(parent, "saveTracker", new EditorSaveTracker());
+        setField(parent, "coordinateDebouncer", new UpdateDebouncer(10));
+        setField(parent, "areaWorlds", new java.util.HashMap<String, String>());
+        parent.editSession();
+        return parent;
+    }
+
+    private static GuiStagingAreaEditorSubRegion newChild(AreaSelection selection, Box box) {
+        GuiStagingAreaEditorSubRegion child = mock(GuiStagingAreaEditorSubRegion.class, CALLS_REAL_METHODS);
+        setField(child, "selection", selection);
+        setField(child, "box", box);
+        setField(child, "schematicId", "project");
+        setField(child, "saveTracker", new EditorSaveTracker());
+        setField(child, "coordinateDebouncer", new UpdateDebouncer(10));
+        child.editSession();
+        return child;
+    }
+
+    private static AreaSelection selectionWithAreas() {
+        AreaSelection selection = new AreaSelection();
+        selection.addSubRegionBox(new Box(new BlockPos(0, 0, 0), new BlockPos(1, 1, 1), "区域A"), true);
+        selection.setServerId("区域A", 1);
+        selection.addSubRegionBox(new Box(new BlockPos(20, 0, 0), new BlockPos(21, 1, 1), "区域B"), true);
+        selection.setServerId("区域B", 2);
+        selection.setSelectedSubRegionBox("区域A");
+        return selection;
+    }
+
+    private static AreaDefinition area(int id, String name, int x) {
+        return new AreaDefinition(id, "project", AreaKind.STAGING_AREA, name,
+                "minecraft:overworld", new AreaBounds(x, 0, 0, x + 10, 10, 10), id + 10, 0);
+    }
+
+    private static Object field(Object target, String name) {
+        Class<?> type = target.getClass();
+        while (type != null) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(target);
+            } catch (NoSuchFieldException ignored) {
+                type = type.getSuperclass();
+            } catch (IllegalAccessException failure) {
+                throw new AssertionError(failure);
+            }
+        }
+        throw new AssertionError("missing field " + name);
+    }
+
+    private static void setField(Object target, String name, Object value) {
+        Class<?> type = target.getClass();
+        while (type != null) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                field.set(target, value);
+                return;
+            } catch (NoSuchFieldException ignored) {
+                type = type.getSuperclass();
+            } catch (IllegalAccessException failure) {
+                throw new AssertionError(failure);
+            }
+        }
+        throw new AssertionError("missing field " + name);
+    }
+}

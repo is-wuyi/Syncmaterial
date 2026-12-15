@@ -84,11 +84,10 @@ public class GuiStagingAreaEditorNormal extends GuiBase
     protected UpdateDebouncer coordinateDebouncer = new UpdateDebouncer(COORD_QUIET_TICKS);
     private EditorSaveTracker saveTracker = new EditorSaveTracker();
     @Nullable private AreaCoordinateEditor coordinateEditor;
-    /** 坐标意图目标：失效丢弃时清空，正常意图进入 SAVED/IDLE 后清空。 */
-    @Nullable private Integer pendingCoordinateServerId;
+    @Nullable private AreaEditSession editSession;
 
     public EditorSaveTracker.State getSaveState() {
-        return saveTracker.state();
+        return editSession().tracker().state();
     }
 
     /** 10 tick ≈ 0.5 秒：停手半秒即生效，手感上仍是"改完就生效" */
@@ -98,10 +97,17 @@ public class GuiStagingAreaEditorNormal extends GuiBase
         if (this.coordinateEditor == null) {
             this.coordinateEditor = new AreaCoordinateEditor(this.selection, this.schematicId,
                     this::getBox, AreaCoordinateEditor.TargetMode.SELECTED_WITH_ORIGIN,
-                    this.coordinateDebouncer, this.saveTracker,
-                    target -> this.pendingCoordinateServerId = target);
+                    this.coordinateDebouncer, editSession());
         }
         return this.coordinateEditor;
+    }
+
+    AreaEditSession editSession() {
+        if (this.editSession == null) {
+            this.editSession = AreaEditSession.parent(this.selection, this.schematicId, this.saveTracker);
+            this.saveTracker = this.editSession.tracker();
+        }
+        return this.editSession;
     }
 
     // 双列表
@@ -161,6 +167,8 @@ public class GuiStagingAreaEditorNormal extends GuiBase
         this.selectionId = selectionId;
         this.schematicId = schematicId;
         this.needsServerLoad = schematicId != null && !schematicId.isEmpty();
+        this.editSession = AreaEditSession.parent(selection, schematicId, this.saveTracker);
+        this.saveTracker = this.editSession.tracker();
         this.useTitleHierarchy = false;
         this.title = StringUtils.translate("syncmaterial.gui.title.area_editor_normal");
     }
@@ -187,13 +195,14 @@ public class GuiStagingAreaEditorNormal extends GuiBase
 
             // 被删目标的待发 UPDATE 必须先丢弃，不能与 DELETE 竞争；
             // 其他目标的待发输入先补发，避免静默期输入被静默丢掉
-            if (this.pendingCoordinateServerId != null && !this.pendingCoordinateServerId.equals(serverId))
+            if (this.editSession().hasPendingTargets()
+                    && (serverId == null || !this.editSession().protects(serverId)))
             {
                 this.coordinates().flush();
             }
             else
             {
-                this.coordinates().discard();
+                this.coordinates().discardTarget(serverId == null ? -1 : serverId);
             }
 
             this.selection.removeSubRegionBox(name);
@@ -397,8 +406,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
         this.coordinates().tick();
         // 推迟的列表刷新：等未落定意图结束（SAVED/IDLE）再重建，避免覆盖正在输入的文本框
         if (this.needsListRefresh
-                && (saveTracker.state() == EditorSaveTracker.State.IDLE
-                    || saveTracker.state() == EditorSaveTracker.State.SAVED)) {
+                && !this.editSession().hasPendingTargets()) {
             this.needsListRefresh = false;
             this.refreshStagingList();
         }
@@ -409,6 +417,7 @@ public class GuiStagingAreaEditorNormal extends GuiBase
         // 正常退出固定顺序：先补发未发出的编辑意图，再释放 editor 兴趣与工作副本预览。
         // 子区域页/准星选区等临时转场不经过 closeGui，工作副本与兴趣得以保留。
         this.coordinates().flush();
+        this.editSession().close(this.selection, this.schematicId);
         if (this.schematicId != null && !this.schematicId.isEmpty()) {
             net.syncmaterial.syncmaterial.client.ProjectViewClient.current().ifPresent(session ->
                     session.setEditor(this.schematicId, false));
@@ -1042,18 +1051,14 @@ public class GuiStagingAreaEditorNormal extends GuiBase
 
         // 协议 5 下首个权威 LIST 即完成初始装载（旧路径由 onServerResponse 复位该标记）
         this.loadingFromServer = false;
-        this.coordinates().clearProtectionIfSettled();
-        boolean protecting = switch (saveTracker.state()) {
-            case IDLE, SAVED -> false;
-            default -> true;
-        };
+        this.coordinates().reconcileProtection();
+        boolean protecting = this.editSession().hasPendingTargets();
         boolean changed = false;
         java.util.Set<String> serverNames = new java.util.HashSet<>();
         for (var area : definitions) {
             serverNames.add(area.name());
             this.areaWorlds.put(area.name(), area.world());
-            if (protecting && this.pendingCoordinateServerId != null
-                    && this.pendingCoordinateServerId == area.id()) {
+            if (protecting && this.editSession().protects(area.id())) {
                 // 正在编辑（或刚提交未确认/失败）的目标保留本地值，等待协调
                 continue;
             }

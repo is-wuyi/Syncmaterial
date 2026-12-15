@@ -33,7 +33,6 @@ import fi.dy.masa.malilib.util.position.PositionUtils.CoordinateType;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
@@ -75,7 +74,7 @@ class AreaCoordinateEditorTest {
         session.openProject("project", InterestKind.AREA_CONFIG.bit());
         Fixture fixture = fixture(kind, 5);
         fixture.schedule();
-        assertEquals(5, fixture.pendingTarget());
+        assertTrue(fixture.session().protects(5));
         int writesBefore = updates().size();
 
         switchToOtherProject();
@@ -83,7 +82,7 @@ class AreaCoordinateEditorTest {
 
         assertEquals(writesBefore, updates().size(), "失效围栏必须先丢弃，不能 flush 到新旧项目");
         assertEquals(EditorSaveTracker.State.UNCONFIRMED, fixture.tracker.state());
-        assertNull(fixture.pendingTarget(), "两种编辑器都必须清掉失效意图的保护目标");
+        assertFalse(fixture.session().hasPendingTargets(), "两种编辑器都必须清掉失效意图的保护目标");
         assertFalse(fixture.debouncer.hasPending());
     }
 
@@ -104,7 +103,7 @@ class AreaCoordinateEditorTest {
         assertEquals(writesBefore + 1, updates().size(), "静默期满必须自动保存");
         assertEquals(0, updates().getLast().areaData().orElseThrow().x1());
         assertEquals(EditorSaveTracker.State.SAVING, fixture.tracker.state());
-        assertEquals(5, fixture.pendingTarget(), "SAVING 窗口仍须保护目标");
+        assertTrue(fixture.session().protects(5), "SAVING 窗口仍须保护目标");
     }
 
     @ParameterizedTest
@@ -210,8 +209,8 @@ class AreaCoordinateEditorTest {
             return (AreaCoordinateEditor) field(editor, "coordinateEditor");
         }
 
-        Integer pendingTarget() {
-            return controller().pendingCoordinateServerId();
+        AreaEditSession session() {
+            return controller().session();
         }
 
         void schedule() {
