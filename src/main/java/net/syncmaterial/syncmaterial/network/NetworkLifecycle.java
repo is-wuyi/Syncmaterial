@@ -11,12 +11,17 @@ import net.syncmaterial.syncmaterial.SyncMaterial;
 public final class NetworkLifecycle {
     private static final AtomicBoolean REGISTERED = new AtomicBoolean();
     private static NetworkBackend backend;
+    private static NetworkBackend disconnectFallback;
 
     private NetworkLifecycle() {
     }
 
     public static void register(NetworkBackend selected) {
-        register(selected, ServerPlayConnectionEvents.DISCONNECT::register);
+        register(selected, (NetworkBackend) null);
+    }
+
+    public static void register(NetworkBackend selected, NetworkBackend fallback) {
+        register(selected, fallback, ServerPlayConnectionEvents.DISCONNECT::register);
     }
 
     public static void register() {
@@ -24,23 +29,34 @@ public final class NetworkLifecycle {
     }
 
     static void register(java.util.function.Consumer<ServerPlayConnectionEvents.Disconnect> disconnectRegistration) {
-        register(backend, disconnectRegistration);
+        register(backend, disconnectFallback, disconnectRegistration);
     }
 
     static void register(NetworkBackend selected,
+                         java.util.function.Consumer<ServerPlayConnectionEvents.Disconnect> disconnectRegistration) {
+        register(selected, null, disconnectRegistration);
+    }
+
+    static void register(NetworkBackend selected, NetworkBackend fallback,
                          java.util.function.Consumer<ServerPlayConnectionEvents.Disconnect> disconnectRegistration) {
         java.util.Objects.requireNonNull(selected, "Network backend has not been configured");
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
         backend = selected;
+        disconnectFallback = fallback == selected ? null : fallback;
         registerHandshakeReceiver();
         disconnectRegistration.accept((handler, server) -> onPlayerDisconnect(handler.player));
         selected.register();
     }
 
     static void useBackendForTests(NetworkBackend selected) {
+        useBackendForTests(selected, null);
+    }
+
+    static void useBackendForTests(NetworkBackend selected, NetworkBackend fallback) {
         backend = java.util.Objects.requireNonNull(selected);
+        disconnectFallback = fallback == selected ? null : fallback;
     }
 
     private static NetworkBackend selectedBackend() {
@@ -97,7 +113,11 @@ public final class NetworkLifecycle {
         }
 
         Object connection = player.connection;
-        selectedBackend().onPlayerDisconnect(server, player, connection);
+        NetworkBackend selected = selectedBackend();
+        selected.onPlayerDisconnect(server, player, connection);
+        if (disconnectFallback != null && disconnectFallback != selected) {
+            disconnectFallback.onPlayerDisconnect(server, player, connection);
+        }
         ProtocolHandshake.remove(player, connection);
     }
 }
