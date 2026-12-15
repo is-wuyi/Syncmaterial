@@ -49,7 +49,17 @@ public final class ProjectViewEditorSupport {
                     : session.areaConfig(scope, areaId, areaAction, data);
             ProjectViewClient.ViewToken target = session == null ? null : session.viewToken(scope);
             EditorResponseRouter.CompletionListener listener = editSession == null ? null
-                    : (requestId, success) -> editSession.complete(areaId, version, requestId, success);
+                    : new EditorResponseRouter.CompletionListener() {
+                        @Override
+                        public void onComplete(long requestId, boolean success) {
+                            editSession.complete(areaId, version, requestId, success);
+                        }
+
+                        @Override
+                        public void onTimeout(long requestId) {
+                            editSession.timeout(areaId, version, requestId);
+                        }
+                    };
             if (request > 0 && target != null && tracker.sent(version, request)
                     && EditorResponseRouter.register(request, tracker, target, listener)) return request;
             tracker.unconfirmed(version);

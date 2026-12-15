@@ -1020,8 +1020,13 @@ public class GuiStagingAreaEditorNormal extends GuiBase
         this.coordinates().sendCoordinateUpdate(corner);
     }
 
-    private long writeAreaConfig(String action, int areaId, Optional<AreaData> data) {
+    long writeAreaConfig(String action, int areaId, Optional<AreaData> data) {
         return this.coordinates().write(action, areaId, data);
+    }
+
+    /** Widget row rename uses the same parent session as coordinate and child edits. */
+    public void renameArea(int areaId, AreaData data) {
+        writeAreaConfig("RENAME", areaId, Optional.of(data));
     }
 
     private long readAreaConfig(String action) {

@@ -13,6 +13,8 @@ public final class EditorResponseRouter {
     @FunctionalInterface
     public interface CompletionListener {
         void onComplete(long requestId, boolean success);
+
+        default void onTimeout(long requestId) { }
     }
 
     private static final int MAX_PENDING = 256;
@@ -101,7 +103,10 @@ public final class EditorResponseRouter {
         if (noSessionFallback) return false;
         synchronized (lock) {
             Pending entry = pending.remove(requestId);
-            return entry != null && entry.tracker.timeout(requestId);
+            if (entry == null) return false;
+            boolean timedOut = entry.tracker.timeout(requestId);
+            if (entry.listener != null) entry.listener.onTimeout(requestId);
+            return timedOut;
         }
     }
 
@@ -118,6 +123,9 @@ public final class EditorResponseRouter {
                 if (--entry.getValue().ticksRemaining > 0) continue;
                 iterator.remove();
                 entry.getValue().tracker.timeout(entry.getKey());
+                if (entry.getValue().listener != null) {
+                    entry.getValue().listener.onTimeout(entry.getKey());
+                }
             }
         }
     }

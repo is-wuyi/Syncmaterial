@@ -16,11 +16,24 @@ final class AreaEditSession {
     private static final Map<AreaSelection, Registration> REGISTRY = new WeakHashMap<>();
 
     private record Registration(String schematicId, AreaEditSession session) { }
-    private record PendingTarget(long version, ProjectViewEditorSupport.EditFence fence) { }
+    private enum PendingState { INFLIGHT, FAILED, TIMEOUT }
+
+    private static final class PendingTarget {
+        private final long version;
+        private final ProjectViewEditorSupport.EditFence fence;
+        private PendingState state = PendingState.INFLIGHT;
+        private long terminalSequence;
+
+        private PendingTarget(long version, ProjectViewEditorSupport.EditFence fence) {
+            this.version = version;
+            this.fence = fence;
+        }
+    }
 
     private final EditorSaveTracker tracker;
     private final Map<Integer, PendingTarget> pendingTargets = new HashMap<>();
-    private boolean closed;
+    private long completionSequence;
+    private volatile boolean closed;
 
     private AreaEditSession(EditorSaveTracker tracker) {
         this.tracker = tracker;
@@ -54,7 +67,7 @@ final class AreaEditSession {
         return this.tracker;
     }
 
-    private synchronized boolean isClosed() {
+    private boolean isClosed() {
         return this.closed;
     }
 
@@ -75,22 +88,42 @@ final class AreaEditSession {
 
     synchronized boolean isRegistered(int areaId, long version) {
         PendingTarget pending = this.pendingTargets.get(areaId);
-        return !this.closed && pending != null && pending.version() == version;
+        return !this.closed && pending != null && pending.version == version;
     }
 
-    /** Release one actually acknowledged target without disturbing newer or other-area writes. */
+    /** Release successes and earlier terminal failures, never older requests still in flight. */
     synchronized void complete(int areaId, long version, long requestId, boolean success) {
-        if (!success || requestId <= 0) return;
+        if (requestId <= 0) return;
+        long sequence = ++this.completionSequence;
         PendingTarget pending = this.pendingTargets.get(areaId);
-        if (pending != null && pending.version() == version) {
-            this.pendingTargets.remove(areaId);
+        if (success) {
+            if (pending != null && pending.version == version) {
+                this.pendingTargets.remove(areaId);
+            }
+            this.pendingTargets.entrySet().removeIf(entry -> {
+                PendingTarget target = entry.getValue();
+                return target.state != PendingState.INFLIGHT && target.terminalSequence < sequence;
+            });
+        } else if (pending != null && pending.version == version) {
+            pending.state = PendingState.FAILED;
+            pending.terminalSequence = sequence;
+        }
+    }
+
+    /** Router timeout is terminal but not successful; a later success may release it. */
+    synchronized void timeout(int areaId, long version, long requestId) {
+        if (requestId <= 0) return;
+        PendingTarget pending = this.pendingTargets.get(areaId);
+        if (pending != null && pending.version == version) {
+            pending.state = PendingState.TIMEOUT;
+            pending.terminalSequence = ++this.completionSequence;
         }
     }
 
     /** Release exactly the discarded version; a newer edit of the same target stays protected. */
     synchronized void discard(int areaId, long version) {
         PendingTarget pending = this.pendingTargets.get(areaId);
-        if (pending != null && pending.version() == version) {
+        if (pending != null && pending.version == version) {
             this.pendingTargets.remove(areaId);
             this.tracker.unconfirmed(version);
         }
@@ -100,7 +133,7 @@ final class AreaEditSession {
     synchronized void discardTarget(int areaId) {
         PendingTarget removed = this.pendingTargets.remove(areaId);
         if (removed != null) {
-            this.tracker.unconfirmed(removed.version());
+            this.tracker.unconfirmed(removed.version);
         }
     }
 
@@ -142,15 +175,15 @@ final class AreaEditSession {
         }
         this.pendingTargets.entrySet().removeIf(entry -> {
             PendingTarget pending = entry.getValue();
-            if (ProjectViewEditorSupport.isFenceCurrent(pending.fence())) return false;
-            this.tracker.unconfirmed(pending.version());
+            if (ProjectViewEditorSupport.isFenceCurrent(pending.fence)) return false;
+            this.tracker.unconfirmed(pending.version);
             return true;
         });
         EditorSaveTracker.State state = this.tracker.state();
         if (state == EditorSaveTracker.State.IDLE || state == EditorSaveTracker.State.SAVED) {
             long settledVersion = this.tracker.version();
             this.pendingTargets.entrySet().removeIf(
-                    entry -> entry.getValue().version() == settledVersion);
+                    entry -> entry.getValue().version == settledVersion);
         }
     }
 }

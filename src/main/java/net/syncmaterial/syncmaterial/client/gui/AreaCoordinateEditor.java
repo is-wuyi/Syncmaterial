@@ -94,7 +94,7 @@ final class AreaCoordinateEditor {
         AreaData payload = toAreaData(box.getName(), box.getPos1(), box.getPos2());
         ProjectViewScope scope = ProjectViewScope.project(this.schematicId);
         long version = this.session.edit(serverId, ProjectViewEditorSupport.captureFence(scope));
-        writePrepared(scope, serverId, "UPDATE", payload, this.schematicId, version);
+        writePrepared(scope, serverId, "UPDATE", Optional.of(payload), this.schematicId, version);
     }
 
     /** Capture an immutable target/payload/version triple for debounced autosave. */
@@ -116,7 +116,7 @@ final class AreaCoordinateEditor {
                 ProjectViewEditorSupport.intentValidity(fence, version, this.session.tracker());
         this.debouncer.schedule(() -> {
                     this.debounceTarget = null;
-                    writePrepared(scope, targetId, "UPDATE", payload, projectId, version);
+                    writePrepared(scope, targetId, "UPDATE", Optional.of(payload), projectId, version);
                 },
                 () -> this.session.isRegistered(targetId, version) && validity.getAsBoolean(),
                 () -> {
@@ -128,15 +128,13 @@ final class AreaCoordinateEditor {
     /** Shared immediate writer for coordinate and other area actions. */
     long write(String action, int areaId, Optional<AreaData> data) {
         ProjectViewScope scope = ProjectViewScope.project(this.schematicId);
-        return ProjectViewEditorSupport.write(scope, areaId, action, data,
-                new StagingAreaConfigC2SPacket(this.schematicId, action, legacyAreaId(areaId), data),
-                this.session.tracker());
+        long version = this.session.edit(areaId, ProjectViewEditorSupport.captureFence(scope));
+        return writePrepared(scope, areaId, action, data, this.schematicId, version);
     }
 
-    private void writePrepared(ProjectViewScope scope, int areaId, String action,
-            AreaData payload, String projectId, long version) {
-        Optional<AreaData> data = Optional.of(payload);
-        ProjectViewEditorSupport.writePrepared(scope, areaId, action, data,
+    private long writePrepared(ProjectViewScope scope, int areaId, String action,
+            Optional<AreaData> data, String projectId, long version) {
+        return ProjectViewEditorSupport.writePrepared(scope, areaId, action, data,
                 new StagingAreaConfigC2SPacket(projectId, action, legacyAreaId(areaId), data),
                 this.session.tracker(), version, this.session);
     }

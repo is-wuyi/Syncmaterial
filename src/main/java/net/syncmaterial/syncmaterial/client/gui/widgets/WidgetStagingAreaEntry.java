@@ -14,6 +14,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 
 
 import java.util.List;
+import java.util.Optional;
 
 //? if >=26.2 {
 import fi.dy.masa.malilib.render.GuiContext;
@@ -22,9 +23,9 @@ import fi.dy.masa.malilib.render.GuiContext;
 *///?}
 
 import net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorSubRegion;
+import net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorNormal;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaEditorGui;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaEntry;
-import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket.AreaData;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
 import net.syncmaterial.syncmaterial.selection.Box;
@@ -36,9 +37,6 @@ import fi.dy.masa.malilib.gui.button.IButtonActionListener;
 import fi.dy.masa.malilib.gui.widgets.WidgetListEntryBase;
 import fi.dy.masa.malilib.interfaces.IStringConsumerFeedback;
 import fi.dy.masa.malilib.render.RenderUtils;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-
-import java.util.Optional;
 
 public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry>
 {
@@ -46,9 +44,6 @@ public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry
     private final StagingAreaEntry entryData;
     private final boolean isOdd;
     private final int buttonsStartX;
-    private final net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker saveTracker =
-            new net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker();
-
     public WidgetStagingAreaEntry(int x, int y, int width, int height, boolean isOdd,
             StagingAreaEntry entry, int listIndex, AreaSelection selection, WidgetListStagingAreas parent)
     {
@@ -296,12 +291,7 @@ public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry
                     this.entry.x1(), this.entry.y1(), this.entry.z1(),
                     this.entry.x2(), this.entry.y2(), this.entry.z2(),
                     Optional.ofNullable(this.entry.world()));
-            var tracker = new net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker();
-            net.syncmaterial.syncmaterial.client.gui.ProjectViewEditorSupport.write(
-                    net.syncmaterial.syncmaterial.core.ProjectViewScope.project(this.gui.getSchematicId()),
-                    serverId, "RENAME", Optional.of(data),
-                    new StagingAreaConfigC2SPacket(this.gui.getSchematicId(), "RENAME", serverId,
-                            Optional.of(data)), tracker);
+            ((GuiStagingAreaEditorNormal) this.gui).renameArea(serverId, data);
             return true;
         }
     }

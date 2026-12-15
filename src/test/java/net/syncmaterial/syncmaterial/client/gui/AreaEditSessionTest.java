@@ -19,6 +19,7 @@ import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket;
 import net.syncmaterial.syncmaterial.network.ProjectViewPackets;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
+import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
 import net.syncmaterial.syncmaterial.selection.Box;
 import org.junit.jupiter.api.AfterEach;
@@ -205,6 +206,94 @@ class AreaEditSessionTest {
     }
 
     @Test
+    void failedTargetReleasesAfterOtherTargetSuccess() {
+        InflightWrites writes = inflightWrites();
+        assertFalse(EditorResponseRouter.complete(ProjectViewPackets.error(PROJECT,
+                writes.commandA().requestId(), writes.commandA().viewId(), writes.commandA().generation(),
+                ProjectViewAction.AREA_CONFIG, "failed")));
+        assertTrue(writes.shared().protects(1), "最新失败尚未有后续成功时仍保护 A");
+
+        assertTrue(ack(writes.commandB()));
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+
+        assertEquals(100, writes.boxA().getPos1().getX(), "B 成功后释放此前失败的 A");
+        assertEquals(200, writes.boxB().getPos1().getX());
+        assertFalse(writes.shared().hasPendingTargets());
+    }
+
+    @Test
+    void timedOutNewerTargetReleasesAfterOlderTargetSuccess() {
+        InflightWrites writes = inflightWrites();
+        assertTrue(EditorResponseRouter.timeout(writes.commandB().requestId()));
+        assertTrue(writes.shared().protects(2), "B 超时本身不得伪装成功");
+
+        assertFalse(ack(writes.commandA()), "旧 A 成功不改变 B 的最新 tracker 状态");
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+
+        assertEquals(100, writes.boxA().getPos1().getX());
+        assertEquals(200, writes.boxB().getPos1().getX(),
+                "B 先超时、A 后成功时按事件顺序释放，不得比较 version 大小");
+        assertFalse(writes.shared().hasPendingTargets());
+    }
+
+    @Test
+    void addProtectsNewBoxFromStaleListUntilAck() throws Exception {
+        AreaSelection selection = selectionWithAreas();
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        doNothing().when(parent).initGui();
+        Box added = new Box(new BlockPos(30, 0, 0), new BlockPos(31, 1, 1), "新区域");
+        selection.addSubRegionBox(added, true);
+        invokeWrite(parent, "ADD", 0, Optional.of(AreaCoordinateEditor.toAreaData(
+                added.getName(), added.getPos1(), added.getPos2())));
+        assertTrue(parent.editSession().protects(0));
+
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertSame(added, selection.getSubRegionBox("新区域"),
+                "ADD 未 ACK 时全局 pending 窗口必须阻止陈旧 LIST 删除新 Box");
+
+        assertTrue(ack(commandForAction("ADD")));
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200), area(9, "新区域", 300)));
+        assertEquals(300, added.getPos1().getX(), "ADD ACK 后权威坐标正常落定");
+        assertEquals(9, selection.getServerId("新区域"));
+        assertFalse(parent.editSession().hasPendingTargets());
+    }
+
+    @Test
+    void widgetRenameSharesParentProtectionUntilAck() throws Exception {
+        AreaSelection selection = selectionWithAreas();
+        Box original = selection.getSubRegionBox("区域A");
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        doNothing().when(parent).initGui();
+        StagingAreaEntry entry = new StagingAreaEntry(0, "区域A", 0, 0, 0, 1, 1, 1,
+                "minecraft:overworld");
+
+        Class<?> renamerType = Class.forName(
+                "net.syncmaterial.syncmaterial.client.gui.widgets.WidgetStagingAreaEntry$AreaRenamer");
+        var constructor = renamerType.getDeclaredConstructor(StagingAreaEntry.class, StagingAreaEditorGui.class);
+        constructor.setAccessible(true);
+        Object renamer = constructor.newInstance(entry, parent);
+        var setString = renamerType.getDeclaredMethod("setString", String.class);
+        setString.setAccessible(true);
+        assertEquals(true, setString.invoke(renamer, "改名A"));
+        assertTrue(parent.editSession().protects(1), "Widget RENAME 必须登记父会话 pending");
+
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertEquals(0, original.getPos1().getX(), "RENAME 在途时陈旧 LIST 不得覆盖共享 Box");
+
+        assertTrue(ack(commandForAction("RENAME")));
+        parent.applyProjectViewConfiguration("LIST", List.of(
+                area(1, "改名A", 500), area(2, "区域B", 200)));
+        assertNull(selection.getSubRegionBox("区域A"));
+        assertEquals(500, selection.getSubRegionBox("改名A").getPos1().getX());
+        assertFalse(parent.editSession().hasPendingTargets());
+    }
+
+    @Test
     void closingParentSessionReleasesAndUnregistersSharedState() {
         AreaSelection selection = selectionWithAreas();
         GuiStagingAreaEditorNormal parent = newParent(selection);
@@ -258,6 +347,21 @@ class AreaEditSessionTest {
     private static boolean ack(ProjectViewCommandC2SPacket command) {
         return EditorResponseRouter.complete(ProjectViewPackets.operation(PROJECT, command.requestId(),
                 command.viewId(), command.generation(), ProjectViewAction.AREA_CONFIG, true, true, ""));
+    }
+
+    private static long invokeWrite(GuiStagingAreaEditorNormal parent, String action, int areaId,
+            Optional<StagingAreaConfigC2SPacket.AreaData> data) throws Exception {
+        var method = GuiStagingAreaEditorNormal.class.getDeclaredMethod(
+                "writeAreaConfig", String.class, int.class, Optional.class);
+        method.setAccessible(true);
+        return (long) method.invoke(parent, action, areaId, data);
+    }
+
+    private ProjectViewCommandC2SPacket commandForAction(String action) {
+        return sent.stream().filter(ProjectViewCommandC2SPacket.class::isInstance)
+                .map(ProjectViewCommandC2SPacket.class::cast)
+                .filter(command -> action.equals(command.areaAction()))
+                .findFirst().orElseThrow();
     }
 
     private static GuiStagingAreaEditorNormal newParent(AreaSelection selection) {
