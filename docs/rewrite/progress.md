@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-15 |
-| 当前阶段 | WP9 beta.18规范收尾与WP10退场准备本地及验证CI通过，主线集成待完成；默认legacy与旧业务保留，WP10旧业务删除／WP11未开始 |
+| 当前阶段 | WP9 beta.18规范收尾与WP10退场准备已完成本地、验证与主线CI并集成；默认legacy与旧业务保留，WP10旧业务删除／WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta18-wp9-retirement` |
-| 最新已验收实现 | [`4caa448`](https://github.com/is-wuyi/Syncmaterial/commit/4caa44839c5e9acf77b53e9eb1d2aaeb986f8ba9)：beta.18 WP9规范收尾与WP10退场准备，本地完整矩阵及验证CI通过，主线集成待完成，详见§4ZB |
+| 最新已验收实现 | [`4caa448`](https://github.com/is-wuyi/Syncmaterial/commit/4caa44839c5e9acf77b53e9eb1d2aaeb986f8ba9)：beta.18 WP9规范收尾与WP10退场准备，本地、验证与主线CI通过并已集成，详见§4ZB |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.18本地与验证CI通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.18本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **仍为 legacy**；Foundation 需 `-Dsyncmaterial.backend=foundation` 显式启用 |
 | 本批范围 | WP9规范收尾、已证实的行为缺陷修复与WP10删除依赖准备；不删除旧业务、不切默认后端、不进入WP11 |
-| 当前边界 | 旧实现退场、默认后端切换及旧库策略需另行批准；本批只做WP10-A准备，不进入旧业务删除／WP11 |
-| 发布状态 | beta.17已集成主开发分支；beta.18实现提交的验证CI通过，验收记录提交、主线集成及公开演示待完成；未打tag、未release、未部署正式服 |
+| 当前边界 | 旧实现退场、默认后端切换及旧库策略需另行批准；本批只做WP10退场准备，不进入旧业务删除／WP11 |
+| 发布状态 | beta.18已集成主开发分支，主线CI重跑后全部成功且demo-pages已部署；未打tag、未release、未部署正式服，WP10旧业务删除未开始 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -428,7 +428,7 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
-## 4ZB. beta.18 WP9规范收尾与WP10退场准备（本地与验证CI通过，主线集成待完成）
+## 4ZB. beta.18 WP9规范收尾与WP10退场准备（本地、验证与主线CI通过）
 
 以beta.17主线`11c139c`为基线。四路只读审查分别核对存储网络、发现与区域、客户端职责和删除DAG，随后按独立工作树实施。默认legacy、协议5／最低兼容1／schema3、单活跃项目、旧库隔离及原版扫描边界不变；不直接删除legacy、不切换默认后端、不进入WP11。
 
@@ -441,8 +441,11 @@
 - **删除DAG与保留边界**：旧后端生产依赖仍集中于28个文件，外部入口主要是`SyncMaterial`、`NetworkLifecycle`与`BlockEntityMixin`；完整删除需要另行批准默认后端切换及实际删除波次。Hello／codec、Foundation旧包适配、shared业务、客户端GUI／会话、有效wire回归与旧库备份必须保留。历史客户端二进制兼容继续按用户定案延后到首个稳定版后，不提前冒充已验证。
 - **最终本地验收**：首轮完整矩阵后，终审补出上述删除失败／同元数据重现组合，修复及只读复审通过后重新冻结候选，不沿用首轮结果。2026-12-15新候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，1小时1分51秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫66／66通过，0警告／0缺证据／0失败；160项Python合同测试通过。shared 596项，平台1171／1171／1168项（前两节点792＋379，26.2为789＋379），全部0跳过／失败／错误；每节点服务端legacy 41＋Foundation 19、客户端legacy 35＋Foundation 20，正常客户端共165项；缺依赖每节点双后端服务端3＋3及客户端1＋1。SpotBugs shared 0、平台各5且无新增。三个beta.18 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。578份受控输入的验后逐文件SHA-256清单与新候选完全一致，清单摘要为`4fba28fb839b06773691505efb14f4c142de1ea98744ec55c91c38914cbb63e3`。
 - **实现提交与验证CI**：实现`4caa44839c5e9acf77b53e9eb1d2aaeb986f8ba9`已提交并推送`validation/beta18-wp9-retirement`。[验证CI 49476612941](https://github.com/is-wuyi/Syncmaterial/actions/runs/49476612941)的preflight、shared、三节点平台／客户端及统一summary共9项全部成功，demo-pages按验证分支规则跳过。运行绑定的提交SHA与上述实现一致，未将本地通过冒充线上通过。
+- **最终验证与主线集成**：验收记录`9ce46e0df6275a6a4355844e3189e1a8a2cb6d5d`对应[最终验证CI 49480071512](https://github.com/is-wuyi/Syncmaterial/actions/runs/49480071512)，9项测试／汇总全部成功，demo-pages按分支规则跳过。实现与验收记录两提交链已快进`rewrite/backend-foundation`并推送，没有改写历史或纳入主工作区受保护未跟踪目录。
+- **主线CI、时序失败与重跑**：[主线CI 49482693059](https://github.com/is-wuyi/Syncmaterial/actions/runs/49482693059)首次运行时，26.2 `FoundationPickupFreshnessClientGameTest`在等待“撤回高亮且材料页仍保留24个旧观测及警告”的瞬时联结时超时，最终已恢复新鲜32及匹配高亮，其余作业通过，summary失败且demo-pages未发布。只读复核确认：服务端主动广播与扫描完成可合法地先提供新鲜快照，typed进度与warehouse推送也可同帧覆盖瞬时状态；同一提交在`49480071512`、实现提交在`49476612941`均已通过该场景，本批未改失败完成／重试路径。仅重跑失败的26.2客户端及下游后全部通过，最终10项成功且demo-pages成功；保留首次失败，不修改产品代码或断言，也不宣称该测试时序问题已根治。
+- **公开演示与证据边界**：完整[离线演示](https://is-wuyi.github.io/Syncmaterial/demos/49482693059/)为1.21.8 legacy 35个步骤全部PASS，run、完整commit `9ce46e0df6275a6a4355844e3189e1a8a2cb6d5d`与beta.18匹配。raw／demo MP4、preview GIF及poster的Range请求均返回206；96MB媒体artifact下载受网络限速，完整SHA-256、`media.status`及录制参数对照未完成，不把页面与Range通过写成哈希或全部媒体元数据已匹配。公开素材由CI离线Player0／测试世界生成，首次失败未进入发布，重跑录制与发布未改变真实测试结论。
 
-本批只推进WP9规范收尾与WP10准备，不表示默认Foundation、legacy整组删除、旧库迁移或WP11已获批准。本地与实现提交的验证CI已通过；验收记录提交、主线集成与公开演示结果须按实际运行另行记录，不能由本地或首轮线上结果预写。
+本批只推进WP9规范收尾与WP10准备，不表示默认Foundation、legacy整组删除、旧库迁移或WP11已获批准。本地、验证与主线CI均已通过并集成主开发分支；公开媒体完整哈希对照仍有上述网络限制，临时工作树清理、默认后端切换、旧实现删除及WP11需后续分别处理。
 
 ## 4ZA. beta.17 WP10-A中立化与退场准备（本地、验证与主线CI通过）
 
