@@ -2,6 +2,9 @@ package net.syncmaterial.syncmaterial.server.ingest;
 
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +24,8 @@ import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 
 public final class PlacementsDiscovery {
     private static final int MAX_PLACEMENTS_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_PLACEMENTS_ENTRIES = 4096;
+    private static final int MAX_PLACEMENT_NAME_LENGTH = 256;
     private final Path placementsFile;
     private final Path schematicsRoot;
     private final Supplier<CompletableFuture<List<SchematicMetadata>>> persistedProjects;
@@ -229,8 +234,16 @@ public final class PlacementsDiscovery {
             var root = JsonParser.parseString(readPlacementsSnapshot(actualFile)).getAsJsonObject();
             var entries = root.getAsJsonArray("placements");
             if (entries == null) throw new IOException("Placements array is missing");
+            if (entries.size() > MAX_PLACEMENTS_ENTRIES) {
+                String key = "entry count";
+                invalid.add(key);
+                if (invalidEntries.add(key)) {
+                    onFailure.accept(new IOException("Placements entry count exceeds 4096"));
+                }
+            }
             SchematicIndex index = schematicIndex();
-            for (int indexInDocument = 0; indexInDocument < entries.size(); indexInDocument++) {
+            int acceptedEntries = Math.min(entries.size(), MAX_PLACEMENTS_ENTRIES);
+            for (int indexInDocument = 0; indexInDocument < acceptedEntries; indexInDocument++) {
                 try {
                     var entry = entries.get(indexInDocument).getAsJsonObject();
                     String id = entry.get("id").getAsString();
@@ -261,7 +274,14 @@ public final class PlacementsDiscovery {
             if (snapshot.length > MAX_PLACEMENTS_BYTES) {
                 throw new IOException("Placements file exceeds its size limit");
             }
-            return new String(snapshot, StandardCharsets.UTF_8);
+            try {
+                return StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(snapshot)).toString();
+            } catch (CharacterCodingException error) {
+                throw new IOException("Placements file is not valid UTF-8", error);
+            }
         }
     }
 
@@ -278,6 +298,10 @@ public final class PlacementsDiscovery {
         if (entry.has("owner") && entry.get("owner").isJsonObject()) {
             var owner = entry.getAsJsonObject("owner");
             if (owner.has("name")) ownerName = owner.get("name").getAsString();
+        }
+        if (name.length() > MAX_PLACEMENT_NAME_LENGTH
+                || ownerName.length() > MAX_PLACEMENT_NAME_LENGTH) {
+            throw new IOException("Placement display or owner name exceeds 256 characters");
         }
         Path file = findFile(hash, index);
         if (file == null) {

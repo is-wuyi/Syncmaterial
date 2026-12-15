@@ -1,5 +1,6 @@
 package net.syncmaterial.syncmaterial.server.ingest;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -137,6 +138,138 @@ class PlacementsDiscoveryTest {
                     "an oversized complete document must not delete durable projects");
             assertEquals(1, changed.size());
             assertTrue(errors.isEmpty());
+        }
+    }
+
+    @Test
+    void invalidUtf8InsideStringFailsBeforeAnyRealStoreWrite() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Path fileA = Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        SchematicMetadata existing = storedMetadata("a", "Original", fileA, "hashA");
+        var changed = new CopyOnWriteArrayList<String>();
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        AtomicInteger acceptedIngests = new AtomicInteger();
+        AtomicInteger acceptedRemovals = new AtomicInteger();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store,
+                     path -> List.of(new MaterialCount("minecraft:stone", 32)), executor)) {
+            store.ingest(existing, List.of(new MaterialCount("minecraft:stone", 32)), "fixture")
+                    .get(5, TimeUnit.SECONDS);
+            var discovery = new PlacementsDiscovery(placements, files, ingest, changed::add, errors::add,
+                    () -> {},
+                    metadata -> {
+                        acceptedIngests.incrementAndGet();
+                        return ingest.ingest(metadata);
+                    },
+                    projectId -> {
+                        acceptedRemovals.incrementAndGet();
+                        return ingest.remove(projectId);
+                    });
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            raw.writeBytes(("{\"placements\":[{\"id\":\"a\",\"hash\":\"hashA\","
+                    + "\"display_name\":\"").getBytes(StandardCharsets.UTF_8));
+            raw.write(0xC3);
+            raw.write(0x28);
+            raw.writeBytes("\",\"owner\":{\"name\":\"Owner\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8));
+            Files.write(placements, raw.toByteArray());
+
+            var error = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    discovery::scan);
+
+            assertEquals("Placements file is not valid UTF-8", error.getMessage());
+            assertEquals(0, acceptedIngests.get());
+            assertEquals(0, acceptedRemovals.get());
+            assertTrue(changed.isEmpty());
+            assertTrue(errors.isEmpty());
+            var preserved = store.findProject("a").get(5, TimeUnit.SECONDS).orElseThrow();
+            assertEquals("Original", preserved.name());
+            assertEquals("hashA", preserved.hash());
+        }
+    }
+
+    @Test
+    void placementCountAbove4096ImportsOnlyBoundedPrefixWithoutDeletion() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Path fileA = Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        SchematicMetadata existing = storedMetadata("durable", "Durable", fileA, "hashA");
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        var ingested = new CopyOnWriteArrayList<String>();
+        var removals = new CopyOnWriteArrayList<String>();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store,
+                     path -> List.of(new MaterialCount("minecraft:stone", 32)), executor)) {
+            store.ingest(existing, List.of(new MaterialCount("minecraft:stone", 32)), "fixture")
+                    .get(5, TimeUnit.SECONDS);
+            var discovery = new PlacementsDiscovery(placements, files, ingest,
+                    ignored -> {}, errors::add, () -> {},
+                    metadata -> {
+                        ingested.add(metadata.id());
+                        return CompletableFuture.completedFuture(null);
+                    },
+                    projectId -> {
+                        removals.add(projectId);
+                        return CompletableFuture.completedFuture(null);
+                    });
+            String[] announcements = new String[4097];
+            announcements[0] = entry("keep", "hashA");
+            for (int index = 1; index < announcements.length; index++) {
+                announcements[index] = entry("project-" + index, "hashA");
+            }
+            Files.writeString(placements, document(announcements));
+
+            discovery.scan();
+
+            assertTrue(removals.isEmpty(), "an over-limit document must not authorize deletion");
+            assertEquals(4096, ingested.size());
+            assertEquals("keep", ingested.getFirst());
+            assertEquals(1, errors.size());
+            assertTrue(store.findProject("durable").get(5, TimeUnit.SECONDS).isPresent());
+        }
+    }
+
+    @Test
+    void displayAndOwnerNamesAbove256AreInvalidWithoutBlockingValidEntries() throws Exception {
+        Path placements = root.resolve("placements.json");
+        Path files = Files.createDirectory(root.resolve("syncmatics"));
+        Path fileA = Files.writeString(files.resolve("hashA.litematic"), "fixture A");
+        SchematicMetadata existing = storedMetadata("remove", "Durable", fileA, "hashA");
+        var errors = new CopyOnWriteArrayList<Throwable>();
+        try (var store = SqliteProjectStore.open(root.resolve("new.sqlite"));
+             var executor = Executors.newSingleThreadExecutor();
+             var ingest = new IngestService(store,
+                     path -> List.of(new MaterialCount("minecraft:stone", 32)), executor)) {
+            store.ingest(existing, List.of(new MaterialCount("minecraft:stone", 32)), "fixture")
+                    .get(5, TimeUnit.SECONDS);
+            var discovery = new PlacementsDiscovery(placements, files, ingest,
+                    ignored -> {}, errors::add);
+            Files.writeString(placements, document(
+                    entry("valid-name", "hashA", "n".repeat(256)),
+                    entry("valid-owner", "hashA", "Valid", "o".repeat(256)),
+                    entry("bad-name", "hashA", "n".repeat(257)),
+                    entry("bad-owner", "hashA", "Bad", "o".repeat(257))));
+
+            discovery.scan();
+
+            await(() -> store.findProject("valid-name").join().isPresent()
+                    && store.findProject("valid-owner").join().isPresent());
+            assertEquals(256, store.findProject("valid-name").join().orElseThrow().name().length());
+            assertTrue(store.findProject("bad-name").join().isEmpty());
+            assertTrue(store.findProject("bad-owner").join().isEmpty());
+            assertTrue(store.findProject("remove").join().isPresent(),
+                    "invalid names must make the document incomplete for deletion");
+            assertEquals(2, errors.size());
+
+            Files.writeString(placements, document(
+                    entry("valid-name", "hashA", "n".repeat(256)),
+                    entry("valid-owner", "hashA", "Valid", "o".repeat(256))));
+            discovery.scan();
+            await(() -> store.findProject("remove").join().isEmpty());
+            assertEquals(2, errors.size());
         }
     }
 
@@ -798,8 +931,12 @@ class PlacementsDiscoveryTest {
     }
 
     private static String entry(String id, String hash, String name) {
+        return entry(id, hash, name, "Owner");
+    }
+
+    private static String entry(String id, String hash, String name, String ownerName) {
         return "{\"id\":\"" + id + "\",\"hash\":\"" + hash + "\",\"display_name\":\"" + name
-                + "\",\"owner\":{\"name\":\"Owner\"}}";
+                + "\",\"owner\":{\"name\":\"" + ownerName + "\"}}";
     }
 
     private static String document(String... entries) {
