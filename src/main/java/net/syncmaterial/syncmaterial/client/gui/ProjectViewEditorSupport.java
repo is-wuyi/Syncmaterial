@@ -35,14 +35,23 @@ public final class ProjectViewEditorSupport {
     public static long writePrepared(ProjectViewScope scope, int areaId, String areaAction,
             Optional<StagingAreaConfigC2SPacket.AreaData> data,
             StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker, long version) {
+        return writePrepared(scope, areaId, areaAction, data, legacyPacket, tracker, version, null);
+    }
+
+    static long writePrepared(ProjectViewScope scope, int areaId, String areaAction,
+            Optional<StagingAreaConfigC2SPacket.AreaData> data,
+            StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker, long version,
+            @Nullable AreaEditSession editSession) {
         if (tracker.version() != version) return -1;
         if (ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS)) {
             ProjectViewClient session = ProjectViewClient.current().orElse(null);
             long request = session == null ? -1L
                     : session.areaConfig(scope, areaId, areaAction, data);
             ProjectViewClient.ViewToken target = session == null ? null : session.viewToken(scope);
+            EditorResponseRouter.CompletionListener listener = editSession == null ? null
+                    : (requestId, success) -> editSession.complete(areaId, version, requestId, success);
             if (request > 0 && target != null && tracker.sent(version, request)
-                    && EditorResponseRouter.register(request, tracker, target)) return request;
+                    && EditorResponseRouter.register(request, tracker, target, listener)) return request;
             tracker.unconfirmed(version);
             return -1;
         }

@@ -78,6 +78,15 @@ final class AreaEditSession {
         return !this.closed && pending != null && pending.version() == version;
     }
 
+    /** Release one actually acknowledged target without disturbing newer or other-area writes. */
+    synchronized void complete(int areaId, long version, long requestId, boolean success) {
+        if (!success || requestId <= 0) return;
+        PendingTarget pending = this.pendingTargets.get(areaId);
+        if (pending != null && pending.version() == version) {
+            this.pendingTargets.remove(areaId);
+        }
+    }
+
     /** Release exactly the discarded version; a newer edit of the same target stays protected. */
     synchronized void discard(int areaId, long version) {
         PendingTarget pending = this.pendingTargets.get(areaId);

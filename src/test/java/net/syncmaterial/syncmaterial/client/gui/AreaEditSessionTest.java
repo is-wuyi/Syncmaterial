@@ -13,7 +13,11 @@ import net.syncmaterial.syncmaterial.core.AreaBounds;
 import net.syncmaterial.syncmaterial.core.AreaDefinition;
 import net.syncmaterial.syncmaterial.core.AreaKind;
 import net.syncmaterial.syncmaterial.core.InterestKind;
+import net.syncmaterial.syncmaterial.core.ProjectViewAction;
+import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
+import net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket;
+import net.syncmaterial.syncmaterial.network.ProjectViewPackets;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
 import net.syncmaterial.syncmaterial.selection.Box;
@@ -37,6 +41,8 @@ import static org.mockito.Mockito.mockStatic;
 
 /** Parent/child editors must protect the same AreaSelection working copy. */
 class AreaEditSessionTest {
+    private static final ProjectViewScope PROJECT = ProjectViewScope.project("project");
+
     private final Object connection = new Object();
     private final List<CustomPacketPayload> sent = new ArrayList<>();
     private final AtomicLong requestIds = new AtomicLong(1);
@@ -146,6 +152,59 @@ class AreaEditSessionTest {
     }
 
     @Test
+    void inflightTargetsApplyInAckOrder() {
+        InflightWrites writes = inflightWrites();
+
+        assertFalse(ack(writes.commandA()), "旧 A ACK 不得改变最新 B 的 tracker 状态");
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertEquals(100, writes.boxA().getPos1().getX(), "A 的真实 ACK 只释放 A");
+        assertEquals(60, writes.boxB().getPos1().getX(), "B 仍在途时必须继续保护");
+
+        assertTrue(ack(writes.commandB()));
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 300), area(2, "区域B", 500)));
+        assertEquals(300, writes.boxA().getPos1().getX());
+        assertEquals(500, writes.boxB().getPos1().getX());
+        assertFalse(writes.shared().hasPendingTargets());
+    }
+
+    @Test
+    void inflightTargetsApplyOutOfAckOrder() {
+        InflightWrites writes = inflightWrites();
+
+        assertTrue(ack(writes.commandB()));
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+        assertEquals(40, writes.boxA().getPos1().getX(), "B 先 ACK 不得全局清空 A");
+        assertEquals(200, writes.boxB().getPos1().getX());
+
+        assertFalse(ack(writes.commandA()), "乱序旧 A ACK 仍保持最新 tracker 的 false 语义");
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 300), area(2, "区域B", 500)));
+        assertEquals(300, writes.boxA().getPos1().getX(), "A 的迟到真实 ACK 也必须释放 A");
+        assertEquals(500, writes.boxB().getPos1().getX());
+        assertFalse(writes.shared().hasPendingTargets());
+    }
+
+    @Test
+    void failedAndTimedOutInflightTargetsStayProtected() {
+        InflightWrites writes = inflightWrites();
+
+        assertFalse(EditorResponseRouter.complete(ProjectViewPackets.error(PROJECT,
+                writes.commandA().requestId(), writes.commandA().viewId(), writes.commandA().generation(),
+                ProjectViewAction.AREA_CONFIG, "failed")));
+        assertTrue(EditorResponseRouter.timeout(writes.commandB().requestId()));
+        writes.parent().applyProjectViewConfiguration("LIST", List.of(
+                area(1, "区域A", 100), area(2, "区域B", 200)));
+
+        assertEquals(40, writes.boxA().getPos1().getX(), "失败 ACK 不得按成功释放 A");
+        assertEquals(60, writes.boxB().getPos1().getX(), "超时不得按成功释放 B");
+        assertTrue(writes.shared().protects(1));
+        assertTrue(writes.shared().protects(2));
+    }
+
+    @Test
     void closingParentSessionReleasesAndUnregistersSharedState() {
         AreaSelection selection = selectionWithAreas();
         GuiStagingAreaEditorNormal parent = newParent(selection);
@@ -162,6 +221,43 @@ class AreaEditSessionTest {
         assertFalse(shared.hasPendingTargets(), "父关闭必须释放全部区域保护");
         assertNull(AreaEditSession.shared(selection, "project"),
                 "关闭后新子编辑器不得再捡到旧会话");
+    }
+
+    private record InflightWrites(GuiStagingAreaEditorNormal parent, Box boxA, Box boxB,
+            ProjectViewCommandC2SPacket commandA, ProjectViewCommandC2SPacket commandB,
+            AreaEditSession shared) { }
+
+    private InflightWrites inflightWrites() {
+        AreaSelection selection = selectionWithAreas();
+        Box boxA = selection.getSubRegionBox("区域A");
+        Box boxB = selection.getSubRegionBox("区域B");
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        GuiStagingAreaEditorSubRegion childA = newChild(selection, boxA);
+        GuiStagingAreaEditorSubRegion childB = newChild(selection, boxB);
+        doNothing().when(parent).initGui();
+
+        childA.updatePosition("40", Corner.CORNER_1, CoordinateType.X);
+        childA.sendCoordinateUpdate(Corner.CORNER_1);
+        childB.updatePosition("60", Corner.CORNER_1, CoordinateType.X);
+        childB.sendCoordinateUpdate(Corner.CORNER_1);
+        ProjectViewCommandC2SPacket commandA = commandForArea(1);
+        ProjectViewCommandC2SPacket commandB = commandForArea(2);
+        assertEquals(2, EditorResponseRouter.pendingCount(), "A、B 必须都真实发送并注册到路由");
+        assertTrue(parent.editSession().protects(1));
+        assertTrue(parent.editSession().protects(2));
+        return new InflightWrites(parent, boxA, boxB, commandA, commandB, parent.editSession());
+    }
+
+    private ProjectViewCommandC2SPacket commandForArea(int areaId) {
+        return sent.stream().filter(ProjectViewCommandC2SPacket.class::isInstance)
+                .map(ProjectViewCommandC2SPacket.class::cast)
+                .filter(command -> "UPDATE".equals(command.areaAction()) && command.areaId() == areaId)
+                .findFirst().orElseThrow();
+    }
+
+    private static boolean ack(ProjectViewCommandC2SPacket command) {
+        return EditorResponseRouter.complete(ProjectViewPackets.operation(PROJECT, command.requestId(),
+                command.viewId(), command.generation(), ProjectViewAction.AREA_CONFIG, true, true, ""));
     }
 
     private static GuiStagingAreaEditorNormal newParent(AreaSelection selection) {

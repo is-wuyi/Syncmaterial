@@ -138,7 +138,7 @@ final class AreaCoordinateEditor {
         Optional<AreaData> data = Optional.of(payload);
         ProjectViewEditorSupport.writePrepared(scope, areaId, action, data,
                 new StagingAreaConfigC2SPacket(projectId, action, legacyAreaId(areaId), data),
-                this.session.tracker(), version);
+                this.session.tracker(), version, this.session);
     }
 
     void tick() {

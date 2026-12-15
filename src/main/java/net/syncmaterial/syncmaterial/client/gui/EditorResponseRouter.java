@@ -10,6 +10,11 @@ import net.syncmaterial.syncmaterial.network.ProjectViewS2CPacket;
 
 /** Session-owned request-id router for autosave state; it never replays editor writes. */
 public final class EditorResponseRouter {
+    @FunctionalInterface
+    public interface CompletionListener {
+        void onComplete(long requestId, boolean success);
+    }
+
     private static final int MAX_PENDING = 256;
     static final int RESPONSE_TIMEOUT_TICKS = 200;
 
@@ -38,17 +43,27 @@ public final class EditorResponseRouter {
 
     public static boolean register(long requestId, EditorSaveTracker tracker,
             ProjectViewClient.ViewToken target) {
-        return current().registerInstance(requestId, tracker, target);
+        return register(requestId, tracker, target, null);
+    }
+
+    public static boolean register(long requestId, EditorSaveTracker tracker,
+            ProjectViewClient.ViewToken target, CompletionListener listener) {
+        return current().registerInstance(requestId, tracker, target, listener);
     }
 
     public boolean registerInstance(long requestId, EditorSaveTracker tracker,
             ProjectViewClient.ViewToken target) {
+        return registerInstance(requestId, tracker, target, null);
+    }
+
+    public boolean registerInstance(long requestId, EditorSaveTracker tracker,
+            ProjectViewClient.ViewToken target, CompletionListener listener) {
         if (noSessionFallback) return false;
         synchronized (lock) {
             if (requestId <= 0 || tracker == null || target == null
                     || pending.size() >= MAX_PENDING) return false;
             return pending.putIfAbsent(requestId,
-                    new Pending(tracker, target, RESPONSE_TIMEOUT_TICKS)) == null;
+                    new Pending(tracker, target, listener, RESPONSE_TIMEOUT_TICKS)) == null;
         }
     }
 
@@ -70,7 +85,11 @@ public final class EditorResponseRouter {
                 return false;
             }
             pending.remove(packet.requestId());
-            return entry.tracker.complete(packet.requestId(), packet.success());
+            boolean completed = entry.tracker.complete(packet.requestId(), packet.success());
+            if (entry.listener != null) {
+                entry.listener.onComplete(packet.requestId(), packet.success());
+            }
+            return completed;
         }
     }
 
@@ -128,12 +147,15 @@ public final class EditorResponseRouter {
     private static final class Pending {
         private final EditorSaveTracker tracker;
         private final ProjectViewClient.ViewToken target;
+        private final CompletionListener listener;
         private int ticksRemaining;
 
         private Pending(EditorSaveTracker tracker, ProjectViewClient.ViewToken target,
+                        CompletionListener listener,
                         int ticksRemaining) {
             this.tracker = tracker;
             this.target = target;
+            this.listener = listener;
             this.ticksRemaining = ticksRemaining;
         }
     }
