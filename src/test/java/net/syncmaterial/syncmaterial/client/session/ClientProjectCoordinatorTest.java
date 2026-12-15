@@ -14,12 +14,19 @@ import static org.mockito.Mockito.when;
 import fi.dy.masa.malilib.gui.GuiBase;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.SharedConstants;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.syncmaterial.syncmaterial.TestGameBootstrap;
 import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.gui.SyncMaterialList;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
@@ -32,6 +39,13 @@ class ClientProjectCoordinatorTest {
     private MockedConstruction<GuiMaterialList> screens;
     private ClientConnectionSession session;
     private ClientProjectCoordinator coordinator;
+
+    @BeforeAll
+    static void bootstrapRegistries() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        TestGameBootstrap.bindDataComponents();
+    }
 
     @BeforeEach
     void setUp() {
@@ -839,5 +853,57 @@ class ClientProjectCoordinatorTest {
         model.requestCollaborationStatus();
         org.junit.jupiter.api.Assertions.assertEquals(beforeOldSend, this.sent.size(),
                 "a closed projection cannot send into the replacement connection");
+    }
+
+    @Test
+    void unavailableWarehouseWithdrawsRenderingWithoutClearingLastMaterialObservation() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList model = this.coordinator.materialList();
+        model.setMaterialEntries(List.of(new net.syncmaterial.syncmaterial.api.MaterialEntry(
+                11, new ItemStack(Items.STONE), 64)));
+        net.syncmaterial.syncmaterial.client.gui.MaterialListEntry entry =
+                model.getMaterialsAll().getFirst();
+        entry.setWarehouseCount(16L);
+
+        var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project");
+        var token = this.session.projectView().viewToken(scope);
+        var observation = new net.syncmaterial.syncmaterial.core.ContainerObservation(
+                new net.syncmaterial.syncmaterial.core.ContainerKey("minecraft:overworld", 1, 64, 1),
+                Map.of("minecraft:stone", 16L), "");
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouse(scope,
+                        token.viewId(), token.generation(), 1, observation));
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouseComplete(scope,
+                        token.viewId(), token.generation(), 1));
+        assertNotNull(this.session.rendering().projectWarehouseContainers("project"),
+                "fresh completion must install the rendered pickup highlight");
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouseUnavailable(scope,
+                        token.viewId(), token.generation(), 2));
+
+        assertNull(this.session.rendering().projectWarehouseContainers("project"),
+                "unavailable must withdraw the rendered highlight");
+        assertEquals(16L, entry.getWarehouseCount(),
+                "the warehouse channel must not clear the material page last observation");
+        assertEquals(1, this.session.projectView().projectStore().orElseThrow().warehouse().size(),
+                "the last container observation must stay retained for the next fresh completion");
+
+        var recovered = new net.syncmaterial.syncmaterial.core.ContainerObservation(
+                new net.syncmaterial.syncmaterial.core.ContainerKey("minecraft:overworld", 1, 64, 1),
+                Map.of("minecraft:stone", 32L), "");
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouse(scope,
+                        token.viewId(), token.generation(), 3, recovered));
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.warehouseComplete(scope,
+                        token.viewId(), token.generation(), 3));
+        assertEquals(32L, this.session.projectView().projectStore().orElseThrow()
+                .warehouse().getFirst().counts().getOrDefault("minecraft:stone", 0L));
+        assertEquals(16L, entry.getWarehouseCount(),
+                "material page counts change only through typed progress, not the warehouse channel");
     }
 }

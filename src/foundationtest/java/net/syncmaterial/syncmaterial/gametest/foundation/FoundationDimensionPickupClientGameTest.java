@@ -30,8 +30,10 @@ import net.syncmaterial.syncmaterial.core.AreaKind;
 import net.syncmaterial.syncmaterial.core.AreaSpec;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
+import net.syncmaterial.syncmaterial.core.ProjectProgressSnapshot;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
+import net.syncmaterial.syncmaterial.gametest.common.ClientProjectionRecorder;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
@@ -102,25 +104,72 @@ public final class FoundationDimensionPickupClientGameTest implements FabricClie
                 long recoveredGeneration = context.computeOnClient(client -> ProjectViewClient.current()
                         .orElseThrow().viewToken(ProjectViewScope.project(projectId)).generation());
 
-                // A real event from the old dimension may rescan that world, but must not replace
-                // the projection delivered to a player currently in the nether.
-                server.computeOnServer(instance -> {
+                // 旧维度事件必须先由服务端落定、再以客户端真实收到新发布为证据后才断言隔离。
+                // 固定 waitTicks 后直接断言没有变化会在广播尚未到达时空过，不能作为隔离证据。
+                long baselinePublication = context.computeOnClient(client -> ProjectViewClient.current()
+                        .flatMap(ProjectViewClient::projectStore)
+                        .flatMap(store -> store.progress())
+                        .map(ProjectProgressSnapshot::publicationSequence).orElse(-1L));
+                long revisionBeforeOldWorld = server.computeOnServer(instance -> {
                     ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
-                    ServerLevel level = instance.getLevel(Level.OVERWORLD);
-                    FoundationAreaEvents.containerChanged(level, overworld.container());
-                    FoundationAreaEvents.chunkLoaded(level, level.getChunkAt(overworld.container()));
-                    runtime.requestBroadcast(projectId);
-                    return null;
+                    return runtime.store().snapshot(projectId).join().orElseThrow().inventory().revision();
                 });
-                context.waitTicks(30);
-                awaitOldWorld(context, server, projectId, overworld, () -> context.computeOnClient(client -> {
-                    var current = ProjectViewClient.current().orElseThrow()
-                            .viewToken(ProjectViewScope.project(projectId));
-                    return current.generation() == recoveredGeneration
-                            && hasWarehouse(client, projectId, NETHER, nether.container(), 32)
-                            && hasVisibleArea(client, projectId, "Nether staging", NETHER)
-                            && !hasVisibleArea(client, projectId, "Overworld staging", NETHER);
-                }), "old-world events remain isolated from the recovered view");
+                ProjectViewClient view = context.computeOnClient(client ->
+                        ProjectViewClient.current().orElseThrow());
+                try (ClientProjectionRecorder recorder = ClientProjectionRecorder.install(view, projectId)) {
+                    server.computeOnServer(instance -> {
+                        ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
+                        ServerLevel level = instance.getLevel(Level.OVERWORLD);
+                        FoundationAreaEvents.containerChanged(level, overworld.container());
+                        FoundationAreaEvents.chunkLoaded(level, level.getChunkAt(overworld.container()));
+                        runtime.requestBroadcast(projectId);
+                        return null;
+                    });
+                    await(context, () -> server.computeOnServer(instance -> {
+                        ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
+                        var inventory = runtime.store().snapshot(projectId).join()
+                                .orElseThrow().inventory();
+                        return !runtime.areas().hasPendingWork()
+                                && inventory.revision() > revisionBeforeOldWorld
+                                && runtime.areas().isInventoryCurrent(projectId, inventory);
+                    }), "old-world event must settle on the server before client assertions");
+
+                    long settledPublication = recorder.allEvents().stream()
+                            .mapToLong(ClientProjectionRecorder.Event::progressSequence)
+                            .max().orElse(baselinePublication);
+                    int settledEvents = recorder.size();
+                    server.computeOnServer(instance -> {
+                        ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
+                        runtime.requestBroadcast(projectId);
+                        return null;
+                    });
+                    recorder.awaitAfter(context, settledEvents,
+                            event -> event.progressSequence() > settledPublication, 400,
+                            "old-world event must reach the client as a new publication");
+
+                    context.computeOnClient(client -> {
+                        var current = ProjectViewClient.current().orElseThrow()
+                                .viewToken(ProjectViewScope.project(projectId));
+                        if (current == null || current.generation() != recoveredGeneration) {
+                            throw new AssertionError(
+                                    "old-world event changed the recovered view generation");
+                        }
+                        if (!hasWarehouse(client, projectId, NETHER, nether.container(), 32)) {
+                            throw new AssertionError(
+                                    "old-world event corrupted the nether pickup snapshot");
+                        }
+                        if (!hasVisibleArea(client, projectId, "Nether staging", NETHER)) {
+                            throw new AssertionError(
+                                    "old-world event removed the nether staging outline");
+                        }
+                        if (hasVisibleArea(client, projectId, "Overworld staging", NETHER)) {
+                            throw new AssertionError(
+                                    "old-world staging outline leaked into the nether view");
+                        }
+                        assertNoContainer(client, projectId, overworld.container());
+                        return null;
+                    });
+                }
             } finally {
                 context.runOnClient(client -> {
                     ProjectViewClient.current().ifPresent(view -> {
@@ -245,39 +294,6 @@ public final class FoundationDimensionPickupClientGameTest implements FabricClie
                 .filter(snapshot -> snapshot.projectId().equals(projectId))
                 .flatMap(snapshot -> snapshot.areas().stream())
                 .anyMatch(area -> area.name().equals(name) && world.equals(area.world()));
-    }
-
-    private static void awaitOldWorld(ClientGameTestContext context, TestDedicatedServerContext server,
-            String projectId, Fixture oldWorld, BooleanSupplier condition, String message) {
-        for (int tick = 0; tick < 400; tick++) {
-            if (condition.getAsBoolean()) return;
-            context.waitTicks(1);
-        }
-        String serverState = server.computeOnServer(instance -> {
-            ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
-            var inventory = runtime.store().snapshot(projectId).join().orElseThrow().inventory();
-            ServerLevel level = instance.getLevel(Level.OVERWORLD);
-            var chunk = level.getChunkSource().getChunkNow(
-                    oldWorld.container().getX() >> 4, oldWorld.container().getZ() >> 4);
-            return "inventory=" + inventory + ", current="
-                    + runtime.areas().isInventoryCurrent(projectId, inventory)
-                    + ", pending=" + runtime.areas().hasPendingWork()
-                    + ", oldChunkLoaded=" + (chunk != null);
-        });
-        String clientState = context.computeOnClient(client -> {
-            var store = ProjectViewClient.current().flatMap(ProjectViewClient::projectStore).orElse(null);
-            var token = ProjectViewClient.current().orElseThrow()
-                    .viewToken(ProjectViewScope.project(projectId));
-            return "view=" + token + ", warehouseWorld=" + (store == null ? null : store.warehouseWorld())
-                    + ", unavailable=" + (store != null && store.warehouseUnavailable())
-                    + ", hasSnapshot=" + (store != null && store.hasWarehouseSnapshot())
-                    + ", warehouse=" + (store == null ? null : store.warehouse())
-                    + ", rendered=" + StagingAreaRenderer.getInstance()
-                    .getProjectWarehouseContainers(projectId)
-                    + ", projectedAreas=" + ClientSessionManager.current().orElseThrow().rendering()
-                    .allProjectAreas();
-        });
-        throw new AssertionError(message + "; server " + serverState + "; client " + clientState);
     }
 
     private static void await(ClientGameTestContext context, BooleanSupplier condition, String message) {
