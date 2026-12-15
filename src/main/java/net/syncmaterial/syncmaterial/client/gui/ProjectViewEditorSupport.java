@@ -62,7 +62,11 @@ public final class ProjectViewEditorSupport {
                     };
             if (request > 0 && target != null && tracker.sent(version, request)
                     && EditorResponseRouter.register(request, tracker, target, listener)) return request;
-            tracker.unconfirmed(version);
+            if (editSession != null) {
+                editSession.discard(areaId, version);
+            } else {
+                tracker.unconfirmed(version);
+            }
             return -1;
         }
         ClientPlayNetworking.send(legacyPacket);

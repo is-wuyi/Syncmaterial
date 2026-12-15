@@ -7,6 +7,8 @@ import java.util.WeakHashMap;
 import javax.annotation.Nullable;
 
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
+import net.syncmaterial.syncmaterial.network.ClientProtocolState;
+import net.syncmaterial.syncmaterial.network.ProtocolVersion;
 
 /**
  * Edit state owned by the parent area editor and shared with its sub-region screens.
@@ -74,7 +76,9 @@ final class AreaEditSession {
     /** Register one target at the same version used by its debounced or immediate payload. */
     synchronized long edit(int areaId, ProjectViewEditorSupport.EditFence fence) {
         long version = this.tracker.edit();
-        registerPending(areaId, version, fence);
+        if (ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS)) {
+            registerPending(areaId, version, fence);
+        }
         return version;
     }
 

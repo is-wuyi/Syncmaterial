@@ -294,6 +294,43 @@ class AreaEditSessionTest {
     }
 
     @Test
+    void requestFailureDiscardsMatchingPendingVersion() {
+        AreaSelection selection = selectionWithAreas();
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        GuiStagingAreaEditorSubRegion child = newChild(selection, selection.getSubRegionBox("区域A"));
+        AreaEditSession shared = parent.editSession();
+        current.when(ProjectViewClient::current).thenReturn(Optional.empty());
+
+        child.sendCoordinateUpdate(Corner.CORNER_1);
+
+        long version = shared.tracker().version();
+        assertFalse(shared.isRegistered(1, version),
+                "request<=0/target=null 时必须清掉本次匹配版本，不得残留 INFLIGHT");
+        assertEquals(EditorSaveTracker.State.UNCONFIRMED, shared.tracker().state());
+    }
+
+    @Test
+    void routerRegistrationFailureDiscardsOnlyFailedTarget() {
+        AreaSelection selection = selectionWithAreas();
+        GuiStagingAreaEditorNormal parent = newParent(selection);
+        GuiStagingAreaEditorSubRegion childA = newChild(selection, selection.getSubRegionBox("区域A"));
+        GuiStagingAreaEditorSubRegion childB = newChild(selection, selection.getSubRegionBox("区域B"));
+        AreaEditSession shared = parent.editSession();
+        childA.sendCoordinateUpdate(Corner.CORNER_1);
+        long versionA = shared.tracker().version();
+        ProjectViewCommandC2SPacket commandA = commandForArea(1);
+        requestIds.set(commandA.requestId());
+
+        childB.sendCoordinateUpdate(Corner.CORNER_1);
+
+        long versionB = shared.tracker().version();
+        assertFalse(shared.isRegistered(2, versionB), "router 注册重复失败必须丢弃 B");
+        assertTrue(shared.isRegistered(1, versionA), "B 注册失败不得清掉仍在途的 A");
+        assertEquals(EditorSaveTracker.State.UNCONFIRMED, shared.tracker().state());
+        assertEquals(1, EditorResponseRouter.pendingCount(), "路由中只保留原 A 请求");
+    }
+
+    @Test
     void closingParentSessionReleasesAndUnregistersSharedState() {
         AreaSelection selection = selectionWithAreas();
         GuiStagingAreaEditorNormal parent = newParent(selection);

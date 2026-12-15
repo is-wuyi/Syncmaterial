@@ -139,6 +139,7 @@ class AreaCoordinateEditorTest {
             assertEquals(-1, packet.getValue().areaId(), "legacy 的 0 目标必须统一映射为 -1");
             assertEquals("UPDATE", packet.getValue().action());
             assertEquals(EditorSaveTracker.State.UNCONFIRMED, fixture.tracker.state());
+            assertFalse(fixture.session().hasPendingTargets(), "旧协议无 ACK，不得登记协议5 pending");
         }
     }
 
