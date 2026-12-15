@@ -3,8 +3,12 @@ package net.syncmaterial.syncmaterial.server.ingest;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import net.fabricmc.loader.api.FabricLoader;
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
@@ -18,6 +22,9 @@ import net.minecraft.resources.Identifier;
 *///?}
 
 public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
+    private static final Duration REGISTRATION_LOG_INTERVAL = Duration.ofSeconds(30);
+    private static final int MAX_METADATA_NAME_LENGTH = 256;
+
     @FunctionalInterface
     interface ContextSource {
         Object get() throws ReflectiveOperationException;
@@ -30,13 +37,25 @@ public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
     private Path root;
     private Consumer<Object> consumer;
     private final ContextSource contextSource;
+    private final RegistrationFailureReporter registrationFailures;
+    private Object registrationCandidate;
 
     public SyncmaticaDiscoveryAdapter() {
         this(SyncmaticaDiscoveryAdapter::serverContext);
     }
 
     SyncmaticaDiscoveryAdapter(ContextSource contextSource) {
-        this.contextSource = java.util.Objects.requireNonNull(contextSource);
+        this(contextSource, System::nanoTime, REGISTRATION_LOG_INTERVAL,
+                (message, error) -> SyncMaterial.LOGGER.warn(message, error),
+                (message, error) -> SyncMaterial.LOGGER.debug(message, error));
+    }
+
+    SyncmaticaDiscoveryAdapter(ContextSource contextSource, LongSupplier clock, Duration logInterval,
+                               BiConsumer<String, Throwable> warningOutput,
+                               BiConsumer<String, Throwable> debugOutput) {
+        this.contextSource = Objects.requireNonNull(contextSource);
+        this.registrationFailures = new RegistrationFailureReporter(
+                clock, logInterval, warningOutput, debugOutput);
     }
 
     @Override
@@ -56,6 +75,10 @@ public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
         try {
             Object candidate = contextSource.get();
             if (candidate == context) return;
+            if (candidate != registrationCandidate) {
+                registrationCandidate = candidate;
+                registrationFailures.reset();
+            }
             detach();
             if (!isValidServerContext(candidate)) return;
             Class<?> contextType = candidate.getClass();
@@ -69,13 +92,14 @@ public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
             manager = target;
             root = targetRoot;
             consumer = callback;
+            registrationFailures.reset();
             SyncMaterial.LOGGER.info("实验后端已接入所属世界的 Syncmatica 服务端发现事件");
         } catch (ReflectiveOperationException error) {
             detach();
-            SyncMaterial.LOGGER.debug("Syncmatica 服务端上下文尚未就绪，文件发现继续工作", error);
+            registrationFailures.debug("Syncmatica 服务端上下文尚未就绪，文件发现继续工作", error);
         } catch (RuntimeException error) {
             detach();
-            SyncMaterial.LOGGER.warn("接入 Syncmatica 服务端发现事件失败", error);
+            registrationFailures.warn("接入 Syncmatica 服务端发现事件失败", error);
         }
     }
 
@@ -109,6 +133,8 @@ public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
         detach();
         runtime = null;
         expectedConfig = null;
+        registrationCandidate = null;
+        registrationFailures.reset();
     }
 
     private void accept(Object origin, Object originManager, Path originRoot, Object placement) {
@@ -178,6 +204,9 @@ public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
             Object value = owner.getClass().getMethod("getName").invoke(owner);
             if (value != null) ownerName = value.toString();
         }
+        if (name.length() > MAX_METADATA_NAME_LENGTH || ownerName.length() > MAX_METADATA_NAME_LENGTH) {
+            throw new IllegalArgumentException("Syncmatica placement name or owner exceeds 256 characters");
+        }
         return new SchematicMetadata(id.toString(), name, realFile, hash, new PlayerIdentity(null, ownerName));
     }
 
@@ -226,5 +255,49 @@ public final class SyncmaticaDiscoveryAdapter implements LifecycleHook {
         //?} else {
         /*return entrypoint.getMethod("getContext", ResourceLocation.class).invoke(null, key);
         *///?}
+    }
+
+    /** Fixed-memory registration log gate with the discovery reporter's 30-second semantics. */
+    private static final class RegistrationFailureReporter {
+        private final LongSupplier clock;
+        private final long intervalNanos;
+        private final BiConsumer<String, Throwable> warningOutput;
+        private final BiConsumer<String, Throwable> debugOutput;
+        private boolean logged;
+        private long lastLogNanos;
+
+        private RegistrationFailureReporter(LongSupplier clock, Duration interval,
+                                            BiConsumer<String, Throwable> warningOutput,
+                                            BiConsumer<String, Throwable> debugOutput) {
+            this.clock = Objects.requireNonNull(clock);
+            Objects.requireNonNull(interval);
+            if (interval.isNegative() || interval.isZero()) {
+                throw new IllegalArgumentException("Registration log interval must be positive");
+            }
+            this.intervalNanos = interval.toNanos();
+            this.warningOutput = Objects.requireNonNull(warningOutput);
+            this.debugOutput = Objects.requireNonNull(debugOutput);
+        }
+
+        private synchronized void reset() {
+            logged = false;
+        }
+
+        private void warn(String message, Throwable error) {
+            if (shouldLog()) warningOutput.accept(message, error);
+        }
+
+        private void debug(String message, Throwable error) {
+            if (shouldLog()) debugOutput.accept(message, error);
+        }
+
+        private synchronized boolean shouldLog() {
+            long now = clock.getAsLong();
+            long elapsed = now - lastLogNanos;
+            if (logged && elapsed >= 0 && elapsed < intervalNanos) return false;
+            logged = true;
+            lastLogNanos = now;
+            return true;
+        }
     }
 }
