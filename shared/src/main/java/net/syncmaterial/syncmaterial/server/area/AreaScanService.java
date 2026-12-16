@@ -101,6 +101,13 @@ public final class AreaScanService implements AutoCloseable {
     private final Map<Long, PendingReason> reasons = new HashMap<>();
     private final Map<String, Set<Long>> projectReasons = new HashMap<>();
     private final Map<String, Long> requiredRevision = new HashMap<>();
+    /** Projects whose latest committed write still needs an inventory-watermark proof. */
+    private final Set<String> projectWatermarkPending = new LinkedHashSet<>();
+    private boolean projectWatermarkInFlight;
+    private long projectWatermarkRetryAtNanos;
+    private long projectWatermarkSequence;
+    private final Set<String> projectWatermarkFailed = new LinkedHashSet<>();
+    private final FailureLog projectWatermarkFailures = new FailureLog();
     private long nextReasonId;
 
     private final Queue<ChunkKey> reconcileQueue = new java.util.ArrayDeque<>();
@@ -400,6 +407,11 @@ public final class AreaScanService implements AutoCloseable {
         // A fresh load is new evidence: retry immediately instead of waiting for a backoff.
         state.scanRetryAtNanos = 0;
         state.dirtyRetryAtNanos = 0;
+        if (!state.staleMarkInFlight) {
+            // The full read this load schedules supersedes any failed stale-mark retry.
+            state.stalePending = 0;
+            state.staleRetryAtNanos = 0;
+        }
         state.sequence++;
         if (!catalog.areasCovering(chunk).isEmpty()) {
             markScan(state, false);
@@ -506,6 +518,7 @@ public final class AreaScanService implements AutoCloseable {
             requestEpoch();
         }
         resumeDueChunkRetries();
+        resumeDueProjectWatermarkRetry();
         maybeRefreshCatalog();
         reconcileLoadedChunks(budget);
         processDirty(budget);
@@ -584,7 +597,11 @@ public final class AreaScanService implements AutoCloseable {
         for (ChunkState state : new ArrayList<>(chunks.values())) {
             boolean scanDue = state.scanRetryAtNanos != 0 && now - state.scanRetryAtNanos >= 0;
             boolean dirtyDue = state.dirtyRetryAtNanos != 0 && now - state.dirtyRetryAtNanos >= 0;
-            if (!scanDue && !dirtyDue) {
+            boolean staleDue = state.stalePending > 0 && !state.staleMarkInFlight
+                    && state.staleRetryAtNanos != 0 && now - state.staleRetryAtNanos >= 0;
+            boolean watermarkDue = state.watermarkPending > 0 && !state.watermarkReadInFlight
+                    && state.watermarkRetryAtNanos != 0 && now - state.watermarkRetryAtNanos >= 0;
+            if (!scanDue && !dirtyDue && !staleDue && !watermarkDue) {
                 continue;
             }
             if (scanDue) {
@@ -593,9 +610,27 @@ public final class AreaScanService implements AutoCloseable {
             if (dirtyDue) {
                 state.dirtyRetryAtNanos = 0;
             }
+            if (staleDue) {
+                state.staleRetryAtNanos = 0;
+                startStaleMark(state);
+            }
+            if (watermarkDue) {
+                state.watermarkRetryAtNanos = 0;
+                requestWatermark(state);
+            }
             syncState(state);
             enqueueDirty(state);
         }
+    }
+
+    /** One failed project-level watermark read keeps its fence until a due backoff retry proves it. */
+    private void resumeDueProjectWatermarkRetry() {
+        if (projectWatermarkPending.isEmpty() || projectWatermarkInFlight
+                || !retryDue(projectWatermarkRetryAtNanos, clock.getAsLong())) {
+            return;
+        }
+        projectWatermarkRetryAtNanos = 0;
+        requestProjectWatermark();
     }
 
     private void reconcileLoadedChunks(TickBudget budget) {
@@ -1293,20 +1328,53 @@ public final class AreaScanService implements AutoCloseable {
         }
         state.stalePending++;
         ensureReason(state, projects);
+        startStaleMark(state);
+        syncState(state);
+    }
+
+    /**
+     * Marks one unloaded chunk stale at a time. A failure keeps the pending reason (and its
+     * project fence) and arms the same monotonic backoff used by scan/dirty retries; a
+     * successful mark settles every coalesced request for this chunk. A fresh load or a full
+     * rescan supersedes the retry because that scan will rewrite the authoritative coverage.
+     */
+    private void startStaleMark(ChunkState state) {
+        if (!open.get() || state.staleMarkInFlight || state.stalePending == 0
+                || !retryDue(state.staleRetryAtNanos, clock.getAsLong())) {
+            return;
+        }
+        state.staleMarkInFlight = true;
+        state.staleRetryAtNanos = 0;
         backend.markChunkStale(state.chunk).whenComplete((rows, error) -> enqueue(() -> {
             if (!open.get()) {
                 return;
             }
-            state.stalePending--;
-            if (error != null) {
-                LOGGER.warn("区块扫描发现未加载后标记过期失败: {}", state.chunk, error);
-            } else {
-                broadcast(projectsForChunk(state.chunk));
+            state.staleMarkInFlight = false;
+            if (loadedChunks.contains(state.chunk)) {
+                // A reload started a fresh full read: it owns coverage now, so the old
+                // stale retry must not keep the chunk fenced.
+                state.stalePending = 0;
+                state.staleRetryAtNanos = 0;
+                if (error == null) {
+                    broadcast(projectsForChunk(state.chunk));
+                    captureWatermark(state, projectsForChunk(state.chunk));
+                }
+                syncState(state);
+                return;
             }
+            if (error != null) {
+                long now = clock.getAsLong();
+                state.staleRetryAtNanos = now + AUTO_RETRY_NANOS;
+                reportChunkFailure(state, "区块扫描发现未加载后标记过期失败，保留待处理并按退避重试",
+                        error, now);
+                syncState(state);
+                return;
+            }
+            state.stalePending = 0;
+            broadcast(projectsForChunk(state.chunk));
             captureWatermark(state, projectsForChunk(state.chunk));
             syncState(state);
         }));
-        syncState(state);
     }
 
     // ==================================================================
@@ -1520,6 +1588,9 @@ public final class AreaScanService implements AutoCloseable {
                 || (dimensionOnly && (world == null || world.isBlank()))) {
             return false;
         }
+        if (projectWatermarkPending.contains(projectId)) {
+            return false;
+        }
         Set<Long> pending = projectReasons.get(projectId);
         if (pending != null && !pending.isEmpty()) {
             if (!dimensionOnly) {
@@ -1538,6 +1609,7 @@ public final class AreaScanService implements AutoCloseable {
 
     public boolean hasPendingWork() {
         return !open.get() || !catalogApplied || !reasons.isEmpty()
+                || !projectWatermarkPending.isEmpty() || projectWatermarkInFlight
                 || refreshInFlight.get() > 0 || !rescans.isEmpty();
     }
 
@@ -1550,18 +1622,60 @@ public final class AreaScanService implements AutoCloseable {
         if (projects.isEmpty()) {
             return;
         }
-        Set<String> copy = Set.copyOf(projects);
+        projectWatermarkSequence++;
+        projectWatermarkPending.addAll(projects);
+        requestProjectWatermark();
+    }
+
+    /**
+     * Project-level watermark proof after committed config/scan changes. A failed read keeps
+     * every affected project fenced (no earlier revision may pass) and retries through the
+     * shared monotonic backoff. A read caught by a newer commit keeps the fence and queues
+     * another read; only the read covering the latest sequence releases the affected views.
+     */
+    private void requestProjectWatermark() {
+        if (!open.get() || projectWatermarkInFlight || projectWatermarkPending.isEmpty()
+                || !retryDue(projectWatermarkRetryAtNanos, clock.getAsLong())) {
+            return;
+        }
+        long sequence = projectWatermarkSequence;
+        Set<String> captured = Set.copyOf(projectWatermarkPending);
+        projectWatermarkInFlight = true;
+        projectWatermarkRetryAtNanos = 0;
         backend.inventoryRevision().whenComplete((revision, error) -> enqueue(() -> {
             if (!open.get()) {
                 return;
             }
+            projectWatermarkInFlight = false;
             if (error != null) {
-                LOGGER.warn("读取区域库存版本失败", error);
+                long now = clock.getAsLong();
+                projectWatermarkRetryAtNanos = now + AUTO_RETRY_NANOS;
+                projectWatermarkFailed.addAll(captured);
+                if (projectWatermarkFailures.shouldLog(now)) {
+                    projectWatermarkFailures.markLogged(now);
+                    failureLog.accept("读取区域库存版本失败，保留待处理并按退避重试", error);
+                }
                 return;
             }
-            for (String projectId : copy) {
+            for (String projectId : captured) {
                 requiredRevision.merge(projectId, revision, Math::max);
             }
+            if (sequence != projectWatermarkSequence) {
+                // A newer commit arrived while this read was in flight; keep the pending
+                // fence and read again so the latest revision is proven before release.
+                requestProjectWatermark();
+                return;
+            }
+            projectWatermarkPending.removeAll(captured);
+            Set<String> recovered = new LinkedHashSet<>(captured);
+            recovered.retainAll(projectWatermarkFailed);
+            projectWatermarkFailed.removeAll(captured);
+            if (!recovered.isEmpty()) {
+                // The earlier broadcast happened while the failed fence was still active;
+                // publish the settled known=true state once the watermark is confirmed.
+                broadcastReady(recovered);
+            }
+            requestProjectWatermark();
         }));
     }
 
@@ -1570,28 +1684,58 @@ public final class AreaScanService implements AutoCloseable {
             return;
         }
         state.watermarkPending++;
-        Set<String> copy = Set.copyOf(projects);
+        requestWatermark(state);
+        syncState(state);
+    }
+
+    /**
+     * One watermark read at a time per chunk. A read failure keeps {@code watermarkPending}
+     * (and therefore the project reason and the old required revision fence) and retries
+     * through the shared monotonic backoff; only a successful read settles one request and
+     * merges its revision monotonically.
+     */
+    private void requestWatermark(ChunkState state) {
+        if (!open.get() || state.watermarkReadInFlight || state.watermarkPending == 0
+                || !retryDue(state.watermarkRetryAtNanos, clock.getAsLong())) {
+            return;
+        }
+        Set<String> projects = state.projects.isEmpty()
+                ? projectsForChunk(state.chunk) : Set.copyOf(state.projects);
+        if (projects.isEmpty()) {
+            // No project owns this chunk anymore, so no view needs the fence.
+            state.watermarkPending = 0;
+            state.watermarkRetryAtNanos = 0;
+            syncState(state);
+            return;
+        }
+        state.watermarkReadInFlight = true;
+        state.watermarkRetryAtNanos = 0;
+        long reasonBefore = state.reasonId;
+        Set<String> released = reasonBefore == 0 ? Set.of() : Set.copyOf(state.projects);
         backend.inventoryRevision().whenComplete((revision, error) -> enqueue(() -> {
             if (!open.get()) {
                 return;
             }
-            long reasonBefore = state.reasonId;
-            Set<String> released = reasonBefore == 0 ? Set.of() : Set.copyOf(state.projects);
-            state.watermarkPending--;
+            state.watermarkReadInFlight = false;
             if (error != null) {
-                LOGGER.warn("读取区块库存版本失败", error);
-            } else {
-                for (String projectId : copy) {
-                    requiredRevision.merge(projectId, revision, Math::max);
-                }
+                long now = clock.getAsLong();
+                state.watermarkRetryAtNanos = now + AUTO_RETRY_NANOS;
+                reportChunkFailure(state, "读取区块库存版本失败，保留待处理并按退避重试", error, now);
+                syncState(state);
+                return;
+            }
+            state.watermarkPending--;
+            for (String projectId : projects) {
+                requiredRevision.merge(projectId, revision, Math::max);
             }
             syncState(state);
-            if (error == null && reasonBefore != 0 && state.reasonId == 0) {
+            if (reasonBefore != 0 && state.reasonId == 0) {
                 // The last broadcast happened while this chunk still counted as pending,
                 // so subscribers received known=false. Once the watermark is confirmed and
                 // the project has no pending reasons, publish the settled snapshot again.
                 broadcastReady(released);
             }
+            requestWatermark(state);
         }));
     }
 
@@ -1799,6 +1943,10 @@ public final class AreaScanService implements AutoCloseable {
         reasons.clear();
         projectReasons.clear();
         requiredRevision.clear();
+        projectWatermarkPending.clear();
+        projectWatermarkFailed.clear();
+        projectWatermarkInFlight = false;
+        projectWatermarkRetryAtNanos = 0;
         pendingRefreshFutures.forEach(future ->
                 future.completeExceptionally(new IllegalStateException("area scanner is closed")));
         pendingRefreshFutures.clear();
@@ -1844,6 +1992,12 @@ public final class AreaScanService implements AutoCloseable {
         /** Automatic retry deadlines after scan/dirty storage or source failures (0 = none). */
         private long scanRetryAtNanos;
         private long dirtyRetryAtNanos;
+        /** Failed stale-mark retry deadline and single-flight guard (pending count stays > 0). */
+        private long staleRetryAtNanos;
+        private boolean staleMarkInFlight;
+        /** Failed watermark re-read deadline and single-flight guard (pending count stays > 0). */
+        private long watermarkRetryAtNanos;
+        private boolean watermarkReadInFlight;
         private final FailureLog failures = new FailureLog();
         /** Bumped per accepted scan request; an op only clears requests it captured. */
         private long scanRequestSequence;

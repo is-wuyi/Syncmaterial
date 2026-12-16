@@ -1199,6 +1199,143 @@ class AreaScanServiceTest {
     }
 
     @Test
+    void staleMarkFailureKeepsChunkFencedUntilBackoffRetrySucceeds() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        ChunkKey chunk = chunk(0, 0);
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+        long oldRevision = fixture.backend.revision;
+
+        fixture.backend.failMarkStale = true;
+        fixture.service.chunkUnloaded(chunk);
+        fixture.runTicks(6);
+        assertEquals(1, fixture.backend.markStaleCalls, "the unload must attempt the stale mark once");
+        assertTrue(fixture.backend.stales.isEmpty(), "a failed stale mark must not be recorded as stale");
+        assertTrue(fixture.service.hasPendingWork(), "a failed stale mark must keep the chunk fenced");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
+                "the old committed view must stay not-current");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)),
+                "even the newest committed revision must stay fenced until the stale mark succeeds");
+
+        int frozenCalls = fixture.backend.markStaleCalls;
+        fixture.runTicks(300);
+        assertEquals(frozenCalls, fixture.backend.markStaleCalls,
+                "a failed stale mark must not be retried every tick");
+
+        fixture.backend.failMarkStale = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(8);
+        assertTrue(fixture.backend.stales.contains(chunk),
+                "the due backoff retry must mark the unloaded chunk stale");
+        tickUntil(fixture.service, () -> "the recovered stale mark must release its fence",
+                () -> !fixture.service.hasPendingWork());
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
+                "an old revision must remain fenced after the stale watermark advances");
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+    }
+
+    @Test
+    void fullReloadScanSupersedesFailedStaleMarkRetry() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        ChunkKey chunk = chunk(0, 0);
+
+        fixture.backend.failMarkStale = true;
+        fixture.service.chunkUnloaded(chunk);
+        fixture.runTicks(6);
+        assertTrue(fixture.service.hasPendingWork());
+        assertEquals(1, fixture.backend.markStaleCalls);
+
+        fixture.source.loaded.add(chunk);
+        fixture.service.chunkLoaded(chunk);
+        fixture.runTicks(20);
+        tickUntil(fixture.service, () -> "the reloaded chunk must settle through its full scan",
+                () -> !fixture.service.hasPendingWork());
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+        assertTrue(fixture.backend.stales.isEmpty(),
+                "a reload must not leave the failed stale mark as an authoritative stale row");
+
+        int supersededCalls = fixture.backend.markStaleCalls;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(20);
+        assertEquals(supersededCalls, fixture.backend.markStaleCalls,
+                "the full rescan must supersede the old stale-mark retry");
+    }
+
+    @Test
+    void chunkWatermarkReadFailureKeepsReasonAndRetriesWithBackoff() {
+        Fixture fixture = new Fixture();
+        fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
+        fixture.loaded(0, 0);
+        fixture.runTicks(20);
+        ChunkKey chunk = chunk(0, 0);
+        long oldRevision = fixture.backend.revision;
+
+        fixture.backend.failInventoryRevision = true;
+        fixture.service.chunkUnloaded(chunk);
+        fixture.runTicks(6);
+        assertTrue(fixture.backend.stales.contains(chunk));
+        assertTrue(fixture.service.hasPendingWork(),
+                "a failed watermark read must keep the pending reason");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
+                "the old revision must not pass after a failed watermark read");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)),
+                "the stale reason must stay fenced until the watermark is read successfully");
+
+        int frozenCalls = fixture.backend.inventoryRevisionCalls;
+        fixture.runTicks(300);
+        assertEquals(frozenCalls, fixture.backend.inventoryRevisionCalls,
+                "a failed watermark read must not be retried every tick");
+
+        fixture.backend.failInventoryRevision = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(8);
+        tickUntil(fixture.service, () -> "the watermark retry must settle the chunk",
+                () -> !fixture.service.hasPendingWork());
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
+                "an old revision must remain fenced after the watermark advances");
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+    }
+
+    @Test
+    void projectWatermarkReadFailureFencesAffectedProjectsUntilRetrySucceeds() {
+        Fixture fixture = new Fixture();
+        fixture.runTicks(4);
+        assertFalse(fixture.service.hasPendingWork());
+
+        fixture.backend.failInventoryRevision = true;
+        fixture.backend.addArea(area(1, PROJECT, 0, 15, 0, 15));
+        fixture.service.refreshConfiguration();
+        fixture.runTicks(6);
+        assertTrue(fixture.service.hasPendingWork(),
+                "a failed project watermark read must keep the affected project pending");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)),
+                "the affected project must not become current before the watermark is confirmed");
+
+        int frozenCalls = fixture.backend.inventoryRevisionCalls;
+        fixture.runTicks(300);
+        assertEquals(frozenCalls, fixture.backend.inventoryRevisionCalls,
+                "a failed project watermark must not spin on every tick");
+        assertTrue(fixture.failures.count() >= 1, "the watermark failure must be reported");
+
+        fixture.backend.failInventoryRevision = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
+        fixture.runTicks(8);
+        tickUntil(fixture.service, () -> "the project watermark retry must release its fence",
+                () -> !fixture.service.hasPendingWork());
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+        assertTrue(fixture.broadcasts.contains(PROJECT),
+                "recovering from a failed watermark must republish the settled known state");
+    }
+
+    @Test
     void partialDirtyApplyFailureKeepsSuccessfulAreaAndRecoversTheRest() {
         Fixture fixture = new Fixture();
         fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
@@ -1476,6 +1613,8 @@ class AreaScanServiceTest {
         private boolean failDirtyBegins;
         private boolean failDirtyApply;
         private boolean failInvalidation;
+        private boolean failMarkStale;
+        private boolean failInventoryRevision;
         private final Set<Integer> failChunkBeginAreas = new HashSet<>();
         private final Set<Integer> failChunkApplyAreas = new HashSet<>();
         private final Set<Integer> failDirtyBeginAreas = new HashSet<>();
@@ -1485,6 +1624,8 @@ class AreaScanServiceTest {
         private int chunkApplyCalls;
         private int dirtyBeginCalls;
         private int dirtyApplyCalls;
+        private int markStaleCalls;
+        private int inventoryRevisionCalls;
         private final List<CompletableFuture<Optional<ScanToken>>> pendingBegins = new ArrayList<>();
         private final List<ScanToken> pendingBeginTokens = new ArrayList<>();
         private final List<CompletableFuture<Optional<ScanToken>>> pendingContainerBegins = new ArrayList<>();
@@ -1695,6 +1836,10 @@ class AreaScanServiceTest {
 
         @Override
         public CompletableFuture<Integer> markChunkStale(ChunkKey chunk) {
+            markStaleCalls++;
+            if (failMarkStale) {
+                return simulatedFailure();
+            }
             stales.add(chunk);
             complete.remove(chunk);
             dirtyState.remove(chunk);
@@ -1704,6 +1849,10 @@ class AreaScanServiceTest {
 
         @Override
         public CompletableFuture<Long> inventoryRevision() {
+            inventoryRevisionCalls++;
+            if (failInventoryRevision) {
+                return simulatedFailure();
+            }
             if (deferRevision) {
                 CompletableFuture<Long> pending = new CompletableFuture<>();
                 pendingRevisions.add(pending);
