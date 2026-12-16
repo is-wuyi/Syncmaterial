@@ -1,8 +1,5 @@
 package net.syncmaterial.syncmaterial.gametest.common;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +29,7 @@ import net.syncmaterial.syncmaterial.core.AreaSpec;
 import net.syncmaterial.syncmaterial.core.MaterialSnapshot;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
+import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import net.syncmaterial.syncmaterial.core.TeamAction;
 import net.syncmaterial.syncmaterial.core.TeamCommand;
 import net.syncmaterial.syncmaterial.core.TeamOutcome;
@@ -42,8 +40,8 @@ import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 /**
  * 可复用的 Foundation 生产 store 夹具。
  *
- * <p>数据全部来自生产链路：真实 {@code syncmatica/placements.json} + 真实压缩 litematic 经
- * {@code PlacementsDiscovery -> IngestService -> SqliteProjectStore} 导入；区域与容器库存经
+ * <p>数据全部来自生产链路：真实压缩 litematic 经生产 {@code IngestService} 解码并提交到
+ * {@code SqliteProjectStore}（与 placements 发现链共用同一 ingest 服务）；区域与容器库存经
  * {@code AreaScanService} 扫描真实方块实体；玩家背包经真实 {@code InventoryUpdateC2SPacket}
  * 回流；团队经真实 {@code TeamManagementService}/{@code SqliteProjectStore}。
  * 不写旧库、不构造伪造网络包，也不直接向 store 插入行。</p>
@@ -55,9 +53,9 @@ public final class FoundationStoreFixture {
 
     private FoundationStoreFixture() {}
 
-    /** 一个已经通过真实发现/导入提交的 Foundation 项目。 */
+    /** 一个已经通过生产 IngestService/真实解码提交的 Foundation 项目。 */
     public record Project(String id, String name, String itemId, long required, int materialId,
-                          Path placementsFile, Path schematicFile) {}
+                          Path schematicFile) {}
 
     /** 项目备货区与全局仓库（含真实桶方块位置）。 */
     public record Areas(String world, int stagingId, int warehouseId,
@@ -67,7 +65,11 @@ public final class FoundationStoreFixture {
     public record Inventory(long staging, long warehouse) {}
 
     /**
-     * 写入真实 placements/litematic 并等待生产发现导入提交；只断言文件与发现结果，不动 store。
+     * 写入真实压缩 litematic，经生产 {@code IngestService} 解码并提交到 {@code SqliteProjectStore}。
+     *
+     * <p>不手写 placements 文件：真实 Syncmatica 服务端会按自身 manager 状态重写
+     * {@code placements.json}，手写文档会被覆盖成完整空清单并触发发现链删除，导致夹具在
+     * 断线/重连等长时序中丢失。这里走发现链同一个 ingest 服务，避免伪造外部状态。</p>
      */
     public static Project seedProject(ClientGameTestContext ctx, TestDedicatedServerContext server,
             String label, Block block, long required) {
@@ -77,23 +79,20 @@ public final class FoundationStoreFixture {
         String hash = UUID.randomUUID().toString();
         Path schematicFile = FabricLoader.getInstance().getGameDir().resolve("syncmatics")
                 .toAbsolutePath().normalize().resolve(hash + ".litematic");
-        String placementsText = placementsDocument(projectId, hash, displayName);
         server.computeOnServer(instance -> {
             try {
                 Files.createDirectories(schematicFile.getParent());
                 LitematicFixtures.writeSchematic(schematicFile, block, Math.toIntExact(required));
-                Path placementsFile = placementsFile(runtime(instance));
-                Files.createDirectories(placementsFile.getParent());
-                if (Files.isRegularFile(placementsFile)) {
-                    assertEmptyWorld(placementsFile);
-                }
-                Files.writeString(placementsFile, placementsText);
             } catch (IOException error) {
-                throw new AssertionError("无法写入 Foundation 真实发现夹具", error);
+                throw new AssertionError("无法写入 Foundation litematic 夹具", error);
             }
+            ServerPlayer player = requirePlayer(instance);
+            PlayerIdentity owner = new PlayerIdentity(player.getUUID(), player.getName().getString());
+            runtime(instance).ingest(new SchematicMetadata(projectId, displayName, schematicFile,
+                    hash, owner)).join();
             return null;
         });
-        await(ctx, "真实 placements 发现导入", () -> server.computeOnServer(instance -> {
+        await(ctx, "生产 IngestService 导入", () -> server.computeOnServer(instance -> {
             ServerRuntime runtime = runtime(instance);
             return runtime.store().findProject(projectId).join()
                     .filter(project -> project.hash().equals(hash))
@@ -102,7 +101,7 @@ public final class FoundationStoreFixture {
         }));
         MaterialSnapshot material = server.computeOnServer(instance -> {
             ProjectSnapshot project = runtime(instance).store().findProject(projectId).join()
-                    .orElseThrow(() -> new AssertionError("真实发现的项目不存在: " + projectId));
+                    .orElseThrow(() -> new AssertionError("生产导入的项目不存在: " + projectId));
             TeamState team = runtime(instance).store().teamState(projectId).join()
                     .orElseThrow(() -> new AssertionError("真实导入缺少团队状态: " + projectId));
             if (team.owner() == null || !OWNER_NAME.equals(team.owner().name())) {
@@ -113,9 +112,7 @@ public final class FoundationStoreFixture {
                     .findFirst()
                     .orElseThrow(() -> new AssertionError("真实导入缺少材料 " + itemId));
         });
-        Path placementsFile = server.computeOnServer(instance -> placementsFile(runtime(instance)));
-        return new Project(projectId, displayName, itemId, required, material.id(),
-                placementsFile, schematicFile);
+        return new Project(projectId, displayName, itemId, required, material.id(), schematicFile);
     }
 
     /**
@@ -206,7 +203,6 @@ public final class FoundationStoreFixture {
                 runtime.removeProject(project.id()).join();
                 runtime.requestBroadcast(project.id());
             }
-            deleteQuietly(project.placementsFile());
             deleteQuietly(project.schematicFile());
             return null;
         });
@@ -224,40 +220,6 @@ public final class FoundationStoreFixture {
             ctx.waitTicks(STEP_TICKS);
         }
         throw new AssertionError("Foundation 生产 store 夹具等待超时: " + phase);
-    }
-
-    private static Path placementsFile(ServerRuntime runtime) {
-        return runtime.worldRoot().resolve("syncmatica").resolve("placements.json");
-    }
-
-    private static void assertEmptyWorld(Path placements) throws IOException {
-        String text = Files.readString(placements);
-        if (text.isBlank()) return;
-        JsonObject root;
-        try {
-            root = JsonParser.parseString(text).getAsJsonObject();
-        } catch (RuntimeException error) {
-            throw new AssertionError("Foundation 夹具要求干净世界，placements 无法解析", error);
-        }
-        JsonArray entries = root.getAsJsonArray("placements");
-        if (entries == null || !entries.isEmpty()) {
-            throw new AssertionError("Foundation 夹具要求干净世界，placements 非空: " + text);
-        }
-    }
-
-    private static String placementsDocument(String projectId, String hash, String displayName) {
-        JsonObject entry = new JsonObject();
-        entry.addProperty("id", projectId);
-        entry.addProperty("hash", hash);
-        entry.addProperty("display_name", displayName);
-        JsonObject owner = new JsonObject();
-        owner.addProperty("name", OWNER_NAME);
-        entry.add("owner", owner);
-        JsonArray entries = new JsonArray();
-        entries.add(entry);
-        JsonObject root = new JsonObject();
-        root.add("placements", entries);
-        return root.toString();
     }
 
     private static String itemId(Block block) {
