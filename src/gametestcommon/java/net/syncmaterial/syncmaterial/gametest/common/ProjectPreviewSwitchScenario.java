@@ -1,22 +1,28 @@
 package net.syncmaterial.syncmaterial.gametest.common;
 
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
 import net.syncmaterial.syncmaterial.SyncMaterial;
+import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
+import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.gui.MaterialListEntry;
 import net.syncmaterial.syncmaterial.client.gui.SyncMaterialList;
 import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 import net.syncmaterial.syncmaterial.core.InterestKind;
+import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
+import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
 /** Real two-project proof that browsing is read-only and only explicit promotion moves inventory. */
 public final class ProjectPreviewSwitchScenario {
@@ -164,6 +170,83 @@ public final class ProjectPreviewSwitchScenario {
                 waitActiveProgress(context, projectB);
                 assertActiveRole(context, projectB, false);
                 backend.afterProjectSwitches(context, server, projectA, projectB, materialA);
+
+                // 预览项目真实删除：服务端生产入口删除后，客户端必须提示原因并回到活动材料页。
+                context.runOnClient(client -> requireTrue(
+                        SyncMaterialClient.requestMaterialList(projectA), "删除回归：A 预览请求未发送"));
+                waitPreviewProgress(context, projectA);
+                SyncMaterialList activeBeforeDeletion = activeList(context);
+                if (activeBeforeDeletion == null
+                        || !projectB.equals(activeBeforeDeletion.getSchematicId())) {
+                    throw new AssertionError("删除回归：删除前活动模型不是 B");
+                }
+                require(context, () -> context.computeOnClient(client ->
+                        ClientScreenAccess.currentScreen(client) == ClientSessionManager.current()
+                                .orElseThrow().projectCoordinator().previewScreen()),
+                        "删除回归：A 预览页未显示");
+                String previewTitle = context.computeOnClient(client -> {
+                    SyncMaterialList preview = ClientSessionManager.current().orElseThrow()
+                            .projectCoordinator().previewMaterialList();
+                    if (preview == null || !projectA.equals(preview.getSchematicId())) {
+                        throw new AssertionError("删除回归：A 预览模型缺失");
+                    }
+                    return preview.getTitle();
+                });
+                if (previewTitle == null || previewTitle.isBlank()) {
+                    throw new AssertionError("删除回归：A 预览标题缺失");
+                }
+                String expectedDeletionMessage = context.computeOnClient(client ->
+                        fi.dy.masa.malilib.util.StringUtils.translate(
+                                "syncmaterial.gui.result.preview_deleted_returned", previewTitle));
+                long[] activeView = context.computeOnClient(client -> {
+                    var token = ClientSessionManager.current().orElseThrow().projectView()
+                            .viewToken(ProjectViewScope.project(projectB));
+                    return token == null ? null : new long[]{token.viewId(), token.generation()};
+                });
+                if (activeView == null) throw new AssertionError("删除回归：活动项目 B 缺少视图租约");
+                require(context, () -> context.computeOnClient(client -> {
+                    var session = ClientSessionManager.current().orElseThrow();
+                    return session.projectView().previewStore().isPresent()
+                            && session.projectView().previewProjectId()
+                            .filter(projectA::equals).isPresent();
+                }), "删除回归：A 预览租约未建立");
+
+                deleteProjectThroughRuntime(server, projectA);
+
+                require(context, () -> context.computeOnClient(client -> {
+                    var session = ClientSessionManager.current().orElseThrow();
+                    var coordinator = session.projectCoordinator();
+                    var materialScreen = coordinator.materialScreen();
+                    return coordinator.previewMaterialList() == null
+                            && coordinator.previewScreen() == null
+                            && session.projectView().previewStore().isEmpty()
+                            && session.projectView().previewProjectId().isEmpty()
+                            && coordinator.materialList() != null
+                            && projectB.equals(coordinator.materialList().getSchematicId())
+                            && materialScreen != null && !materialScreen.isPreviewMode()
+                            && projectB.equals(materialScreen.getSchematicId())
+                            && ClientScreenAccess.currentScreen(client) == materialScreen
+                            && hasGuiMessage(materialScreen, expectedDeletionMessage);
+                }), "预览项目删除后未提示原因或未恢复活动材料页");
+                require(context, () -> context.computeOnClient(client -> {
+                    var token = ClientSessionManager.current().orElseThrow().projectView()
+                            .viewToken(ProjectViewScope.project(projectB));
+                    return token != null && token.viewId() == activeView[0]
+                            && token.generation() == activeView[1];
+                }), "预览项目删除后活动项目租约发生变化");
+                if (activeList(context) != activeBeforeDeletion) {
+                    throw new AssertionError("预览项目删除后活动材料模型被替换");
+                }
+                require(context, () -> server.computeOnServer(instance -> {
+                    var runtime = ServerRuntimeRegistry.get(instance);
+                    if (runtime == null || !runtime.isOpen()) return false;
+                    var projectViews = runtime.views().views(projectB, InterestKind.MATERIALS);
+                    return runtime.views().views(projectA, InterestKind.MATERIALS).isEmpty()
+                            && projectViews.size() == 1
+                            && projectViews.get(0).viewId() == activeView[0]
+                            && projectViews.get(0).generation() == activeView[1]
+                            && runtime.interests().projectCount() == 1;
+                }), "预览项目删除后服务端残留预览兴趣或为无关项目打开了视图");
             } finally {
                 context.runOnClient(client -> {
                     ProjectViewClient.current().ifPresent(view -> view.closeProject(true));
@@ -311,6 +394,49 @@ public final class ProjectPreviewSwitchScenario {
     private static void waitForInterest(ClientGameTestContext context, Backend backend,
             TestDedicatedServerContext server, String projectId, InterestKind kind, String message) {
         require(context, () -> backend.hasInterest(server, projectId, kind), message);
+    }
+
+    /** 服务端生产删除入口：runtime 会在下一 tick 广播 DELETED，而不是只删数据库行。 */
+    private static void deleteProjectThroughRuntime(TestDedicatedServerContext server, String projectId) {
+        server.computeOnServer(instance -> {
+            var runtime = ServerRuntimeRegistry.get(instance);
+            if (runtime == null || !runtime.isOpen()) {
+                throw new AssertionError("删除回归缺少已打开的 Foundation runtime");
+            }
+            runtime.removeProject(projectId).join();
+            return null;
+        });
+    }
+
+    /** MaLiLib 界面提示没有读取接口；动态合同通过反射读取提示文本，避免只验证 mock。 */
+    private static boolean hasGuiMessage(GuiMaterialList screen, String expected) {
+        if (screen == null || expected == null || expected.isBlank()) return false;
+        try {
+            Field rendererField = fi.dy.masa.malilib.gui.GuiBase.class.getDeclaredField("messageRenderer");
+            rendererField.setAccessible(true);
+            Object renderer = rendererField.get(screen);
+            Field messagesField = renderer.getClass().getDeclaredField("messages");
+            messagesField.setAccessible(true);
+            Object stored = messagesField.get(renderer);
+            if (!(stored instanceof List<?> messages)) return false;
+            String wanted = normalizeGuiText(expected);
+            for (Object message : messages) {
+                Field linesField = message.getClass().getDeclaredField("messageLines");
+                linesField.setAccessible(true);
+                Object lines = linesField.get(message);
+                if (!(lines instanceof List<?> texts)) continue;
+                StringBuilder joined = new StringBuilder();
+                for (Object line : texts) joined.append(line);
+                if (normalizeGuiText(joined.toString()).contains(wanted)) return true;
+            }
+            return false;
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError("读取 MaLiLib 界面提示失败: " + error);
+        }
+    }
+
+    private static String normalizeGuiText(String text) {
+        return text.replaceAll("\\s+", "");
     }
 
     private static void requireTrue(boolean value, String message) {
