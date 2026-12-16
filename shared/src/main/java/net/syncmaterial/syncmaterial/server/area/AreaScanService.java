@@ -103,8 +103,8 @@ public final class AreaScanService implements AutoCloseable {
     private final Map<String, Long> requiredRevision = new HashMap<>();
     /** Projects whose latest committed write still needs an inventory-watermark proof. */
     private final Set<String> projectWatermarkPending = new LinkedHashSet<>();
-    private boolean projectWatermarkInFlight;
-    private long projectWatermarkRetryAtNanos;
+    private volatile boolean projectWatermarkInFlight;
+    private volatile long projectWatermarkRetryAtNanos;
     private long projectWatermarkSequence;
     private final Set<String> projectWatermarkFailed = new LinkedHashSet<>();
     private final FailureLog projectWatermarkFailures = new FailureLog();

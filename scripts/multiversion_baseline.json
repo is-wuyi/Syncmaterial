@@ -118,8 +118,8 @@
     }
   },
   "junit": {
-    "shared_min_tests": 532,
-    "platform_min_tests": 741,
+    "shared_min_tests": 611,
+    "platform_min_tests": 750,
     "required_classes": {
       "shared": [
         "net.syncmaterial.syncmaterial.client.DimensionChangeTrackerTest",
@@ -547,6 +547,8 @@
       "syncmaterial.gui.result.invalid_request",
       "syncmaterial.gui.result.not_claimed",
       "syncmaterial.gui.result.preview_failed",
+      "syncmaterial.gui.result.preview_deleted",
+      "syncmaterial.gui.result.preview_deleted_returned",
       "syncmaterial.gui.result.project_missing",
       "syncmaterial.gui.result.stale_materials",
       "syncmaterial.gui.result.superseded",
@@ -674,6 +676,12 @@
         "s": 1
       },
       "syncmaterial.gui.result.preview_failed": {
+        "s": 1
+      },
+      "syncmaterial.gui.result.preview_deleted": {
+        "s": 1
+      },
+      "syncmaterial.gui.result.preview_deleted_returned": {
         "s": 1
       },
       "syncmaterial.message.protocol.client_too_old": {
