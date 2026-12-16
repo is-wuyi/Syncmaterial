@@ -139,6 +139,38 @@ class RunLogGateTest(unittest.TestCase):
                                encoding="utf-8")
         self.assertIn("1 required tests failed :(", GUARD.run_log_text(self.latest))
 
+    def test_start_before_pass_in_order_is_accepted(self):
+        self.assertEqual([], self.problems(self.tag("START") + self.tag("PASS")))
+
+    def test_pass_before_start_is_rejected(self):
+        self.assertIn(self.CLASS + " PASS before START",
+                      self.problems(self.tag("PASS") + self.tag("START")))
+
+    def test_pass_before_start_across_other_test_tags_is_rejected(self):
+        other = "SYNCMATERIAL_CLIENT_TEST_START %s OtherClient\n" % self.MOD
+        self.assertIn(self.CLASS + " PASS before START",
+                      self.problems(other + self.tag("PASS") + self.tag("START")))
+
+    def test_pass_before_start_across_rotation_is_rejected(self):
+        self.rotate("2026-11-13-1.log.gz", self.LAUNCH + self.tag("PASS"))
+        self.latest.write_text(self.tag("START"), encoding="utf-8")
+        self.assertIn(self.CLASS + " PASS before START",
+                      self.problems(GUARD.run_log_text(self.latest)))
+
+    def test_duplicate_pass_is_rejected(self):
+        self.assertIn(self.CLASS + " PASS=2",
+                      self.problems(self.tag("START") + self.tag("PASS") + self.tag("PASS")))
+
+    def test_duplicate_start_after_pass_is_rejected(self):
+        self.assertIn(self.CLASS + " START=2",
+                      self.problems(self.tag("PASS") + self.tag("START") + self.tag("START")))
+
+    def test_missing_start_is_rejected_even_with_pass(self):
+        self.assertIn(self.CLASS + " START=0", self.problems(self.tag("PASS")))
+
+    def test_missing_pass_is_rejected_even_with_start(self):
+        self.assertIn(self.CLASS + " PASS=0", self.problems(self.tag("START")))
+
 
 class StaticFindingGateTest(unittest.TestCase):
     def test_new_findings_fail_even_below_global_count_limit(self):
@@ -539,3 +571,58 @@ class WP10ATestLayerGuardTest(unittest.TestCase):
                              for name in required))
         self.assertIn("net.syncmaterial.syncmaterial.network.LegacyWireGoldenTest", required)
         self.assertNotIn("syncmaterial-test", baseline["client_entries_expected"])
+
+
+class ClientRunTagOrderTest(unittest.TestCase):
+    MOD = "syncmaterial-foundation-test"
+    CLASS = "example.RequiredClient"
+    OTHER = "example.OtherClient"
+    NODE = "1.21.7"
+    LABEL = "foundation-client"
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.log = self.root / ".runs" / self.NODE / self.LABEL / "logs/latest.log"
+        self.log.parent.mkdir(parents=True)
+
+    def write_tags(self, *entries):
+        lines = ["SYNCMATERIAL_CLIENT_TEST_%s %s %s" % (status, self.MOD, cls)
+                 for status, cls in entries]
+        self.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def catalog(self, classes):
+        return {self.MOD: {"client": [(cls, None) for cls in classes]}}
+
+    def run_client(self, classes):
+        guard = GUARD.Guard(self.root, {})
+        guard.client_run(self.NODE, self.LABEL, self.MOD, self.catalog(classes))
+        return guard.results["client.%s.%s" % (self.NODE, self.LABEL)]
+
+    def test_exact_start_then_pass_evidence_passes(self):
+        self.write_tags(("START", self.CLASS), ("PASS", self.CLASS))
+        status, _ = self.run_client([self.CLASS])
+        self.assertEqual(GUARD.PASS, status)
+
+    def test_exact_counts_with_pass_before_start_fail(self):
+        self.write_tags(("PASS", self.CLASS), ("START", self.CLASS))
+        status, message = self.run_client([self.CLASS])
+        self.assertEqual(GUARD.FAIL, status)
+        self.assertIn(self.CLASS + " PASS before START", message)
+
+    def test_missing_start_fails_even_when_exact_pass_is_present(self):
+        self.write_tags(("PASS", self.CLASS))
+        status, message = self.run_client([self.CLASS])
+        self.assertEqual(GUARD.FAIL, status)
+        self.assertIn(self.CLASS + " START=0", message)
+
+    def test_metadata_exact_selection_is_still_required(self):
+        self.write_tags(("START", self.CLASS), ("PASS", self.CLASS))
+        status, message = self.run_client([self.CLASS, self.OTHER])
+        self.assertEqual(GUARD.FAIL, status)
+        self.assertIn(self.OTHER + " START=0", message)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1501,13 +1501,24 @@ def client_tags(text):
 
 
 def validate_tags(problems, mod_id, expected, tags):
+    """Require exactly one START and PASS per metadata class, in log order.
+
+    The tags list preserves the log/rotation order produced by client_tags.
+    Counting alone would accept a PASS that arrived before its START (for
+    example a stale PASS borrowed from an earlier launch); order is part of
+    the execution evidence.
+    """
     for cls in expected:
-        starts = [t for t in tags if t[1] == mod_id and t[2] == cls and t[0] == "START"]
-        passes = [t for t in tags if t[1] == mod_id and t[2] == cls and t[0] == "PASS"]
+        positions = [(index, tag[0]) for index, tag in enumerate(tags)
+                     if tag[1] == mod_id and tag[2] == cls and tag[0] in ("START", "PASS")]
+        starts = [index for index, status in positions if status == "START"]
+        passes = [index for index, status in positions if status == "PASS"]
         if len(starts) != 1:
             problems.append("%s START=%d" % (cls, len(starts)))
         if len(passes) != 1:
             problems.append("%s PASS=%d" % (cls, len(passes)))
+        if len(starts) == 1 and len(passes) == 1 and passes[0] < starts[0]:
+            problems.append("%s PASS before START" % cls)
 
 
 def junit_summary(directory):
