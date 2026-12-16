@@ -192,6 +192,8 @@ public class StagingAreaRenderer implements IRenderer
          * 切到某个项目：只清掉其他项目的备货区数据（含按项目归属的容器/引用），
          * global 仓库定义与 legacy 全局容器快照原样保留。
          * 这样项目之间切换不会把上个项目的备货区线框带进新项目。
+         * renderEnabled 是连接内的用户显示偏好，不随权威投影切换清除；
+         * 项目删除与断线仍分别由 removeRenderData 与 clearAllSelections 清理。
          */
         public void activateProject(String projectId)
         {
@@ -211,10 +213,6 @@ public class StagingAreaRenderer implements IRenderer
             for (String key : List.copyOf(this.projectWarehouseReferences.keySet()))
             {
                 if (!projectId.equals(key)) this.projectWarehouseReferences.remove(key);
-            }
-            for (String key : List.copyOf(this.renderEnabled.keySet()))
-            {
-                if (!projectId.equals(key)) this.renderEnabled.remove(key);
             }
             for (String key : List.copyOf(this.schematicNames.keySet()))
             {

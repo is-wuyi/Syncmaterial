@@ -37,7 +37,8 @@ import static net.syncmaterial.syncmaterial.gametest.foundation.FoundationUiMigr
  * <p>旧入口用旧库 manager 直写 + 旧广播验证全量替换、隐藏开关、无关项目隔离与断线清理。
  * Foundation 场景改为真实协议 5 区域动作（ADD／UPDATE／DELETE）经生产适配器写入并发布，
  * 断言客户端权威投影整体替换：保留真实 area ID 与新坐标、删除已删区域、丢弃旧名称；
- * 无关项目删除不得清空当前项目投影；刷新不得重置用户隐藏开关；断线后权威投影必须清空。</p>
+ * 无关项目删除不得清空当前项目投影；同项目刷新与跨项目切换均不得重置用户隐藏开关；
+ * 断线后权威投影必须清空。</p>
  */
 public final class FoundationStagingAreaSnapshotClientGameTest implements FabricClientGameTest {
     @Override
@@ -81,11 +82,27 @@ public final class FoundationStagingAreaSnapshotClientGameTest implements Fabric
                     int deletedId = areaIdNamed(context, fixtureProject.id(), "Deleted");
                     int unchangedId = areaIdNamed(context, fixtureProject.id(), "Unchanged");
 
-                    context.runOnClient(client -> StagingAreaRenderer.getInstance()
-                            .setRenderEnabled(fixtureProject.id(), false));
+                    context.runOnClient(client -> {
+                        StagingAreaRenderer.getInstance().setRenderEnabled(fixtureProject.id(), false);
+                        StagingAreaRenderer.getInstance().setRenderEnabled(unrelated, false);
+                    });
                     if (context.computeOnClient(client -> StagingAreaRenderer.getInstance()
                             .isRenderEnabled(fixtureProject.id()))) {
                         throw new AssertionError("测试前置：隐藏线框开关未关闭");
+                    }
+
+                    switchEditorProject(context, unrelated);
+                    switchEditorProject(context, fixtureProject.id());
+                    await(context, "切回原项目后权威区域未恢复",
+                            () -> areaNames(context, fixtureProject.id())
+                                    .equals(Set.of("Old name", "Deleted", "Unchanged")));
+                    if (context.computeOnClient(client -> StagingAreaRenderer.getInstance()
+                            .isRenderEnabled(fixtureProject.id()))) {
+                        throw new AssertionError("切换项目再切回重置了原项目的线框隐藏开关");
+                    }
+                    if (context.computeOnClient(client -> StagingAreaRenderer.getInstance()
+                            .isRenderEnabled(unrelated))) {
+                        throw new AssertionError("切换项目再切回删除了其他项目的线框隐藏开关");
                     }
 
                     // 无关项目删除（真实生产删除）不得清空当前项目投影。
@@ -164,6 +181,14 @@ public final class FoundationStagingAreaSnapshotClientGameTest implements Fabric
                 throw new AssertionError("协议 5 区域动作未发送: " + action);
             }
         });
+    }
+
+    private static void switchEditorProject(ClientGameTestContext context, String projectId) {
+        context.runOnClient(client -> ProjectViewClient.current().orElseThrow().openEditor(projectId));
+        await(context, "编辑器项目切换未被接受: " + projectId,
+                () -> context.computeOnClient(client -> ProjectViewClient.current().orElseThrow()
+                        .projectStore().filter(store -> store.valid() && store.scope().isProject()
+                                && projectId.equals(store.scope().projectId())).isPresent()));
     }
 
     private static int areaIdNamed(ClientGameTestContext context, String projectId, String name) {
