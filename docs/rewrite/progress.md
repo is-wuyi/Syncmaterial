@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-16 |
-| 当前阶段 | beta.20 WP10旧业务实际退场本地验收完成，默认Foundation与单业务实现，验证CI待完成；WP11未开始 |
+| 当前阶段 | beta.20 WP10旧业务实际退场已完成，默认Foundation与单业务实现，本地、验证与主线CI均通过；WP11未开始 |
 | 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta20-legacy-retirement` |
-| 最新已验收实现 | beta.20 WP10旧业务实际退场，默认Foundation与单业务实现，本地完整矩阵及51项严格守卫通过，实现提交、验证CI与主线集成待完成，详见§4ZD |
+| 最新已验收实现 | [`1a66b07`](https://github.com/is-wuyi/Syncmaterial/commit/1a66b07274802366fe6fc2d520982f6323c45c9c)：beta.20 WP10旧业务实际退场，默认Foundation与单业务实现，本地、验证与主线CI通过并已集成，详见§4ZD |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.20本地验收完成；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.20本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **切换为 Foundation**；旧后端业务按删除DAG退场，不再维持双后端默认路径 |
 | 本批范围 | WP10实际删除、默认Foundation、独有覆盖移植及构建／CI／演示更新；不迁移旧库、不进入WP11或正式发布 |
 | 当前边界 | 旧库不导入／迁移／覆盖／删除原文件；历史协议与客户端兼容延至稳定版后；WP11与正式发布待全部任务完成后另行评估 |
-| 发布状态 | beta.19已集成主开发分支；beta.20本地完整矩阵与严格守卫通过，实现提交、验证CI、主线集成及公开演示待完成；未打tag、未release、未部署正式服 |
+| 发布状态 | beta.20已集成主开发分支，主线CI全部成功且Foundation demo-pages已部署；未打tag、未release、未部署正式服，WP11未开始 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
 
@@ -429,7 +429,7 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
-## 4ZD. beta.20 WP10旧业务实际退场（本地验收通过，验证CI待完成）
+## 4ZD. beta.20 WP10旧业务实际退场（本地、验证与主线CI通过）
 
 以beta.19最终主线`955bc18`为基线。用户已明确现在可以删除旧业务、默认后端／客户端无需继续等待，当前无人使用模组且版本仍属早期阶段；旧库情况不阻塞退场，历史迁移与兼容和正式发布均延后。默认切换Foundation，客户端跟随服务端与当前协议，不保留另一套独立客户端业务后端。
 
@@ -437,10 +437,12 @@
 - **退场实施结果**：生产删除已按DAG完成32个旧实现文件退役，组合根只注册Foundation；18项独有客户端覆盖全部迁移到Foundation，并补重复扫描稳定值、仓库GUI名称和真实C2S并发JOIN／LEAVE。38个Foundation客户端入口已注册且类文件齐全。旧`gametest`／`legacytest`层、legacy optional运行与旧探针已删除，公共协议／wire测试保留；构建、CI和demo已切到Foundation。各组定向场景均实际通过，最终仍以整合树完整矩阵为准。
 - **最终本地验收**：2026-12-16最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，34分47秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，0警告／0缺证据／0失败；134项Python合同测试通过。shared 606项，平台744／744／741项（前两节点744，26.2为741），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1。SpotBugs shared 0、平台各2且无新增。三个beta.20 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。503份受控输入的验后逐文件SHA-256清单与最终候选完全一致，清单摘要为`ff9f637dbc13d35c5a6f3e0787c1f2900e405dc70865f6476d147066f1741f2d`。
 - **退场修正与失败边界**：三节点最低单测下限按实际741修正；Loom `configureTests`移除后，Foundation与optional客户端显式固定`--username Player0`，恢复真实离线身份。已成功修订改为只交付一次、失败未交付修订仍可重试，避免旧initial失败完成撤销新快照。重复扫描先等客户端恢复新鲜再比较稳定值，恢复后禁止的是更高代次的重试，不把同代次合法迟到广播误判为新重试。Fabric `NetworkSynchronizer`与一次SQLite关闭超时均保留失败记录，重跑通过但不宣称框架／环境时序已根治；最终数量以本次整合树的XML、日志和严格守卫为准。
+- **最终验证与主线集成**：最终提交`1a66b07274802366fe6fc2d520982f6323c45c9c`对应[验证CI 49816261755](https://github.com/is-wuyi/Syncmaterial/actions/runs/49816261755)，9项测试／汇总全部成功，demo-pages按验证分支规则跳过。随后将该提交快进`rewrite/backend-foundation`并推送，未改写历史或纳入主工作区受保护未跟踪目录。
+- **主线CI与公开演示**：[主线CI 49818470044](https://github.com/is-wuyi/Syncmaterial/actions/runs/49818470044)的preflight、shared、三节点平台／客户端及统一summary、独立demo-pages全部成功。完整[Foundation离线演示](https://is-wuyi.github.io/Syncmaterial/demos/49818470044/)为1.21.8 Foundation 38个步骤全部PASS，run、完整commit `1a66b07274802366fe6fc2d520982f6323c45c9c`与beta.20匹配，公开素材仅含CI离线Player0／测试世界。`AGENTS.md`也已同步为Foundation单后端的真实数据流、注册时序、数据库和核心模块，不再把已删除实现当作当前架构。
 - **旧库与兼容边界**：不导入、迁移、覆盖或删除旧库原文件；历史协议与真实历史客户端兼容在稳定版后重新建立基线，当前不为此保留第二套业务实现。协议5／最低兼容1／schema3暂不因内部退场改变，Hello和已发布包线格式继续保留。
 - **版本与发布边界**：当前阶段按alpha理解，但版本字符串不擅自重置；正式版、tag、release和正式服使用在全部任务完成后另行评估，本批不执行。
 
-本批实际删除与本地验收已完成；实现提交、验证CI、主线集成与公开演示结果必须按实际运行另行记录，不能由本地结果预写。
+本批实际删除与本地、验证、主线CI验收均已完成并集成主开发分支；WP11终态审查、历史兼容和正式发布在全部任务完成后另行评估。
 
 ## 4ZC. beta.19 WP10准入与WP9残余收尾（本地、验证与主线CI通过）
 
