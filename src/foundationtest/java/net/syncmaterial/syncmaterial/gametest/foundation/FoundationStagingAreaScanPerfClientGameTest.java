@@ -130,8 +130,19 @@ public final class FoundationStagingAreaScanPerfClientGameTest implements Fabric
                 long[] second = rescanAndMeasure(context, server, fixtureProject.id());
                 LOGGER.info("[FoundationScanPerf] 重复 rescan 稳定耗时 {} ms（{} tick）", second[0], second[1]);
                 // rescanAndMeasure 已等到本次扫描真实应用（库存 revision 前进且回到 known）。
-                // 重扫的 stale 标记与应用之间可能有短暂窗口，这里不再插入固定 waitTicks，
-                // 避免把下一轮 dirty 扫描的瞬时 stale 状态误当最终结果。
+                // 客户端的陈旧标记与新快照是独立渠道：必须再等它恢复 fresh 后才比较稳定值，
+                // 不能用固定 tick 猜测窗口，也不能把合法瞬时 preparationKnown=false 当回归。
+                await(context, "重复扫描后客户端材料页未恢复新鲜 6400 存量", () -> context.computeOnClient(client -> {
+                    if (!(ClientScreenAccess.currentScreen(client) instanceof GuiMaterialList gui)) {
+                        return false;
+                    }
+                    MaterialListEntry entry = findEntry(gui, STONE);
+                    return entry != null
+                            && entry.getCountTotal() == EXPECTED_STONE
+                            && entry.getStagingCount() == EXPECTED_STONE
+                            && entry.getCountMissing() == 0L
+                            && gui.getMaterialList().isPreparationKnown();
+                }));
                 ServerSnapshot secondServer = captureServerSnapshot(server, fixtureProject.id(), positions);
                 ClientSnapshot secondClient = captureClientSnapshot(context, fixtureProject.id());
                 assertRepeatedScanStable(firstServer, secondServer, firstClient, secondClient);

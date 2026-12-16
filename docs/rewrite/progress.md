@@ -435,8 +435,8 @@
 
 - **实际删除与覆盖门槛**：先建立Foundation测试夹具并迁移18项legacy独有客户端覆盖，再按生产DAG删除旧存储、协作、扫描、发现、旧网络业务和parser／statistics引擎，最后清理测试层、构建、守卫、CI与demo后端。未映射或未移植的覆盖不得直接消失。
 - **退场实施结果**：生产删除已按DAG完成32个旧实现文件退役，组合根只注册Foundation；18项独有客户端覆盖全部迁移到Foundation，并补重复扫描稳定值、仓库GUI名称和真实C2S并发JOIN／LEAVE。38个Foundation客户端入口已注册且类文件齐全。旧`gametest`／`legacytest`层、legacy optional运行与旧探针已删除，公共协议／wire测试保留；构建、CI和demo已切到Foundation。各组定向场景均实际通过，最终仍以整合树完整矩阵为准。
-- **最终本地验收**：2026-12-16最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，30分48秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，0警告／0缺证据／0失败；134项Python合同测试通过。shared 606项，平台744／744／741项（前两节点744，26.2为741），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1。SpotBugs shared 0、平台各2且无新增。三个beta.20 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。503份受控输入的验后逐文件SHA-256清单与最终候选完全一致，清单摘要为`f454fec63c71827a4addf1af1a8256573d042e4de8a9899c72e9b726eb3ab771`。
-- **退场修正与失败边界**：三节点最低单测下限按实际741修正；Loom `configureTests`移除后，Foundation与optional客户端显式固定`--username Player0`，恢复真实离线身份。终审又发现已成功修订可被旧initial失败完成重复接受，已改为完成修订只交付一次、失败未交付修订仍可重试，并通过客户端恢复场景。一次Fabric `NetworkSynchronizer`崩溃仅重跑，未关闭同步器或修改断言；基线误算、首轮守卫诊断合同和注册合并问题均保留记录后修正。最终数量以本次整合树的XML、日志和严格守卫为准。
+- **最终本地验收**：2026-12-16最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，34分47秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，0警告／0缺证据／0失败；134项Python合同测试通过。shared 606项，平台744／744／741项（前两节点744，26.2为741），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1。SpotBugs shared 0、平台各2且无新增。三个beta.20 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。503份受控输入的验后逐文件SHA-256清单与最终候选完全一致，清单摘要为`ff9f637dbc13d35c5a6f3e0787c1f2900e405dc70865f6476d147066f1741f2d`。
+- **退场修正与失败边界**：三节点最低单测下限按实际741修正；Loom `configureTests`移除后，Foundation与optional客户端显式固定`--username Player0`，恢复真实离线身份。已成功修订改为只交付一次、失败未交付修订仍可重试，避免旧initial失败完成撤销新快照。重复扫描先等客户端恢复新鲜再比较稳定值，恢复后禁止的是更高代次的重试，不把同代次合法迟到广播误判为新重试。Fabric `NetworkSynchronizer`与一次SQLite关闭超时均保留失败记录，重跑通过但不宣称框架／环境时序已根治；最终数量以本次整合树的XML、日志和严格守卫为准。
 - **旧库与兼容边界**：不导入、迁移、覆盖或删除旧库原文件；历史协议与真实历史客户端兼容在稳定版后重新建立基线，当前不为此保留第二套业务实现。协议5／最低兼容1／schema3暂不因内部退场改变，Hello和已发布包线格式继续保留。
 - **版本与发布边界**：当前阶段按alpha理解，但版本字符串不擅自重置；正式版、tag、release和正式服使用在全部任务完成后另行评估，本批不执行。
 

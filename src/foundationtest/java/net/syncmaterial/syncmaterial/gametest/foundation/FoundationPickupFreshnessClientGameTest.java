@@ -207,10 +207,11 @@ public final class FoundationPickupFreshnessClientGameTest implements FabricClie
                 600, "recovered pickup snapshot with 32 stone");
         assertRenderedConsistent("recovered pickup", recovered);
 
-        // fresh 完成之后（含等待期间已到达）的每条发布都不得再出现 unavailable。
+        // 重试会创建新的视图代次；同一视图内，服务端仍可能发布后续暂态 unknown。
+        // 成功必须停止“新的重试代次”，但不能把同代次的合法迟到广播误判为客户端重试。
         context.waitTicks(160);
         for (Event event : recorder.eventsAfter(recovered.index())) {
-            if (event.warehouseUnavailable()) {
+            if (event.warehouseUnavailable() && event.generation() > recovered.generation()) {
                 throw new AssertionError("fresh completion must stop all later retries: " + event);
             }
         }
