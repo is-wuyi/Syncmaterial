@@ -33,10 +33,10 @@ JAVA_HOME=<Java25> ./gradlew testOptionalDependencies
 # 单节点调试／验证
 JAVA_HOME=<Java25> ./gradlew :1.21.7:checkPlatform
 JAVA_HOME=<Java25> ./gradlew :1.21.8:runFoundationClientGameTest
-JAVA_HOME=<Java25> ./gradlew :26.2:runClientGameTest
+JAVA_HOME=<Java25> ./gradlew :26.2:runFoundationClientGameTest
 ```
 
-聚合任务必须显式覆盖共享模块和所有节点；缺任务、未注册测试或空选集不视为成功。纯测试、平台单测、旧后端／Foundation GameTest、客户端与实际 Litematica oracle 分别报告，不能重复统计共享测试。
+聚合任务必须显式覆盖共享模块和所有节点；缺任务、未注册测试或空选集不视为成功。纯测试、平台单测、Foundation GameTest、客户端与实际 Litematica oracle 分别报告，不能重复统计共享测试。
 
 产物位于 `versions/<Minecraft>/build/libs/`，每个 jar 只声明对应 Minecraft 和 Java 范围。共享业务装配一次，检查整个嵌套依赖闭包无重复业务类；SQLite 驱动必须存在。含注册表／ItemStack 的 codec 按节点验证，不要求跨 Minecraft 的字节完全一致。
 
@@ -47,7 +47,7 @@ python3 -I scripts/verify_multiversion.py --root . --scope all --strict
 python3 -I scripts/verify_multiversion.py --root . --node 1.21.7 --scope package,spotbugs --strict
 ```
 
-每个服务端、客户端和缺依赖运行目录分别清理，不能让某个任务擦掉另一后端的日志。缺可选依赖任务实际剥离依赖 jar 并使用独立测试 mod／类加载组，不禁用 Fabric 的正常类路径隔离。
+每个 Foundation 服务端、客户端和缺依赖运行目录分别清理，不能让某个任务擦掉另一运行的日志。缺可选依赖任务实际剥离依赖 jar 并使用独立测试 mod／类加载组，不禁用 Fabric 的正常类路径隔离。
 
 ## detached 与并行工作
 
@@ -78,4 +78,4 @@ Foundation 客户端包含实际 Litematica 材料规则对照，三个节点各
 
 发现结构性阻塞时先说明失败证据、已完成部分和调整建议；不删除测试、不静默关闭功能、不退回两份业务代码。
 
-默认仍是旧后端，Foundation 用独立 `runtime-v2.sqlite`；不自动导入旧业务库，不切换正式服，不打 tag。真实区域扫描在多版本基座之后接入，见 [区域扫描重写](area-scanning.md)。
+beta.20 起默认后端为 Foundation，继续使用独立 `runtime-v2.sqlite`；不自动导入旧业务库，历史兼容与正式发布延后，不打 tag。真实区域扫描在多版本基座之后接入，见 [区域扫描重写](area-scanning.md)。

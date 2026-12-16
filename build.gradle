@@ -199,6 +199,8 @@ afterEvaluate {
         property 'fabric.client.gametest', ''
         property 'fabric.client.gametest.modid', 'syncmaterial-foundation-test'
         property 'fabric.client.gametest.testModResourcesPath', foundationResources.absolutePath
+        // configureTests 曾默认提供 Player0；独立 Foundation 运行必须显式保持离线身份一致。
+        programArgs '--username', 'Player0'
         runDir = new File(runRoot, 'foundation-client').absolutePath
     }
     loom.mods {
@@ -264,6 +266,7 @@ afterEvaluate {
                 property 'fabric.client.gametest', ''
                 property 'fabric.client.gametest.modid', 'syncmaterial-optional-test'
                 property 'fabric.client.gametest.testModResourcesPath', optionalResources.absolutePath
+                programArgs '--username', 'Player0'
             } else {
                 property 'fabric-api.gametest', ''
                 property 'fabric-api.gametest.filter', 'syncmaterial-optional-test:optional_*'

@@ -141,8 +141,10 @@ final class FoundationDeliveryTracker {
             }
         }
         if (state.pendingRevision >= 0 && revision <= state.pendingRevision) return null;
-        if (revision < state.deliveredRevision
-                || revision == state.deliveredRevision && !initial) return null;
+        // A completed revision must never be delivered twice. In particular, an older initial
+        // refresh may not fail after a newer fresh snapshot has already completed; failed
+        // (not delivered) revisions remain retryable with the same revision value.
+        if (revision <= state.deliveredRevision) return null;
         state.pendingRevision = revision;
         return new WarehouseRevisionToken(view.playerId(), view.connection(), projectId,
                 view.viewId(), view.generation(), revision);

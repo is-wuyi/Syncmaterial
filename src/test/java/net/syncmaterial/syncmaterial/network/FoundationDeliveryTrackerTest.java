@@ -169,9 +169,8 @@ class FoundationDeliveryTrackerTest {
         tracker.completeWarehouseRevision(first);
         assertFalse(tracker.acceptWarehouseRevision(first));
         assertNull(tracker.beginWarehouseRevision(view(1, 1, 1), 5, false));
-        var initial = tracker.beginWarehouseRevision(view(1, 1, 1), 5, true);
-        assertNotNull(initial);
-        assertTrue(tracker.acceptWarehouseRevision(initial));
+        assertNull(tracker.beginWarehouseRevision(view(1, 1, 1), 5, true),
+                "a late initial failure must not overwrite an already completed fresh revision");
         assertNull(tracker.beginWarehouseRevision(view(1, 1, 1), 5, true));
         assertNull(tracker.beginWarehouseRevision(view(1, 1, 1), 5, false));
     }
@@ -220,7 +219,8 @@ class FoundationDeliveryTrackerTest {
         assertTrue(tracker.acceptWarehouseRevision(reopened));
         tracker.completeWarehouseRevision(reopened);
         assertNull(tracker.beginWarehouseRevision(view(1, 2, 2), 5, false));
-        assertNotNull(tracker.beginWarehouseRevision(view(1, 2, 2), 5, true));
+        assertNull(tracker.beginWarehouseRevision(view(1, 2, 2), 5, true),
+                "the reopened view must not accept a duplicate initial completion after success");
         assertNull(tracker.beginWarehouseRevision(view(1, 1, 1), 6, false));
     }
 

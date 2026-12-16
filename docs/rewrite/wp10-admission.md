@@ -1,6 +1,6 @@
 # WP10 准入、删除依赖与覆盖保全
 
-> 基线：beta.18 主线 `be862365bc63b9df70f0cc110168439edd67b108`。本文在 beta.19 准入与解耦批次建立，记录当前证据和执行门槛，**不是 legacy 删除、默认后端切换、旧库迁移或发布授权**。
+> 基线：beta.18 主线 `be862365bc63b9df70f0cc110168439edd67b108`。本文在 beta.19 准入与解耦批次建立。2026-12-16用户进一步明确授权 beta.20 开始实际删除并默认Foundation；旧库不迁移，历史兼容与正式发布延后。本文继续作为覆盖和验收门槛，不把删除授权等同于允许丢失有效测试。
 
 ## 1. 当前结论
 
@@ -22,11 +22,11 @@ Foundation 的材料、团队、区域、库存、项目视图、客户端会话
 |---|---|---|
 | W0 零调用门面 | `SyncMaterial.getShared*` 六项及精确基线例外 | beta.18 已完成 |
 | W1 公共组合根与测试归位 | `NetworkLifecycle` 后端 port、`SyncMaterial` 组合根、公共网络测试、5 个 legacy 专属公共单测迁移、import 守卫 | beta.19 已实现并通过三节点完整矩阵，未删除业务 |
-| W2 外部入口 | `SyncMaterial`、`BlockEntityMixin` 的 legacy 生命周期与容器事件接线 | 尚未实施；保留 Foundation 生命周期和事件 |
-| W3 旧业务原子簇 | legacy 网络适配、旧上下文／注册表、旧存储、协作、区域、发现、上传、容器事件及其互锁实现 | 未获删除授权；簇内互相引用，不做半删除 |
-| W4 旧解析／统计引擎 | parser、cache、线程池、statistics engine 及接口 | 未获删除授权；shared litematic pipeline 与 decoder 必须保留 |
-| W5 测试层与夹具 | `src/legacytest`、`src/gametest`、legacy optional 分支、`BackendIsolationProbe`、`OptionalLegacyBackendProbe` 及对应 run | 必须先完成第 5 节覆盖映射和必要移植；探针在实际删除同批替换，不能提前削弱负向证据 |
-| W6 构建、守卫、CI、文档 | source set、`legacyTest`、测试 mod、基线、Python 合同、CI 步骤、demo 后端与进度文档 | 与对应删除同批更新，实跑重算所有数量 |
+| W2 外部入口 | `SyncMaterial`、`BlockEntityMixin` 的 legacy 生命周期与容器事件接线 | beta.20 已实现并通过三节点矩阵，保留 Foundation 生命周期和事件；默认仅 Foundation |
+| W3 旧业务原子簇 | legacy 网络适配、旧上下文／注册表、旧存储、协作、区域、发现、上传、容器事件及其互锁实现 | beta.20 已按用户授权原子删除并通过三节点矩阵，未保留第二套业务 |
+| W4 旧解析／统计引擎 | parser、cache、线程池、statistics engine 及接口 | beta.20 已删除旧实现并通过三节点矩阵；shared litematic pipeline 与 decoder 保留 |
+| W5 测试层与夹具 | `src/legacytest`、`src/gametest`、legacy optional 分支、`BackendIsolationProbe`、`OptionalLegacyBackendProbe` 及对应 run | 18 项独有覆盖已移植并补强且三节点通过；旧层与探针已删除，公共协议／wire 测试保留 |
+| W6 构建、守卫、CI、文档 | source set、`legacyTest`、测试 mod、基线、Python 合同、CI 步骤、demo 后端与进度文档 | 已更新为 Foundation／optional Foundation并通过三节点矩阵，demo 切 1.21.8 Foundation suite；最终数量按实跑重算 |
 
 永久保留：Hello、`ProtocolVersion`／`ProtocolHandshake`／`ClientProtocolState`、payload 注册与全部已发布 packet／codec、能力门、`NetworkValidation`、`ServerIdentity`、Foundation 四个网络适配及投递跟踪、`ModNetworkHandlerClient` 旧 S2C 接收、shared 全部业务、旧库文件名与备份逻辑、MaLiLib 客户端外壳、有效 wire 回归及协议 1—4 回退。名称含 `Legacy` 不等于可删，例如 `LegacyWireGoldenTest` 是冻结线格式证据；旧 packet 类也不是 legacy 业务。
 
@@ -53,29 +53,29 @@ Foundation 的材料、团队、区域、库存、项目视图、客户端会话
 | legacy 入口（省略 `…gametest.client.`） | 当前分类 | 等价证据或删除前动作 |
 |---|---|---|
 | `SmokeTestClientGameTest` | 等价保留 | Foundation 客户端真实启动、连接与握手入口已覆盖；删除时复核基础断言 |
-| `InventorySyncClientGameTest` | 先移植 | 背包全量／增量同步、零观测与重复上报行为需中立或 Foundation 对等 |
-| `DisconnectCleanupClientGameTest` | 先移植 | 断线清理、替换连接和迟到回调需保留真实场景 |
+| `InventorySyncClientGameTest` | 已移植（beta.20） | 背包全量／增量同步、零观测与重复上报行为需中立或 Foundation 对等 |
+| `DisconnectCleanupClientGameTest` | 已移植（beta.20） | 断线清理、替换连接和迟到回调需保留真实场景 |
 | `HudToggleDataFlowClientGameTest` | 等价保留 | 与 `FoundationActiveProjectBackgroundUpdateClientGameTest` 的 HUD 数据流契约对应，删除前逐条核对 |
-| `StagingAreaSelectionClientGameTest` | 先移植 | 准星选区、返回界面、租约和输入路径需真实客户端覆盖 |
-| `PickupHighlightClientGameTest` | 先移植 | Mixin 容器高亮与取货开关需保留，不能只测纯函数过滤 |
-| `WarehouseCrudClientGameTest` | 先移植 | 仓库 CRUD、持久化和界面回包需显式对应 `FoundationAreaCrudClientGameTest` 或补缺口 |
+| `StagingAreaSelectionClientGameTest` | 已移植（beta.20） | 准星选区、返回界面、租约和输入路径需真实客户端覆盖 |
+| `PickupHighlightClientGameTest` | 已移植（beta.20） | Mixin 容器高亮与取货开关需保留，不能只测纯函数过滤 |
+| `WarehouseCrudClientGameTest` | 已移植（beta.20） | 仓库 CRUD、持久化和界面回包需显式对应 `FoundationAreaCrudClientGameTest` 或补缺口 |
 | `OwnerManagementClientGameTest` | 等价保留 | `FoundationTeamOwnerClientGameTest`；负责人权限与广播逐条核对 |
-| `MultiplayerClaimBroadcastClientGameTest` | 先移植 | 多人旁观者广播和连接隔离不能只靠单人测试替代 |
-| `MaterialListOpenClientGameTest` | 先移植 | 材料页打开、订阅与关闭行为需明确映射，不能假定生产 UI 场景全覆盖 |
+| `MultiplayerClaimBroadcastClientGameTest` | 已移植（beta.20） | 多人旁观者广播和连接隔离不能只靠单人测试替代 |
+| `MaterialListOpenClientGameTest` | 已移植（beta.20） | 材料页打开、订阅与关闭行为需明确映射，不能假定生产 UI 场景全覆盖 |
 | `BatchAssignKickClientGameTest` | 等价保留 | `FoundationTeamAssignKickClientGameTest`；合法部分成功、踢人清理与广播核对 |
-| `RefreshPickupClientGameTest` | 先移植 | 手动刷新、取货兴趣与恢复路径需真实覆盖 |
+| `RefreshPickupClientGameTest` | 已移植（beta.20） | 手动刷新、取货兴趣与恢复路径需真实覆盖 |
 | `LegacyPickupRefRefreshClientGameTest` | 等价保留 | 与 `FoundationPickupRefRefreshClientGameTest` 共用场景 |
-| `LeaveAndUnsubscribeClientGameTest` | 先移植 | 主动退出、删除退订和迟到响应需对等覆盖 |
-| `WarehousePickupIndicatorClientGameTest` | 先移植 | 取货指示器与容器交互需保留 |
-| `WarehouseContainerPushClientGameTest` | 先移植 | 容器增量推送、引用集合变化与空快照需覆盖 |
+| `LeaveAndUnsubscribeClientGameTest` | 已移植（beta.20） | 主动退出、删除退订和迟到响应需对等覆盖 |
+| `WarehousePickupIndicatorClientGameTest` | 已移植（beta.20） | 取货指示器与容器交互需保留 |
+| `WarehouseContainerPushClientGameTest` | 已移植（beta.20） | 容器增量推送、引用集合变化与空快照需覆盖 |
 | `MaterialListSortClientGameTest` | 等价保留 | 排序由 common 生产 UI 场景覆盖；删除前确认所有排序键和方向 |
-| `ConfigPersistenceClientGameTest` | 先移植 | 后端无关配置往返，应移到中立客户端入口，不得随后端删除 |
-| `ConcurrencyClaimsClientGameTest` | 先移植 | 并发认领去重、幂等和广播需多人场景 |
-| `OwnerActionConflictClientGameTest` | 先移植 | 转让／副负责人冲突和事务权限需对等覆盖 |
-| `StressContainerPushClientGameTest` | 先移植 | 压力与推送预算属于 WP11 负载证据，不能只保留正确性小场景 |
-| `StagingAreaScanPerfClientGameTest` | 先移植 | 扫描性能与日志口径需保留为非硬阈值证据或另行批准降级 |
-| `StagingAreaSnapshotClientGameTest` | 先移植 | 区域快照、坐标和库存投影需真实覆盖 |
-| `StagingAreaEditorClientGameTest` | 先移植 | 编辑器输入、自动保存、返回与围栏需覆盖；beta.19 共享工作副本回归也计入但不能自动视为全等价 |
+| `ConfigPersistenceClientGameTest` | 已移植（beta.20） | 后端无关配置往返，应移到中立客户端入口，不得随后端删除 |
+| `ConcurrencyClaimsClientGameTest` | 已移植（beta.20） | 并发认领去重、幂等和广播需多人场景 |
+| `OwnerActionConflictClientGameTest` | 已移植（beta.20） | 转让／副负责人冲突和事务权限需对等覆盖 |
+| `StressContainerPushClientGameTest` | 已移植（beta.20） | 压力与推送预算属于 WP11 负载证据，不能只保留正确性小场景 |
+| `StagingAreaScanPerfClientGameTest` | 已移植（beta.20） | 扫描性能与日志口径需保留为非硬阈值证据或另行批准降级 |
+| `StagingAreaSnapshotClientGameTest` | 已移植（beta.20） | 区域快照、坐标和库存投影需真实覆盖 |
+| `StagingAreaEditorClientGameTest` | 已移植（beta.20） | 编辑器输入、自动保存、返回与围栏需覆盖；beta.19 共享工作副本回归也计入但不能自动视为全等价 |
 | `LegacyServerReopenClientGameTest` | 等价保留 | `FoundationDisconnectReopenClientGameTest` 覆盖关服重开；旧后端专属生命周期仍由旧层保留到删除 |
 | `ProductionUiClientGameTest` | 等价保留（行为） | common `ProductionUiScenario` 双后端复用；legacy 26 图视觉档案与 Foundation 图集差异另行确认 |
 | `ClaimIntentClosedLoopClientGameTest` | 等价保留 | `FoundationClaimIntentClosedLoopClientGameTest` |
@@ -88,7 +88,7 @@ Foundation 的材料、团队、区域、库存、项目视图、客户端会话
 | `LegacyProjectDeletionClientGameTest` | 等价保留 | `FoundationProjectDeletionClientGameTest`；删除、退订和旧响应核对 |
 | `LegacyDimensionPickupClientGameTest` | 等价保留 | `FoundationDimensionPickupClientGameTest`；跨维度取货与旧世界隔离核对 |
 
-等价保留 17 项，先移植 18 项。这个数量只描述当前映射，不是允许立即删除 17 个入口的授权；实际删除前要逐项复核断言并运行目标层。
+原生等价保留 17 项，beta.20 已移植 18 项，Foundation 客户端注册入口合计 38 项。各组均已完成真实客户端定向验证；最终仍以三节点完整矩阵为准，不能只凭类名或注册数量认定覆盖。
 
 ## 6. 其他测试层与服务端证据
 

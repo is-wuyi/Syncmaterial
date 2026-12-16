@@ -1341,9 +1341,9 @@ def test_layer_source_set_problems(build):
         problems.append("Stonecutter configureSource missing: %s" % missing_generation)
     for legacy in ("gametest", "legacytest"):
         if re.search(r"\bsourceSets\s*\.\s*" + legacy + r"\b", clean):
-            problems.append("build.gradle still declares the %s source set" % legacy)
+            problems.append("still declares the %s source set" % legacy)
     if "legacyTest" in clean:
-        problems.append("build.gradle still declares legacyTest")
+        problems.append("still declares legacyTest")
 
     for name in ("foundationGameTest", "foundationClientGameTest"):
         blocks = groovy_blocks(build, r"(?:loom\.runs\.create\s*\(\s*['\"]" + name
@@ -1363,7 +1363,7 @@ def test_layer_source_set_problems(build):
     for token in ("gametestClasses", "classes/java/gametest", "sourceSets.gametest",
                   "runGameTest", "runClientGameTest", "optionalGameTest", "optionalClientGameTest"):
         if token in clean:
-            problems.append("build.gradle still references %s" % token)
+            problems.append("still references %s" % token)
     return list(dict.fromkeys(problems))
 
 

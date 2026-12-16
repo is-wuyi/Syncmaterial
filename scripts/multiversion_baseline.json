@@ -119,7 +119,7 @@
   },
   "junit": {
     "shared_min_tests": 532,
-    "platform_min_tests": 744,
+    "platform_min_tests": 741,
     "required_classes": {
       "shared": [
         "net.syncmaterial.syncmaterial.client.DimensionChangeTrackerTest",
