@@ -10,6 +10,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
+import net.syncmaterial.syncmaterial.core.ProjectViewAction;
 import net.syncmaterial.syncmaterial.core.TeamAction;
 import net.syncmaterial.syncmaterial.core.TeamOutcome;
 import net.syncmaterial.syncmaterial.gametest.common.FoundationStoreFixture;
@@ -95,6 +96,7 @@ public final class FoundationConcurrencyClaimsClientGameTest implements FabricCl
                 if (totalClaimCount(server, project) != 2) {
                     throw new AssertionError("广播放平后必须恰好保留两名认领者");
                 }
+                runNetworkJoinLeavePhase(context, server, project, observer, botA, botB, requests, pool);
             } finally {
                 if (botA != null) botA.close();
                 if (botB != null) botB.close();
@@ -112,5 +114,91 @@ public final class FoundationConcurrencyClaimsClientGameTest implements FabricCl
         } catch (Exception failure) {
             throw new AssertionError(phase + " 的生产写操作异常", failure);
         }
+    }
+
+    /** Real C2S JOIN/LEAVE traffic, not another ASSIGN/KICK or direct service stage. */
+    private static void runNetworkJoinLeavePhase(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext server,
+            FoundationStoreFixture.Project project, GuiMaterialList observer, Bot first, Bot second,
+            AtomicLong requests, ExecutorService pool) {
+        long resetA = requests.incrementAndGet();
+        long resetB = requests.incrementAndGet();
+        first.sendCollaboration(ProjectViewAction.LEAVE, resetA, project.materialId());
+        second.sendCollaboration(ProjectViewAction.LEAVE, resetB, project.materialId());
+        await(context, "网络 LEAVE 清空并发阶段前置成员", () ->
+                first.operationSucceeded(resetA) && second.operationSucceeded(resetB)
+                        && totalClaimCount(server, project) == 0
+                        && !FoundationStoreFixture.persistedInventory(server, project, first.playerId())
+                        .containsKey(project.materialId())
+                        && !FoundationStoreFixture.persistedInventory(server, project, second.playerId())
+                        .containsKey(project.materialId())
+                        && FoundationStoreFixture.onlineCount(server, project, first.playerId()) == 0
+                        && FoundationStoreFixture.onlineCount(server, project, second.playerId()) == 0);
+        await(context, "网络 LEAVE 后旁观者与两连接进度一致为空", () ->
+                first.latestParticipantCount(project.materialId()) == 0
+                        && second.latestParticipantCount(project.materialId()) == 0
+                        && participantCount(context, observer, project.materialId()) == 0);
+
+        List<Long> joinA = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<Long> joinB = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<Future<?>> joins = new ArrayList<>();
+        for (int thread = 0; thread < 4; thread++) {
+            final Bot target = thread % 2 == 0 ? first : second;
+            final List<Long> operations = thread % 2 == 0 ? joinA : joinB;
+            joins.add(pool.submit(() -> {
+                for (int iteration = 0; iteration < 40; iteration++) {
+                    long requestId = requests.incrementAndGet();
+                    operations.add(requestId);
+                    target.sendCollaboration(ProjectViewAction.JOIN, requestId, project.materialId());
+                }
+            }));
+        }
+        awaitFutures(joins, "真实网络并发 JOIN");
+        await(context, "真实网络 JOIN 全部产生已处理回包", () ->
+                first.operationsSettled(joinA) && second.operationsSettled(joinB));
+        if (claimCount(server, project, first.identity()) != 1
+                || claimCount(server, project, second.identity()) != 1
+                || totalClaimCount(server, project) != 2) {
+            throw new AssertionError("真实网络并发 JOIN 后每个连接必须恰好一条 claim");
+        }
+
+        List<Long> mixed = new ArrayList<>();
+        List<Long> mixedAdds = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<Long> mixedRemoves = java.util.Collections.synchronizedList(new ArrayList<>());
+        Future<?> add = pool.submit(() -> {
+            for (int iteration = 0; iteration < 30; iteration++) {
+                long requestId = requests.incrementAndGet();
+                mixedAdds.add(requestId);
+                first.sendCollaboration(ProjectViewAction.JOIN, requestId, project.materialId());
+            }
+        });
+        Future<?> remove = pool.submit(() -> {
+            for (int iteration = 0; iteration < 30; iteration++) {
+                long requestId = requests.incrementAndGet();
+                mixedRemoves.add(requestId);
+                first.sendCollaboration(ProjectViewAction.LEAVE, requestId, project.materialId());
+            }
+        });
+        awaitFutures(List.of(add, remove), "真实网络交错 JOIN/LEAVE");
+        mixed.addAll(mixedAdds);
+        mixed.addAll(mixedRemoves);
+        await(context, "真实网络交错 JOIN/LEAVE 全部产生已处理回包", () ->
+                first.operationsSettled(mixed));
+        if (claimCount(server, project, first.identity()) > 1
+                || claimCount(server, project, second.identity()) != 1) {
+            throw new AssertionError("真实网络交错 JOIN/LEAVE 产生重复成员或影响另一连接");
+        }
+
+        long flattenA = requests.incrementAndGet();
+        long flattenB = requests.incrementAndGet();
+        first.sendCollaboration(ProjectViewAction.JOIN, flattenA, project.materialId());
+        second.sendCollaboration(ProjectViewAction.JOIN, flattenB, project.materialId());
+        await(context, "网络 JOIN 放平后三方进度均为两名参与者", () ->
+                first.operationSucceeded(flattenA) && second.operationSucceeded(flattenB)
+                        && totalClaimCount(server, project) == 2
+                        && first.latestParticipantCount(project.materialId()) == 2
+                        && second.latestParticipantCount(project.materialId()) == 2
+                        && participantCount(context, observer, project.materialId()) == 2);
+
     }
 }

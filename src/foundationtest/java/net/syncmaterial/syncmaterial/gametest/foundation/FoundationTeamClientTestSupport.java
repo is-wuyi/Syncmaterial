@@ -15,6 +15,8 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -40,6 +42,7 @@ import net.syncmaterial.syncmaterial.gametest.common.FoundationStoreFixture;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.NetworkLifecycle;
 import net.syncmaterial.syncmaterial.network.ProjectViewPackets;
+import net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket;
 import net.syncmaterial.syncmaterial.network.ProjectViewS2CPacket;
 import net.syncmaterial.syncmaterial.network.ProtocolHandshake;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
@@ -204,6 +207,7 @@ final class FoundationTeamClientTestSupport {
     /** A real additional ServerPlayer/connection with a production MATERIALS view. */
     static final class Bot implements AutoCloseable {
         private final TestDedicatedServerContext server;
+        private final MinecraftServer minecraftServer;
         private final ServerPlayer player;
         private final PlayerIdentity identity;
         private final List<Object> outbound;
@@ -213,9 +217,10 @@ final class FoundationTeamClientTestSupport {
         private final long viewGeneration = 1L;
         private boolean closed;
 
-        private Bot(TestDedicatedServerContext server, ServerPlayer player, List<Object> outbound,
-                ProjectViewScope scope, long connectionGeneration) {
+        private Bot(TestDedicatedServerContext server, MinecraftServer minecraftServer, ServerPlayer player,
+                List<Object> outbound, ProjectViewScope scope, long connectionGeneration) {
             this.server = server;
+            this.minecraftServer = minecraftServer;
             this.player = player;
             this.identity = new PlayerIdentity(player.getUUID(), player.getName().getString());
             this.outbound = outbound;
@@ -273,7 +278,7 @@ final class FoundationTeamClientTestSupport {
                         1L, 1L, InterestKind.MATERIALS.bit());
                 if (view == null) throw new AssertionError("假人 MATERIALS 视图未建立");
                 runtime.requestBroadcast(project.id());
-                return new Bot(server, bot, captured, scope, generation);
+                return new Bot(server, instance, bot, captured, scope, generation);
             });
         }
 
@@ -287,6 +292,45 @@ final class FoundationTeamClientTestSupport {
 
         String name() {
             return identity.name();
+        }
+
+        /** Sends a real C2S packet through this connection's production packet listener. */
+        void sendCollaboration(ProjectViewAction action, long requestId, int materialId) {
+            List<ProjectViewCommandC2SPacket.InventoryCount> inventory = action == ProjectViewAction.JOIN
+                    ? List.of(new ProjectViewCommandC2SPacket.InventoryCount(materialId, 0L)) : List.of();
+            ProjectViewCommandC2SPacket command = new ProjectViewCommandC2SPacket(scope, requestId,
+                    viewId, viewGeneration, action, null, materialId, 0, 0,
+                    java.util.Optional.empty(), inventory);
+            ServerboundCustomPayloadPacket packet = new ServerboundCustomPayloadPacket(command);
+            minecraftServer.execute(() -> {
+                if (player.connection == null) throw new AssertionError("假人连接已关闭，无法发送 C2S");
+                packet.handle(player.connection);
+            });
+        }
+
+        boolean operationSucceeded(long requestId) {
+            ProjectViewS2CPacket operation = operation(requestId);
+            return operation != null && operation.success();
+        }
+
+        boolean operationsSettled(List<Long> requestIds) {
+            return requestIds.stream().allMatch(requestId -> {
+                ProjectViewS2CPacket operation = operation(requestId);
+                return operation != null && (operation.success() || "SUPERSEDED".equals(operation.message()));
+            });
+        }
+
+        private ProjectViewS2CPacket operation(long requestId) {
+            for (int index = outbound.size() - 1; index >= 0; index--) {
+                Object message = outbound.get(index);
+                if (message instanceof ClientboundCustomPayloadPacket packet
+                        && packet.payload() instanceof ProjectViewS2CPacket view
+                        && view.result() == ProjectViewS2CPacket.Result.OPERATION
+                        && view.requestId() == requestId) {
+                    return view;
+                }
+            }
+            return null;
         }
 
         boolean isOnline() {
