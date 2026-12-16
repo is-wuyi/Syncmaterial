@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "Недопустимый запрос",
   "syncmaterial.gui.result.failed": "Операция не удалась",
   "syncmaterial.gui.result.preview_failed": "Не удалось открыть предпросмотр проекта: %s",
+  "syncmaterial.gui.result.preview_deleted": "Проект предпросмотра был удалён: %s",
+  "syncmaterial.gui.result.preview_deleted_returned": "Проект предпросмотра был удалён: %s; выполнен возврат к списку материалов текущего проекта.",
   "syncmaterial.gui.label.preview": "Предпросмотр",
   "syncmaterial.gui.label.current_project": "Текущий проект: %s",
   "syncmaterial.gui.label.current_project_badge": "Текущий проект",

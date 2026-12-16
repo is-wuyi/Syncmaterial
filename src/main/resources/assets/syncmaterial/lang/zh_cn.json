@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "请求无效",
   "syncmaterial.gui.result.failed": "操作失败",
   "syncmaterial.gui.result.preview_failed": "无法预览项目：%s",
+  "syncmaterial.gui.result.preview_deleted": "预览项目已被删除：%s",
+  "syncmaterial.gui.result.preview_deleted_returned": "预览项目已被删除：%s；已返回当前项目材料页",
   "syncmaterial.gui.label.preview": "预览",
   "syncmaterial.gui.label.current_project": "当前项目：%s",
   "syncmaterial.gui.label.current_project_badge": "当前项目",

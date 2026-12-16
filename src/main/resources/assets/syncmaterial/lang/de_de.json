@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "Ungültige Anfrage",
   "syncmaterial.gui.result.failed": "Aktion fehlgeschlagen",
   "syncmaterial.gui.result.preview_failed": "Projektvorschau fehlgeschlagen: %s",
+  "syncmaterial.gui.result.preview_deleted": "Vorschauprojekt wurde gelöscht: %s",
+  "syncmaterial.gui.result.preview_deleted_returned": "Vorschauprojekt wurde gelöscht: %s; zurück zur Materialliste des aktuellen Projekts.",
   "syncmaterial.gui.label.preview": "Vorschau",
   "syncmaterial.gui.label.current_project": "Aktuelles Projekt: %s",
   "syncmaterial.gui.label.current_project_badge": "Aktuelles Projekt",

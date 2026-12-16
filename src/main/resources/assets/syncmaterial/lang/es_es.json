@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "Solicitud no válida",
   "syncmaterial.gui.result.failed": "Operación fallida",
   "syncmaterial.gui.result.preview_failed": "No se pudo previsualizar el proyecto: %s",
+  "syncmaterial.gui.result.preview_deleted": "El proyecto de vista previa fue eliminado: %s",
+  "syncmaterial.gui.result.preview_deleted_returned": "El proyecto de vista previa fue eliminado: %s; se volvió a la lista de materiales del proyecto actual.",
   "syncmaterial.gui.label.preview": "Vista previa",
   "syncmaterial.gui.label.current_project": "Proyecto actual: %s",
   "syncmaterial.gui.label.current_project_badge": "Proyecto actual",

@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "Requête invalide",
   "syncmaterial.gui.result.failed": "Échec de l’opération",
   "syncmaterial.gui.result.preview_failed": "Impossible d’afficher l’aperçu du projet : %s",
+  "syncmaterial.gui.result.preview_deleted": "Le projet en aperçu a été supprimé : %s",
+  "syncmaterial.gui.result.preview_deleted_returned": "Le projet en aperçu a été supprimé : %s ; retour à la liste de matériaux du projet actuel.",
   "syncmaterial.gui.label.preview": "Aperçu",
   "syncmaterial.gui.label.current_project": "Projet actuel : %s",
   "syncmaterial.gui.label.current_project_badge": "Projet actuel",

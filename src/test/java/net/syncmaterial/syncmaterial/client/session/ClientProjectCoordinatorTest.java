@@ -841,6 +841,172 @@ class ClientProjectCoordinatorTest {
     }
 
     @Test
+    void deletingPreviewProjectExplainsItAndReturnsToActiveMaterialPage() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+        var activeScope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project");
+        var activeToken = this.session.projectView().viewToken(activeScope);
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        assertNotNull(this.coordinator.previewMaterialList());
+        var previewOpen = this.sent.stream()
+                .filter(packet -> packet
+                        instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("other"))
+                .reduce((first, second) -> second).orElseThrow();
+        this.sent.clear();
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(
+                        net.syncmaterial.syncmaterial.core.ProjectViewScope.project("other"),
+                        previewOpen.viewId(), previewOpen.generation()));
+
+        assertNull(this.coordinator.previewMaterialList());
+        assertNull(this.coordinator.previewScreen());
+        assertTrue(this.session.projectView().previewStore().isEmpty(), "预览视图必须完成清理");
+        assertNull(this.session.projectView().viewToken(
+                net.syncmaterial.syncmaterial.core.ProjectViewScope.project("other")));
+        assertSame(active, this.coordinator.materialList(), "预览项目删除不得转移活动项目");
+        assertEquals("project", this.coordinator.materialList().getSchematicId());
+        assertEquals(activeToken, this.session.projectView().viewToken(activeScope),
+                "活动项目租约必须保持");
+        GuiMaterialList restored = this.coordinator.materialScreen();
+        assertNotNull(restored, "必须返回活动项目材料页");
+        org.junit.jupiter.api.Assertions.assertFalse(restored.isPreviewMode());
+        assertSame(active, restored.getMaterialList());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.preview_deleted_returned", "other")));
+        assertTrue(this.sent.stream()
+                .filter(packet -> packet
+                        instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .allMatch(packet -> packet.scope().projectId().equals("project")),
+                "恢复活动材料页只能刷新活动项目自己的租约");
+        assertTrue(this.sent.stream()
+                .filter(packet -> packet
+                        instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .noneMatch(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN),
+                "删除预览项目不得顺手打开其他项目");
+        assertTrue(this.sent.stream().noneMatch(packet -> packet
+                instanceof net.syncmaterial.syncmaterial.network.MaterialStatsRequestC2SPacket));
+    }
+
+    @Test
+    void directPreviewDeletionNotificationAlsoExplainsAndReturnsToActiveMaterialPage() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        assertNotNull(this.coordinator.previewMaterialList());
+
+        this.coordinator.deleted("other");
+
+        assertNull(this.coordinator.previewMaterialList());
+        assertNull(this.coordinator.previewScreen());
+        assertTrue(this.session.projectView().previewStore().isEmpty(),
+                "直接删除通知也必须清理本地预览视图");
+        assertSame(active, this.coordinator.materialList());
+        assertEquals("project", this.coordinator.materialScreen().getMaterialList().getSchematicId());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.preview_deleted_returned", "other")));
+    }
+
+    @Test
+    void deletingPreviewBeforeItsOpenAckStillExplainsAndReturnsToActiveMaterialPage() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.requestMaterialList("other");
+        assertNull(this.coordinator.previewMaterialList(), "预览尚未确认");
+        var pendingPreview = this.sent.stream()
+                .filter(packet -> packet
+                        instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("other"))
+                .reduce((first, second) -> second).orElseThrow();
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(
+                        net.syncmaterial.syncmaterial.core.ProjectViewScope.project("other"),
+                        pendingPreview.viewId(), pendingPreview.generation()));
+
+        assertNull(this.coordinator.previewMaterialList());
+        assertNull(this.coordinator.previewScreen());
+        assertSame(active, this.coordinator.materialList());
+        assertEquals(active.getSchematicId(), this.coordinator.materialScreen().getMaterialList().getSchematicId());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.preview_deleted_returned", "other")));
+    }
+
+    @Test
+    void closingPreviewFirstKeepsLaterDeletionSilentAndDoesNotReplaceActiveView() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        this.coordinator.closePreview();
+        assertNull(this.coordinator.previewMaterialList());
+
+        this.coordinator.deleted("other");
+
+        assertSame(active, this.coordinator.materialList());
+        assertNull(this.coordinator.materialScreen(), "已关闭的预览不得因迟到删除通知重开界面");
+        this.info.verifyNoInteractions();
+    }
+
+    @Test
+    void deletingPreviewAfterItsActiveProjectWasDeletedOnlyExplainsTheDeletion() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        var previewOpen = this.sent.stream()
+                .filter(packet -> packet
+                        instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("other"))
+                .reduce((first, second) -> second).orElseThrow();
+        this.coordinator.deleted("project");
+        assertNull(this.coordinator.materialList());
+        assertNotNull(this.coordinator.previewMaterialList(), "活动项目删除后仍保留预览候选");
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(
+                        net.syncmaterial.syncmaterial.core.ProjectViewScope.project("other"),
+                        previewOpen.viewId(), previewOpen.generation()));
+
+        assertNull(this.coordinator.previewMaterialList());
+        assertNull(this.coordinator.materialScreen(), "没有存活的活动材料页时不得凭空打开界面");
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.preview_deleted", "other")));
+    }
+
+    @Test
     void closedProjectionUsesItsOwnSenderAndCannotWriteToAReplacement() {
         this.coordinator.acceptLegacyMaterialList("project", "Project", List.of(),
                 false, false, "", List.of(), true);

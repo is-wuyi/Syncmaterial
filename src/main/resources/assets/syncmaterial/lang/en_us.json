@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "Invalid request",
   "syncmaterial.gui.result.failed": "Operation failed",
   "syncmaterial.gui.result.preview_failed": "Could not preview project: %s",
+  "syncmaterial.gui.result.preview_deleted": "Preview project was deleted: %s",
+  "syncmaterial.gui.result.preview_deleted_returned": "Preview project was deleted: %s; returned to the current project's material list.",
   "syncmaterial.gui.label.preview": "Preview",
   "syncmaterial.gui.label.current_project": "Current project: %s",
   "syncmaterial.gui.label.current_project_badge": "Current project",

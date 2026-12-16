@@ -47,6 +47,9 @@ public final class ClientProjectCoordinator {
     private String previewLegacyOwnerName = "";
     private List<String> previewLegacyDeputyOwners = List.of();
     private long previewCatalogRevision = -1;
+    /** Last preview close, consumed by a deletion notification for the same project. */
+    private String pendingPreviewCloseProject;
+    private String pendingPreviewCloseTitle;
     private boolean closed;
 
     public ClientProjectCoordinator(ClientConnectionSession session) {
@@ -105,6 +108,7 @@ public final class ClientProjectCoordinator {
             if (!projectId.equals(this.previewRequested)) {
                 if (explicitPromotion) discardPreview(true);
                 else closePreview();
+                clearPendingPreviewClose();
             }
             this.previewRequested = projectId;
             if (this.previewModel != null && projectId.equals(this.previewModel.getSchematicId())) {
@@ -112,7 +116,10 @@ public final class ClientProjectCoordinator {
                 return true;
             }
             if (supportsViews()) {
-                return this.view.openPreview(projectId, ProjectInterestLeases.BASE_MASK) > 0;
+                long request = this.view.openPreview(projectId, ProjectInterestLeases.BASE_MASK);
+                // Opening another preview may close the previous one; that is not a deletion.
+                clearPendingPreviewClose();
+                return request > 0;
             }
             this.session.sendPacket(
                     new net.syncmaterial.syncmaterial.network.MaterialStatsRequestC2SPacket(projectId));
@@ -338,12 +345,18 @@ public final class ClientProjectCoordinator {
     private void previewClosed(String projectId) {
         if (projectId.equals(this.autoPromoteProject)) this.autoPromoteProject = null;
         if (this.previewModel == null && !projectId.equals(this.previewRequested)) return;
+        // Remember why the preview screen disappeared until the matching deletion
+        // notification arrives; a user-driven close clears this marker below.
+        this.pendingPreviewCloseProject = projectId;
+        this.pendingPreviewCloseTitle = this.previewModel != null
+                ? this.previewModel.getTitle() : projectId;
         discardPreview(false);
     }
 
     private void previewFailed(String message) {
         this.autoPromoteProject = null;
         discardPreview(false);
+        clearPendingPreviewClose();
         String detail = message == null || message.isBlank()
                 ? fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.result.failed") : message;
         fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
@@ -355,6 +368,13 @@ public final class ClientProjectCoordinator {
     public void closePreview() {
         this.autoPromoteProject = null;
         discardPreview(true);
+        // A user-driven close must never be re-interpreted as a server-side deletion.
+        clearPendingPreviewClose();
+    }
+
+    private void clearPendingPreviewClose() {
+        this.pendingPreviewCloseProject = null;
+        this.pendingPreviewCloseTitle = null;
     }
 
     private void discardPreview(boolean notifyServer) {
@@ -373,9 +393,11 @@ public final class ClientProjectCoordinator {
             Minecraft mc = Minecraft.getInstance();
             if (ClientScreenAccess.currentScreen(mc) == screen) ClientScreenAccess.showScreen(mc, null);
         }
-        if (!notifyServer || projectId == null) return;
-        if (supportsViews()) this.view.closePreview(true);
-        else this.session.sendPacket(
+        if (projectId == null) return;
+        // Even without a server notification the local preview lease must not outlive the
+        // coordinator state (for example after a legacy deletion notification).
+        if (supportsViews()) this.view.closePreview(notifyServer);
+        else if (notifyServer) this.session.sendPacket(
                 new net.syncmaterial.syncmaterial.network.MaterialListCloseC2SPacket(projectId));
     }
 
@@ -494,6 +516,7 @@ public final class ClientProjectCoordinator {
     /** Reconciles third-party setScreen calls as well as the mod's explicit transitions. */
     public void reconcileScreen(Screen visible) {
         if (this.closed) return;
+        clearPendingPreviewClose();
         this.screenBindings.reconcileWarehouseLeases(visible);
         if (this.autoPromoteProject != null && this.previewModel != null
                 && this.autoPromoteProject.equals(this.previewModel.getSchematicId())
@@ -698,8 +721,18 @@ public final class ClientProjectCoordinator {
 
     public void deleted(String projectId) {
         if (this.closed || projectId == null) return;
-        if (this.previewModel != null && projectId.equals(this.previewModel.getSchematicId())
-                || projectId.equals(this.previewRequested)) {
+        boolean previewDeleted = projectId.equals(this.pendingPreviewCloseProject);
+        String previewTitle = this.pendingPreviewCloseTitle;
+        clearPendingPreviewClose();
+        boolean previewScope = this.previewModel != null
+                && projectId.equals(this.previewModel.getSchematicId())
+                || projectId.equals(this.previewRequested);
+        if (previewScope) {
+            if (!previewDeleted) {
+                previewDeleted = true;
+                previewTitle = this.previewModel != null
+                        ? this.previewModel.getTitle() : projectId;
+            }
             this.autoPromoteProject = null;
             discardPreview(false);
         }
@@ -723,6 +756,20 @@ public final class ClientProjectCoordinator {
             default -> false;
         };
         if (deletedProjectScreen) ClientScreenAccess.showScreen(mc, null);
+        if (previewDeleted && (this.model == null || !projectId.equals(this.model.getSchematicId()))) {
+            // A deleted preview must explain itself and return to the surviving material
+            // page; it must never open a material page for an unrelated project.
+            boolean returnedToActive = this.model != null;
+            if (returnedToActive) showMaterialScreen();
+            fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                    fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                    fi.dy.masa.malilib.util.StringUtils.translate(
+                            returnedToActive
+                                    ? "syncmaterial.gui.result.preview_deleted_returned"
+                                    : "syncmaterial.gui.result.preview_deleted",
+                            previewTitle == null ? projectId : previewTitle));
+            return;
+        }
         if (this.model == null || !this.model.getSchematicId().equals(projectId)) return;
         if (this.materialScreen != null) {
             this.materialScreen.suspendBinding();
@@ -789,6 +836,7 @@ public final class ClientProjectCoordinator {
         this.previewModel = null;
         this.previewRequested = null;
         this.autoPromoteProject = null;
+        clearPendingPreviewClose();
         this.previewCatalogRevision = -1;
         if (this.model != null) this.model.clearBindings();
         this.model = null;

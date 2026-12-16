@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "잘못된 요청",
   "syncmaterial.gui.result.failed": "작업 실패",
   "syncmaterial.gui.result.preview_failed": "프로젝트 미리보기 실패: %s",
+  "syncmaterial.gui.result.preview_deleted": "미리보기 프로젝트가 삭제되었습니다: %s",
+  "syncmaterial.gui.result.preview_deleted_returned": "미리보기 프로젝트가 삭제되었습니다: %s; 현재 프로젝트의 재료 목록으로 돌아왔습니다",
   "syncmaterial.gui.label.preview": "미리보기",
   "syncmaterial.gui.label.current_project": "현재 프로젝트: %s",
   "syncmaterial.gui.label.current_project_badge": "현재 프로젝트",

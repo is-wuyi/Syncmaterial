@@ -9,6 +9,8 @@
   "syncmaterial.gui.result.invalid_request": "無効なリクエスト",
   "syncmaterial.gui.result.failed": "操作に失敗しました",
   "syncmaterial.gui.result.preview_failed": "プロジェクトをプレビューできません：%s",
+  "syncmaterial.gui.result.preview_deleted": "プレビュー中のプロジェクトが削除されました：%s",
+  "syncmaterial.gui.result.preview_deleted_returned": "プレビュー中のプロジェクトが削除されました：%s；現在のプロジェクトの材料リストに戻りました",
   "syncmaterial.gui.label.preview": "プレビュー",
   "syncmaterial.gui.label.current_project": "現在のプロジェクト：%s",
   "syncmaterial.gui.label.current_project_badge": "現在のプロジェクト",
