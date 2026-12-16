@@ -394,8 +394,16 @@ final class StoreSchema {
             if (restoreAutoCommit && (migrationCommitted || rolledBack)) {
                 try {
                     connection.setAutoCommit(true);
-                } catch (SQLException ignored) {
-                    // Initialization will fail on the next statement if the connection is broken.
+                } catch (SQLException restoreFailure) {
+                    if (migrationCommitted) {
+                        // The migration is durable, but the connection mode is unknown. Fail
+                        // the open so its owner closes/discards the connection instead of
+                        // running temporary-schema SQL or replaying the committed migration.
+                        throw restoreFailure;
+                    }
+                    // A migration failure is already propagating after a successful rollback.
+                    // Keep the historic behavior for that path; this fix concerns post-commit
+                    // recovery, where there is no earlier exception to carry the failure.
                 }
             }
         }

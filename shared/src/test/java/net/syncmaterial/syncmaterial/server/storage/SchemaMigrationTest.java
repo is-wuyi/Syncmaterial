@@ -10,12 +10,16 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import net.syncmaterial.syncmaterial.core.AreaBounds;
 import net.syncmaterial.syncmaterial.core.AreaDefinition;
 import net.syncmaterial.syncmaterial.core.AreaKind;
@@ -32,6 +36,7 @@ import org.sqlite.SQLiteConfig;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -176,6 +181,97 @@ class SchemaMigrationTest {
             assertEquals(1, entries.filter(Files::isRegularFile)
                     .filter(path -> path.getFileName().toString().equals("v2.sqlite"))
                     .count());
+        }
+    }
+
+    @Test
+    void committedV2MigrationRestoreFailureClosesConnectionSkipsTempSchemaAndReleasesLease() throws Exception {
+        Path db = directory.resolve("v2-restore-failure.sqlite");
+        createV2Fixture(db);
+
+        java.sql.Driver sqlite = DriverManager.getDriver("jdbc:sqlite:" + db);
+        AtomicBoolean proxyFirstConnection = new AtomicBoolean(true);
+        AtomicBoolean failFirstRestore = new AtomicBoolean(true);
+        AtomicBoolean restoreFailed = new AtomicBoolean();
+        AtomicReference<Connection> firstPhysical = new AtomicReference<>();
+        AtomicReference<SqliteProjectStore> unexpectedlyOpen = new AtomicReference<>();
+        List<String> postRestoreCalls = Collections.synchronizedList(new ArrayList<>());
+        java.sql.Driver wrapper = (java.sql.Driver) java.lang.reflect.Proxy.newProxyInstance(
+                SchemaMigrationTest.class.getClassLoader(), new Class<?>[]{java.sql.Driver.class},
+                (proxy, method, args) -> {
+                    if (!method.getName().equals("connect")) {
+                        try {
+                            return method.invoke(sqlite, args);
+                        } catch (java.lang.reflect.InvocationTargetException error) {
+                            throw error.getCause();
+                        }
+                    }
+                    Connection actual = sqlite.connect((String) args[0], (java.util.Properties) args[1]);
+                    if (actual == null || !proxyFirstConnection.compareAndSet(true, false)) {
+                        return actual;
+                    }
+                    firstPhysical.set(actual);
+                    return java.lang.reflect.Proxy.newProxyInstance(
+                            SchemaMigrationTest.class.getClassLoader(), new Class<?>[]{Connection.class},
+                            (connectionProxy, connectionMethod, connectionArgs) -> {
+                                String name = connectionMethod.getName();
+                                if (restoreFailed.get() && !name.equals("close") && !name.equals("isClosed")) {
+                                    postRestoreCalls.add(name);
+                                }
+                                if (name.equals("setAutoCommit") && Boolean.TRUE.equals(connectionArgs[0])
+                                        && failFirstRestore.compareAndSet(true, false)) {
+                                    restoreFailed.set(true);
+                                    throw new SQLException("injected schema autoCommit restore failure");
+                                }
+                                try {
+                                    return connectionMethod.invoke(actual, connectionArgs);
+                                } catch (java.lang.reflect.InvocationTargetException error) {
+                                    throw error.getCause();
+                                }
+                            });
+                });
+
+        DriverManager.deregisterDriver(sqlite);
+        DriverManager.registerDriver(wrapper);
+        StorageException failure;
+        try {
+            failure = assertThrows(StorageException.class,
+                    () -> unexpectedlyOpen.set(SqliteProjectStore.open(db)),
+                    "committed migration recovery failure must fail the open");
+        } finally {
+            SqliteProjectStore opened = unexpectedlyOpen.get();
+            if (opened != null) {
+                opened.close();
+            }
+            DriverManager.deregisterDriver(wrapper);
+            DriverManager.registerDriver(sqlite);
+        }
+
+        assertTrue(failure.getCause() instanceof SQLException,
+                "open must expose the restore SQLException, actual: " + failure.getCause());
+        assertEquals("injected schema autoCommit restore failure", failure.getCause().getMessage());
+        assertNotNull(firstPhysical.get(), "the first migration must use a real v2 SQLite connection");
+        assertTrue(firstPhysical.get().isClosed(), "failed open must physically close the migration connection");
+        assertTrue(postRestoreCalls.isEmpty(),
+                "no createTemporarySchema or other SQL may follow the restore failure: " + postRestoreCalls);
+
+        // A successful second open proves the failed open released its path lease. The
+        // unproxied connection must see the committed schema/history without migrating again.
+        try (SqliteProjectStore reopened = SqliteProjectStore.open(db)) {
+            assertEquals(StoreSchema.SCHEMA_VERSION, readVersion(db));
+            ProjectState historical = await(reopened.snapshot("p1")).orElseThrow();
+            assertEquals(1, historical.claims().size());
+            assertEquals(2, await(reopened.areaCatalog()).areas().size());
+
+            await(reopened.ingest(metadata("p2", "h2"), List.of(new MaterialCount(STONE, 5))));
+            assertTrue(await(reopened.findProject("p2")).isPresent(),
+                    "the reopened real connection must remain usable for new writes");
+        }
+        try (var entries = Files.walk(directory.resolve("migration-backups"))) {
+            assertEquals(1, entries.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().equals("v2-restore-failure.sqlite"))
+                            .count(),
+                    "reopening the committed schema must not replay migration or create another backup");
         }
     }
 
