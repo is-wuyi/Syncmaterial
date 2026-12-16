@@ -18,9 +18,7 @@ SPEC.loader.exec_module(GUARD)
 
 PLATFORM_STEPS = (
     "Build, unit tests and SpotBugs",
-    "Legacy server GameTest",
     "Foundation server GameTest",
-    "Optional dependency legacy server GameTest",
     "Optional dependency foundation server GameTest",
     "Node guard scopes",
     "Unit test summary",
@@ -30,13 +28,9 @@ PLATFORM_STEPS = (
     "Distributable jar guard",
 )
 CLIENT_STEPS = (
-    "Legacy client GameTest",
     "Foundation client GameTest",
-    "Optional dependency legacy client GameTest",
     "Optional dependency foundation client GameTest",
-    "Legacy client test summary",
     "Foundation client test summary",
-    "Optional legacy client test summary",
     "Optional foundation client test summary",
     "Client guard scopes",
 )
@@ -177,13 +171,11 @@ class Repository:
     def prepare_node(self, node):
         base = f"versions/{node}/build"
         self.write_junit(f"{base}/test-results/test/TEST-Node.xml", tests=5)
-        self.write_junit(f"{base}/test-results/legacyTest/TEST-Legacy.xml", tests=2)
         self.write_spotbugs(f"{base}/reports/spotbugs/main.xml", priorities=(1, 2, 2))
         self.write_jacoco(f"{base}/reports/jacoco/test/jacocoTestReport.xml",
                           covered=75, missed=25)
         self.write_bytes(f"{base}/libs/SyncMaterial-{node}-{self.mod_version}.jar")
-        for backend, passed in (("legacy", 19), ("foundation", 17),
-                                ("optional-legacy", 3), ("optional-foundation", 2)):
+        for backend, passed in (("foundation", 17), ("optional-foundation", 2)):
             self.write(f".runs/{node}/{backend}-server/logs/latest.log",
                        f"All {passed} required tests passed :)\n")
         for backend, (metadata, mod) in GUARD.CLIENT_MODS.items():
@@ -277,25 +269,22 @@ class SnapshotTest(SummaryHarness):
         node = repo.nodes[0]
         repo.write_junit("versions/1.21.7/build/test-results/test/TEST-A.xml",
                          tests=4, failures=1)
-        repo.write_junit("versions/1.21.7/build/test-results/legacyTest/TEST-Legacy.xml",
-                         tests=2)
         repo.write_spotbugs("versions/1.21.7/build/reports/spotbugs/main.xml",
                             priorities=(1, 2, 2))
         repo.write_jacoco("versions/1.21.7/build/reports/jacoco/test/jacocoTestReport.xml",
                           covered=75, missed=25)
         repo.write_bytes("versions/1.21.7/build/libs/SyncMaterial-1.21.7-1.2.3.jar",
                          b"platform-jar")
-        repo.write(".runs/1.21.7/legacy-server/logs/latest.log",
-                   "1 required tests failed :(\nAll 7 required tests passed :)\n")
         repo.write(".runs/1.21.7/foundation-server/logs/latest.log",
-                   "All 5 required tests passed :)\n")
+                   "1 required tests failed :(\nAll 7 required tests passed :)\n")
+        repo.write(".runs/1.21.7/optional-foundation-server/logs/latest.log",
+                   "All 2 required tests passed :)\n")
         snapshot = GUARD.build_snapshot(repo.root, "platform", node)
-        self.assertEqual({"tests": 6, "failures": 1, "errors": 0, "skipped": 0, "files": 2},
+        self.assertEqual({"tests": 4, "failures": 1, "errors": 0, "skipped": 0, "files": 1},
                          snapshot["unit"])
         self.assertEqual({"passed": 7, "failed": 1, "log": "logs/latest.log"},
-                         snapshot["server"]["legacy"])
-        self.assertEqual(5, snapshot["server"]["foundation"]["passed"])
-        self.assertIsNone(snapshot["server"]["optional-legacy"])
+                         snapshot["server"]["foundation"])
+        self.assertEqual(2, snapshot["server"]["optional-foundation"]["passed"])
         self.assertEqual({"total": 3, "high": 1, "medium": 2, "low": 0}, snapshot["spotbugs"])
         self.assertEqual({"covered": 75, "missed": 25, "percent": 75}, snapshot["jacoco"])
         self.assertEqual("SyncMaterial-1.21.7-1.2.3.jar", snapshot["jar"]["name"])
@@ -306,9 +295,9 @@ class SnapshotTest(SummaryHarness):
     def test_client_snapshot_uses_metadata_and_real_tags(self):
         repo = self.make_repo()
         node = repo.nodes[0]
-        metadata, mod = GUARD.CLIENT_MODS["legacy"]
+        metadata, mod = GUARD.CLIENT_MODS["foundation"]
         repo.write_metadata(metadata, ["A", "B"])
-        repo.write(".runs/1.21.7/legacy-client/logs/latest.log",
+        repo.write(".runs/1.21.7/foundation-client/logs/latest.log",
                    f"SYNCMATERIAL_CLIENT_TEST_START {mod} A\n"
                    f"SYNCMATERIAL_CLIENT_TEST_PASS {mod} A\n"
                    f"SYNCMATERIAL_CLIENT_TEST_START {mod} B\n"
@@ -317,7 +306,7 @@ class SnapshotTest(SummaryHarness):
         self.assertEqual({
             "expected": 2, "started": 2, "passed": 1, "failed": 1,
             "missing": ["B"], "unexpected": [], "log": "latest.log",
-        }, snapshot["client"]["legacy"])
+        }, snapshot["client"]["foundation"])
         self.assertIsNone(snapshot["unit"])
         self.assertIsNone(snapshot["server"])
 
@@ -348,10 +337,10 @@ class SummaryTest(SummaryHarness):
         self.assertIn("9.9", output)
         self.assertIn("10.0", output)
         self.assertNotIn("1.21.7", output)
-        self.assertIn("PASS 7（失败 0 / 错误 0 / 跳过 0）", output)
-        self.assertIn("PASS 19", output)
+        self.assertIn("PASS 5（失败 0 / 错误 0 / 跳过 0）", output)
         self.assertIn("PASS 17", output)
         self.assertIn("PASS 2/2", output)
+        self.assertNotIn("Legacy", output)
         self.assertIn("PASS 3（高 1 / 中 2 / 低 0）", output)
         self.assertIn("[jar](", output)
         self.assertIn("actions/runs/42/artifacts/", output)
@@ -380,7 +369,7 @@ class SummaryTest(SummaryHarness):
         repo.snapshot(downloads, "client", "1.21.7")
         overrides = {name: "skipped" for name in PLATFORM_STEPS}
         overrides["Build, unit tests and SpotBugs"] = "success"
-        overrides["Legacy server GameTest"] = "failure"
+        overrides["Foundation server GameTest"] = "failure"
         skipped = steps(PLATFORM_STEPS, overrides,
                         [make_step("Compile platform sources")])
         platform = make_job("platform (1.21.7)", skipped, conclusion="failure", job_id=2)
@@ -483,7 +472,7 @@ class SummaryTest(SummaryHarness):
                                         downloads=downloads)
         self.assertEqual(0, code, output)
         self.assertIn("**✅ PASS**", output)
-        self.assertIn("PASS 19", output)
+        self.assertIn("| Foundation 服务端 | Foundation 客户端 | 缺依赖 |", output)
         self.assertIn("PASS 2/2", output)
 
     def test_markdown_escaping(self):
@@ -581,9 +570,9 @@ class WorkflowContractTest(unittest.TestCase):
     def test_demo_records_formal_run_and_deploys_only_successful_pushes(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn('if [ "${{ matrix.node }}" = "1.21.8" ]; then', workflow)
-        self.assertIn('--run-dir ".runs/${{ matrix.node }}/legacy-client"', workflow)
+        self.assertIn('--run-dir ".runs/${{ matrix.node }}/foundation-client"', workflow)
         self.assertIn('--mode suite', workflow)
-        self.assertIn('--gradle-arg=":${{ matrix.node }}:runClientGameTest"', workflow)
+        self.assertIn('--gradle-arg=":${{ matrix.node }}:runFoundationClientGameTest"', workflow)
         self.assertIn("group: syncmaterial-pages", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("actions/runs/${{ github.run_id }}/artifacts/$media_id", workflow)
@@ -638,88 +627,72 @@ class WorkflowContractTest(unittest.TestCase):
 
 
 class WP10ACIContractTest(SummaryHarness):
-    def test_platform_snapshot_requires_both_junit_tasks(self):
+    def test_platform_snapshot_requires_test_junit(self):
         repo = self.make_repo()
+        self.assertIsNone(GUARD.build_snapshot(repo.root, "platform", "1.21.7")["unit"])
         repo.write_junit("versions/1.21.7/build/test-results/test/TEST-Primary.xml", tests=100)
-        self.assertIsNone(GUARD.build_snapshot(repo.root, "platform", "1.21.7")["unit"])
+        self.assertEqual(100, GUARD.build_snapshot(repo.root, "platform", "1.21.7")["unit"]["tests"])
 
-    def test_empty_legacy_task_is_not_successful_unit_evidence(self):
+    def test_malformed_test_result_is_not_evidence(self):
         repo = self.make_repo()
-        repo.write_junit("versions/1.21.7/build/test-results/test/TEST-Primary.xml", tests=100)
-        repo.write_junit("versions/1.21.7/build/test-results/legacyTest/TEST-Legacy.xml", tests=0)
+        repo.write("versions/1.21.7/build/test-results/test/TEST-Broken.xml", "<testsuite")
         self.assertIsNone(GUARD.build_snapshot(repo.root, "platform", "1.21.7")["unit"])
 
-    def test_one_malformed_result_cannot_hide_behind_a_valid_file(self):
-        repo = self.make_repo()
-        repo.prepare_node("1.21.7")
-        repo.write("versions/1.21.7/build/test-results/legacyTest/TEST-Broken.xml", "<testsuite")
-        self.assertIsNone(GUARD.build_snapshot(repo.root, "platform", "1.21.7")["unit"])
-
-    def test_unit_command_combines_exact_supplied_result_directories(self):
+    def test_unit_command_reports_exact_result_directory(self):
         repo = self.make_repo()
         repo.write_junit("primary/TEST-Primary.xml", tests=3)
-        repo.write_junit("legacy-archive/TEST-Legacy.xml", tests=2)
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):
             GUARD.command_unit(argparse.Namespace(suite="platform", node="1.21.7",
-                                                  results=str(repo.root / "primary"),
-                                                  legacy_results=str(repo.root / "legacy-archive")))
-        self.assertIn("5 个", stream.getvalue())
-        self.assertIn("2 个结果文件", stream.getvalue())
-
-    def test_merged_snapshot_keeps_legacy_failure_error_and_skip_counts(self):
-        repo = self.make_repo()
-        repo.write_junit("versions/1.21.7/build/test-results/test/TEST-Primary.xml", tests=4)
-        repo.write_junit("versions/1.21.7/build/test-results/legacyTest/TEST-Legacy.xml",
-                         tests=3, failures=1, errors=1, skipped=1)
-        self.assertEqual({"tests": 7, "failures": 1, "errors": 1, "skipped": 1, "files": 2},
-                         GUARD.build_snapshot(repo.root, "platform", "1.21.7")["unit"])
+                                                  results=str(repo.root / "primary")))
+        self.assertIn("3 个", stream.getvalue())
+        self.assertIn("1 个结果文件", stream.getvalue())
 
     def aggregate_fixture(self, repo):
         tasks = [":buildAllVersions", ":checkAllVersions", ":testAllClients", ":testOptionalDependencies",
                  ":shared:build", ":shared:check", ":shared:test"]
         for node in repo.nodes:
             tasks.extend(":" + node + ":" + task for task in (
-                "build", "test", "legacytestClasses", "legacyTest", "spotbugsMain", "checkPlatform",
-                "runGameTest", "runFoundationGameTest", "runClientGameTest", "runFoundationClientGameTest",
-                "runOptionalGameTest", "runOptionalFoundationGameTest",
-                "runOptionalClientGameTest", "runOptionalFoundationClientGameTest"))
+                "build", "test", "spotbugsMain", "checkPlatform",
+                "runFoundationGameTest", "runFoundationClientGameTest",
+                "runOptionalFoundationGameTest", "runOptionalFoundationClientGameTest"))
         return "\n".join(task + " SKIPPED" for task in tasks) + "\n"
 
-    def test_aggregate_task_graph_requires_legacy_test_execution(self):
+    def test_aggregate_task_graph_requires_foundation_and_optional_runs(self):
         repo = self.make_repo()
-        text = self.aggregate_fixture(repo)
-        log = repo.write("aggregates.log", text)
-        args = argparse.Namespace(root=str(repo.root), log=str(log))
+        args = argparse.Namespace(root=str(repo.root), log=str(repo.write("aggregates.log",
+                                                                          self.aggregate_fixture(repo))))
         with contextlib.redirect_stdout(io.StringIO()):
             GUARD.command_aggregates(args)
-        repo.write("aggregates.log", text.replace(":1.21.7:legacyTest SKIPPED\n", ""))
-        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
-            GUARD.command_aggregates(args)
+        for task in (":1.21.7:runFoundationGameTest",
+                     ":1.21.7:runFoundationClientGameTest",
+                     ":1.21.7:runOptionalFoundationGameTest",
+                     ":1.21.7:runOptionalFoundationClientGameTest"):
+            text = self.aggregate_fixture(repo).replace(task + " SKIPPED\n", "")
+            log = repo.write("aggregates.log", text)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                GUARD.command_aggregates(argparse.Namespace(root=str(repo.root), log=str(log)))
 
-    def test_aggregate_task_graph_requires_legacy_test_compilation(self):
-        repo = self.make_repo()
-        text = self.aggregate_fixture(repo).replace(":1.21.7:legacytestClasses SKIPPED\n", "")
-        log = repo.write("aggregates.log", text)
-        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
-            GUARD.command_aggregates(argparse.Namespace(root=str(repo.root), log=str(log)))
-
-    def test_ci_compiles_legacy_tests_runs_both_suites_and_collects_both_results(self):
+    def test_ci_compiles_foundation_and_optional_test_sources_only(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         platform = workflow[workflow.index("  platform:\n"):workflow.index("  client:\n")]
         compile_block = platform[platform.index("- name: Compile platform sources"):
                                  platform.index("- name: Build, unit tests and SpotBugs")]
-        self.assertIn(":${{ matrix.node }}:legacytestClasses", compile_block)
-        self.assertIn(":${{ matrix.node }}:testClasses", compile_block)
-        self.assertIn(":${{ matrix.node }}:gametestClasses", compile_block)
+        for task in (":${{ matrix.node }}:testClasses",
+                     ":${{ matrix.node }}:foundationtestClasses",
+                     ":${{ matrix.node }}:optionaltestClasses"):
+            self.assertIn(task, compile_block)
+        for legacy in ("legacytestClasses", "gametestClasses"):
+            self.assertNotIn(legacy, platform)
         build_block = platform[platform.index("- name: Build, unit tests and SpotBugs"):
-                               platform.index("- name: Legacy server GameTest")]
+                               platform.index("- name: Foundation server GameTest")]
         self.assertIn(":${{ matrix.node }}:test", build_block)
-        self.assertIn(":${{ matrix.node }}:legacyTest", build_block)
+        self.assertNotIn("legacyTest", build_block)
         self.assertIn("--continue", build_block)
-        self.assertIn('--legacy-results "versions/${{ matrix.node }}/build/test-results/legacyTest"', platform)
-        self.assertNotIn("gametestcommonClasses", workflow)
-        self.assertNotIn("testcommonClasses", workflow)
+        self.assertNotIn("--legacy-results", platform)
+        self.assertNotIn("Legacy server GameTest", platform)
+        self.assertNotIn("Optional dependency legacy", workflow)
+        self.assertIn("runFoundationClientGameTest", workflow)
 
 
 if __name__ == "__main__":

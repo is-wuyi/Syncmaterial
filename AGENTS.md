@@ -22,7 +22,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 JAVA_HOME=<Java25> ./gradlew buildAllVersions        # 三节点发行 jar
 JAVA_HOME=<Java25> ./gradlew checkAllVersions        # 共享纯测 + 平台/服务端回归
 JAVA_HOME=<Java25> ./gradlew testAllClients          # 三运行时客户端回归
-JAVA_HOME=<Java25> ./gradlew testOptionalDependencies # 缺可选依赖的双后端启动验证
+JAVA_HOME=<Java25> ./gradlew testOptionalDependencies # 缺可选依赖的 Foundation 启动验证
 JAVA_HOME=<Java25> ./gradlew :26.2:runClient          # 单节点客户端调试
 JAVA_HOME=<Java25> ./gradlew :1.21.8:runServer        # 单节点专服调试
 ```
@@ -33,22 +33,23 @@ JAVA_HOME=<Java25> ./gradlew :1.21.8:runServer        # 单节点专服调试
 
 ```bash
 ./gradlew :shared:test                              # 无 Minecraft 的纯业务测试
-./gradlew :26.2:test :26.2:legacyTest                 # 公共／Foundation + legacy 平台单测
-./gradlew :26.2:runGameTest                          # 旧后端 GameTest
-./gradlew :26.2:runFoundationGameTest                 # 独立新后端 GameTest
-./gradlew :26.2:runClientGameTest :26.2:runFoundationClientGameTest
+./gradlew :26.2:test                                 # 公共平台单测（含协议／codec／wire 契约）
+./gradlew :26.2:runFoundationGameTest                 # Foundation 服务端 GameTest
+./gradlew :26.2:runFoundationClientGameTest           # Foundation 客户端 GameTest
+./gradlew :26.2:runOptionalFoundationGameTest :26.2:runOptionalFoundationClientGameTest
+
 ```
 
-- 纯业务测试在 `shared/src/test/java`，不得加载 Minecraft/Fabric；公共／Foundation 平台单测在根 `src/test/java`，legacy 专属单测在 `src/legacytest/java`，分别由 `test`／`legacyTest` 执行。需要注册表的测试用该节点 `Bootstrap.bootStrap()` 与版本化测试垫片。
-- 旧后端 GameTest 在 `src/gametest/java`，Foundation 在 `src/foundationtest/java`，缺依赖测试在 `src/optionaltest/java`，分别注册到对应源码组的 `resources/fabric.mod.json`；新类未注册不得当作已运行。
-- 双后端公共 GameTest 场景位于 `src/gametestcommon/java` 的 `gametest.common` 包，按 legacy／Foundation／optional 各自 test mod 输出复用；Foundation／optional run 不得依赖 `gametestClasses` 或其 class 输出。公共单测夹具位于 `src/testcommon/java`，legacy 专属单测位于 `src/legacytest/java` 并由独立 `legacyTest` 任务执行，合并计数时不得遗漏或重复。
+- 纯业务测试在 `shared/src/test/java`，不得加载 Minecraft/Fabric；公共平台单测在根 `src/test/java`，由 `test` 执行；不依赖旧业务的协议／codec／wire 契约测试必须保留在这里，而不是随旧测试层删除。需要注册表的测试用该节点 `Bootstrap.bootStrap()` 与版本化测试垫片。
+- Foundation GameTest 在 `src/foundationtest/java`，缺依赖测试在 `src/optionaltest/java`，分别注册到对应源码组的 `resources/fabric.mod.json`；新类未注册不得当作已运行。旧测试层 `src/gametest`／`src/legacytest`、`legacyTest` 与 legacy／optional-legacy 运行已退役，不得恢复。
+- Foundation／optional 共用的 GameTest 场景位于 `src/gametestcommon/java` 的 `gametest.common` 包，分别编译进两个 test mod 自身的输出；Foundation／optional run 不得依赖其他测试源集的 class 输出。公共单测夹具位于 `src/testcommon/java`。
 - Fabric 服务端 GameTest ID 同时包含类名与方法名；缺依赖过滤统一使用 `syncmaterial-optional-test:optional_*`，不能只按旧类名前缀漏掉新类。`metadata.filters` 必须覆盖全部已注册方法，并以运行日志的实际选择／完成数量验收。
 - 真实定时轮询场景必须限制验证查询频率，不能在加速 GameTest 中每 tick 查询数据库而饿死生产导入；bounded 窗口至少覆盖两个生产轮询间隔，不直接调用 ingest／decoder 冒充发现结果。
 - 数据库测试通过生产仓储创建 schema；迁移夹具使用明确的历史版本构建方式，不能手写影子 DDL 随意替代当前 schema。
 - 本机外置／网络文件系统不直接运行 Gradle；复制受控源码到本地持久目录的独立工程，测试目录在副本 `.runs/<Minecraft>/`，不能跨工作区共用。未提交源码不得只放 `/tmp`；临时产物可重建。
 - 本地只保留当前活跃构建副本；只读子代理共用源码，不为每个代理新建工程。并行写入或构建确需隔离时，合并／验收后及时清理临时工作树、`.runs`和构建产物；已交付旧副本不得长期堆积。删除前必须核对独有源码、未推送改动和证据，并获得用户确认。
-- CI 每个节点显式跑平台单测、旧后端／Foundation 服务端与客户端回归。共享测试仅统计一次；构建成功不能当客户端已测。
-- 统一 summary 后才可进入独立的非门禁 `demo-pages` 发布。使用 `--mode suite` 原速记录 1.21.8 legacy 已注册的完整客户端套件，不按新功能裁剪，不为展示专门编排鼠标操作或拖慢测试。
+- CI 每个节点显式跑平台单测、Foundation 服务端与客户端回归、缺可选依赖入口。共享测试仅统计一次；构建成功不能当客户端已测。
+- 统一 summary 后才可进入独立的非门禁 `demo-pages` 发布。使用 `--mode suite` 原速记录 1.21.8 Foundation 已注册的完整客户端套件（最终 38 个入口），不按新功能裁剪，不为展示专门编排鼠标操作或拖慢测试。
 - 视频角标展示当前中文测试、完成／通过／失败、节点／后端、mod、commit、run 与耗时；保留完整原始 MP4、带标注 MP4 和 GIF 播放入口。历史只保留最近 8 次 run。
 - 公开素材仅限离线 Player0／测试世界，不含原始日志、凭据、真实玩家或正式服数据；仅在允许的 push 分支且统一 summary 成功后发布。录制、转码、上传和部署失败不得改变真实测试结论。
 
@@ -184,7 +185,7 @@ PayloadType 注册必须在 `onInitialize()` 中完成，不能延迟到 `SERVER
 - legacy 改hash重导入使用严格引用读取刷新既有取货订阅，读取失败保留旧订阅但其他材料／线框发布继续；`publishContainersExcluding`只给不持有该项目订阅的玩家补共享内容，避免同一玩家重复并集。
 - schema 迁移只有在提交成功或回滚成功后才恢复autoCommit；回滚失败保留原迁移异常与回滚异常，由外层关闭连接，不得因恢复autoCommit而提交半迁移。`ServerRuntime` 任一组件构造失败都要清理已创建执行器／服务／数据库；只有attach已尝试才关闭hook，部分构造不得跳过store，关闭异常不改变租约恢复边界。
 - `CommittedStorageException` 与 legacy `TransactionCommittedException` 只表示具体写操作已持久化、连接收尾失败，不得按未提交失败回滚或重放；前置读取的异常不能冒充写入成功。Foundation 摄取按预期写操作传播已提交结果并告警，legacy 从事务结果恢复已删材料 ID 后清派生缓存，连接均保持 fail-closed。首次导入失败的项目从完整清单消失时必须撤销 retry；删除失败必须保留 failedRemovals 参与后续对账，二者都不能永久阻塞故障恢复。
-- 直接重构必须以查明的职责纠缠和可验证回归为依据，不是再次全仓重写。保持协议 5／最低兼容 1、schema 3、默认 legacy、旧库隔离、连接代次及服务器关闭生命周期；WP9 收尾不能自动视为 WP10 已获删除或切换授权。
+- 直接重构必须以查明的职责纠缠和可验证回归为依据，不是再次全仓重写。保持协议 5／最低兼容 1、schema 3、默认 Foundation、旧库隔离、连接代次及服务器关闭生命周期。
 - WP10 前置逐职责审计见 `docs/rewrite/progress.md` 4P及后续复核：beta.7—beta.15已补导入、世界监听、区域GUI、真实断线重开、取货新鲜度、跨维度、删除、直接编辑器意图与异常资源清理等证据；WP9维护和本轮补证的状态以进度文档为准，不据此宣称WP10已放行。真实取货测试必须使用生产 `togglePickupMode()`，`ProjectViewClient.setPickup` 只控制兴趣，不能冒充玩家开启高亮。快速状态转换可用连接级、可注销的只读观察者验证，不能替换生产receiver或依赖慢扫描。旧协议上下兼容与旧客户端验证均在稳定版后从稳定基线开展。
 
 ### 数据库表

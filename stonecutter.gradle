@@ -20,7 +20,6 @@ tasks.register('checkAllVersions') {
 }
 
 tasks.register('testAllClients', Exec) {
-    dependsOn nodes.collect { ":${it}:runClientGameTest" }
     dependsOn nodes.collect { ":${it}:runFoundationClientGameTest" }
     commandLine 'python3', '-I', file('scripts/verify_multiversion.py').absolutePath,
             '--root', projectDir.absolutePath, '--scope', 'client', '--strict'
@@ -28,8 +27,8 @@ tasks.register('testAllClients', Exec) {
 
 tasks.register('testOptionalDependencies', Exec) {
     dependsOn nodes.collectMany { node ->
-        ['runOptionalGameTest', 'runOptionalFoundationGameTest',
-         'runOptionalClientGameTest', 'runOptionalFoundationClientGameTest'].collect { ":${node}:${it}" }
+        ['runOptionalFoundationGameTest',
+         'runOptionalFoundationClientGameTest'].collect { ":${node}:${it}" }
     }
     commandLine 'python3', '-I', file('scripts/verify_multiversion.py').absolutePath,
             '--root', projectDir.absolutePath, '--scope', 'optional', '--strict'

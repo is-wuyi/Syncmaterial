@@ -61,54 +61,24 @@ LANG_CONVERSIONS = frozenset("sdf")
 FORBIDDEN_TEXT = ("net.minecraft", "net.fabricmc", "fi.dy.masa")
 FORBIDDEN_BYTES = (b"net/minecraft", b"net/fabricmc", b"fi/dy/masa")
 MAX_RUN_LOG_BYTES = 64 * 1024 * 1024
-TEST_SOURCE_SETS = ("gametest", "foundationtest", "optionaltest", "test", "legacytest")
+TEST_SOURCE_SETS = ("foundationtest", "optionaltest", "test")
 TEST_JAVA_ROOTS = (*TEST_SOURCE_SETS, "gametestcommon", "testcommon")
 TEST_MOD_SOURCE_SETS = {
-    "syncmaterial-test": "gametest",
     "syncmaterial-foundation-test": "foundationtest",
     "syncmaterial-optional-test": "optionaltest",
 }
-LEGACY_PRODUCTION_CLASSES = frozenset({
-    "net.syncmaterial.syncmaterial.adapter.minecraft.LegacyContainerEvents",
-    "net.syncmaterial.syncmaterial.server.SchematicDatabase",
-    "net.syncmaterial.syncmaterial.server.CollaborationManager",
-    "net.syncmaterial.syncmaterial.server.StagingAreaManager",
-    "net.syncmaterial.syncmaterial.server.DatabaseQueryService",
-    "net.syncmaterial.syncmaterial.server.OwnerManager",
-    "net.syncmaterial.syncmaterial.server.SchematicFolderWatcher",
-    "net.syncmaterial.syncmaterial.server.SchematicUploadListener",
-    "net.syncmaterial.syncmaterial.server.PlacementsUtil",
-    "net.syncmaterial.syncmaterial.network.ModNetworkHandler",
-    "net.syncmaterial.syncmaterial.network.Phase4Handler",
-    "net.syncmaterial.syncmaterial.engine.impl.DefaultLitematicaParser",
-    "net.syncmaterial.syncmaterial.engine.DefaultMaterialStatisticsEngine",
-})
-LEGACY_PRODUCTION_PREFIXES = (
-    "net.syncmaterial.syncmaterial.server.legacy.",
-    "net.syncmaterial.syncmaterial.network.Legacy",
+OPTIONAL_RUNS = ("optionalFoundationGameTest", "optionalFoundationClientGameTest")
+REMOVED_TEST_PATHS = (
+    "src/gametest",
+    "src/legacytest",
+    "src/gametestcommon/java/net/syncmaterial/syncmaterial/gametest/common/BackendIsolationProbe.java",
+    "src/optionaltest/java/net/syncmaterial/syncmaterial/gametest/optional/OptionalLegacyBackendProbe.java",
 )
-LEGACY_FACADE_OWNER = "net.syncmaterial.syncmaterial.SyncMaterial"
-LEGACY_FACADE_METHODS = frozenset({
-    "getStatisticsEngine", "getServerStagingAreaManager", "getSharedDatabase",
-    "getSharedQueryService", "getSharedCollaborationManager", "getSharedParser",
-})
-PROBE_PATH = "src/gametestcommon/java/net/syncmaterial/syncmaterial/gametest/common/BackendIsolationProbe.java"
-PROBE_METHOD = "assertLegacyBackendAbsent"
-PROBE_SYMBOLS = frozenset({
-    "net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext",
-    "net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry",
-})
-OPTIONAL_PROBE_PATH = ("src/optionaltest/java/net/syncmaterial/syncmaterial/"
-                       "gametest/optional/OptionalLegacyBackendProbe.java")
-OPTIONAL_PROBE_METHOD = "assertActive"
-# Exact negative-probe exceptions: file -> (primary method, approved reading methods, symbols).
-# No other file, symbol or method may use these entries; legacytest and optional legacy
-# assertions outside the approved probe must fail instead of receiving a blanket exemption.
-IMPORT_BOUNDARY_PROBES = {
-    PROBE_PATH: (PROBE_METHOD, frozenset({PROBE_METHOD}), PROBE_SYMBOLS),
-    OPTIONAL_PROBE_PATH: (OPTIONAL_PROBE_METHOD, frozenset({OPTIONAL_PROBE_METHOD, "assertQueryable"}),
-                          PROBE_SYMBOLS),
-}
+REMOVED_LEGACY_TOKENS = (
+    "runGameTest", "runClientGameTest", "legacyTest", "legacytestClasses", "gametestClasses",
+    "optionalGameTest", "optionalClientGameTest", "legacy-server", "legacy-client",
+    "optional-legacy", "syncmaterial-test",
+)
 JAVA_LEXEMES = re.compile(
     r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 ARGS = None
@@ -246,26 +216,31 @@ class Guard:
 
     def check_test_layer_guards(self):
         build = read(self.root / "build.gradle")
+        stone = read(self.root / "stonecutter.gradle")
+        workflow = read(self.root / ".github/workflows/ci.yml")
         problems = test_layer_source_set_problems(build)
         self.add("testlayers.source_sets", FAIL if problems else PASS,
                  "; ".join(problems[:12]) if problems else
-                 "test roots and Foundation/optional runs are isolated from legacy gametest outputs")
+                 "test roots and Foundation/optional runs are configured without legacy layers")
+
+        removed = [path for path in REMOVED_TEST_PATHS if (self.root / path).exists()]
+        for relative, text in (("build.gradle", build), ("stonecutter.gradle", stone),
+                               (".github/workflows/ci.yml", workflow)):
+            removed.extend("%s: %s" % (relative, token) for token in REMOVED_LEGACY_TOKENS
+                           if token in text)
+        self.add("testlayers.legacy_removed", FAIL if removed else PASS,
+                 "; ".join(removed[:12]) if removed else
+                 "legacy test layers, probes and run tasks are removed")
 
         allowlists = self.baseline.get("guards", {}).get("allowlists", {})
-        contracts = {
-            "import_boundary": test_import_boundary_findings(self.root),
-            "foundation_production": foundation_legacy_dependencies(self.root),
-            "static_facade": static_facade_findings(self.root),
-            "old_database": old_database_findings(self.root),
-        }
+        contracts = {"old_database": old_database_findings(self.root)}
         stale = []
         for name, actual in contracts.items():
             expected, config_problems = configured_allowlist(allowlists, name)
             added = sorted((actual - expected).items())
-            check = "testlayers.import_boundary" if name == "import_boundary" else "legacy." + name
             details = ["%s -> %s (+%d)" % (source, target, count)
                        for (source, target), count in added]
-            self.add(check, FAIL if details or config_problems else PASS,
+            self.add("legacy." + name, FAIL if details or config_problems else PASS,
                      "; ".join((config_problems + details)[:12]) if details or config_problems else
                      "no new %s dependencies" % name)
             stale.extend("%s: %s -> %s (stale %d)" % (name, source, target, count)
@@ -276,7 +251,7 @@ class Guard:
             stale.append("guards.allowlists must be an object")
         stale.extend("unknown allowlist: %s" % name for name in unknown)
         self.add("guards.stale_allowlist", FAIL if stale else PASS,
-                 "; ".join(stale[:12]) if stale else "all exact legacy exception entries are still live")
+                 "; ".join(stale[:12]) if stale else "all exact old-database exception entries are still live")
 
     def check_language_resources(self):
         contract = self.baseline.get("language_resources")
@@ -421,7 +396,7 @@ class Guard:
         counts_problems = server_source_count_problems(self.baseline, catalog)
         self.add("selection.server_counts", FAIL if counts_problems else PASS,
                  "; ".join(counts_problems) if counts_problems else
-                 "legacy runtime count is 40 registered methods + minecraft:always_pass = 41")
+                 "Foundation runtime count matches the registered @GameTest methods")
         filter_problems = []
         build = code_text(read(self.root / "build.gradle"), keep_strings=True)
         declared_filters = re.findall(r"\bproperty\s*\(?\s*['\"]fabric-api\.gametest\.filter['\"]\s*,\s*"
@@ -454,8 +429,7 @@ class Guard:
         build = read(self.root / "build.gradle")
         stone = read(self.root / "stonecutter.gradle")
         problems = []
-        for name in ("optionalGameTest", "optionalFoundationGameTest",
-                     "optionalClientGameTest", "optionalFoundationClientGameTest"):
+        for name in OPTIONAL_RUNS:
             run_name = "run" + name[0].upper() + name[1:]
             if name not in build:
                 problems.append("optional run config missing: %s" % name)
@@ -473,32 +447,26 @@ class Guard:
         if "src/optionaltest/resources" not in build:
             problems.append("optionaltest resources sourceSet missing")
         self.add("metadata.optional.config", FAIL if problems else PASS,
-                 "; ".join(problems) if problems else "four optional runs and classpath exclusions are configured")
+                 "; ".join(problems) if problems else "two Foundation optional runs and classpath exclusions are configured")
 
     # ------------------------------------------------------------------- unit
     def check_unit(self, node):
         self.check_test_class_outputs(node)
         base = self.root / "versions" / node / "build/test-results"
-        primary = junit_summary(base / "test")
-        legacy = junit_summary(base / "legacyTest")
+        summary = junit_summary(base / "test")
         check = "selection.junit_suites.%s" % node
-        if primary is None or legacy is None:
-            missing = [name for name, summary in (("test", primary), ("legacyTest", legacy))
-                       if summary is None]
-            has_evidence = primary is not None or legacy is not None or any(
-                (base / name).is_dir() for name in ("test", "legacyTest"))
+        if summary is None:
+            has_evidence = (base / "test").is_dir()
             status = FAIL if has_evidence else UNAVAILABLE
-            self.add(check, status, "missing/empty JUnit task results: %s" % ", ".join(missing))
-            self.add("unit.%s" % node, status, "complete test + legacyTest JUnit XML not available")
+            self.add(check, status, "missing/empty test JUnit XML")
+            self.add("unit.%s" % node, status, "complete test JUnit XML not available")
             return
-        summary, issues = merge_platform_junit(primary, legacy)
-        issues.extend(junit_issues(summary, self.baseline, "platform_min_tests"))
+        issues = junit_issues(summary, self.baseline, "platform_min_tests")
         overlap = summary["classes"] & source_fqcns(self.root / "shared/src/test/java")
         if overlap:
             issues.append("platform results duplicate shared tests: %s" % sorted(overlap)[:8])
         message = ("; ".join(issues) if issues else
-                   "%d tests (test=%d legacyTest=%d), 0 skipped/failed/errors"
-                   % (summary["tests"], primary["tests"], legacy["tests"]))
+                   "%d tests, 0 skipped/failed/errors" % summary["tests"])
         self.add(check, FAIL if issues else PASS, message)
         self.add("unit.%s" % node, FAIL if issues else PASS, message)
 
@@ -532,8 +500,6 @@ class Guard:
     def check_server(self, node):
         self.check_test_class_outputs(node)
         catalog = self.load_catalog("server")
-        self.server_run(node, "legacy", "syncmaterial-test",
-                        self.root / ".runs" / node / "legacy-server/logs/latest.log", None, catalog)
         self.server_run(node, "foundation", "syncmaterial-foundation-test",
                         self.root / ".runs" / node / "foundation-server/logs/latest.log",
                         self.baseline.get("server_filters", {}).get("syncmaterial-foundation-test"), catalog)
@@ -541,13 +507,13 @@ class Guard:
 
     def check_foundation_run_database(self, node, labels):
         problems = foundation_run_database_problems(self.root, node, labels)
-        self.add("legacy.old_database.%s" % node, FAIL if problems else PASS,
+        self.add("old_database.%s" % node, FAIL if problems else PASS,
                  "; ".join(problems[:12]) if problems else
                  "no syncmaterial.db(-wal/-shm) in: %s" % ", ".join(labels))
 
     def server_run(self, node, label, mod_id, log, pattern, catalog, scope="server"):
         check = "%s.%s.%s" % (scope, node, label)
-        if mod_id != "syncmaterial-test" and (not isinstance(pattern, str) or not pattern.strip()):
+        if not isinstance(pattern, str) or not pattern.strip():
             self.add(check, FAIL, "Foundation/optional server run has an empty or missing GameTest filter")
             return
         if not log.is_file():
@@ -607,7 +573,6 @@ class Guard:
     def check_client(self, node):
         self.check_test_class_outputs(node)
         catalog = self.load_catalog("client")
-        self.client_run(node, "legacy-client", "syncmaterial-test", catalog)
         self.client_run(node, "foundation-client", "syncmaterial-foundation-test", catalog)
         self.check_foundation_run_database(node, ("foundation-client",))
 
@@ -664,14 +629,10 @@ class Guard:
             return
         pattern = self.baseline.get("server_filters", {}).get(mod_id)
         if environment in ("all", "server"):
-            self.server_run(node, "optional-legacy-server", mod_id,
-                            self.root / ".runs" / node / "optional-legacy-server/logs/latest.log",
-                            pattern, catalog, "optional")
             self.server_run(node, "optional-foundation-server", mod_id,
                             self.root / ".runs" / node / "optional-foundation-server/logs/latest.log",
                             pattern, catalog, "optional")
         if environment in ("all", "client"):
-            self.client_run(node, "optional-legacy-client", mod_id, catalog, "optional")
             self.client_run(node, "optional-foundation-client", mod_id, catalog, "optional")
 
     # --------------------------------------------------------------- package
@@ -1358,11 +1319,9 @@ def groovy_source_roots(build, name):
 def test_layer_source_set_problems(build):
     problems = []
     roots = {
-        "gametest": {"src/gametest/java", "src/gametestcommon/java"},
         "foundationtest": {"src/foundationtest/java", "src/gametestcommon/java"},
         "optionaltest": {"src/optionaltest/java", "src/gametestcommon/java"},
         "test": {"src/test/java", "src/testcommon/java"},
-        "legacytest": {"src/legacytest/java", "src/testcommon/java"},
     }
     for name, wanted in roots.items():
         actual = groovy_source_roots(build, name)
@@ -1380,8 +1339,11 @@ def test_layer_source_set_problems(build):
     missing_generation = sorted(set(TEST_SOURCE_SETS) - configured)
     if missing_generation:
         problems.append("Stonecutter configureSource missing: %s" % missing_generation)
-    if not re.search(r"tasks\.register\s*\(\s*['\"]legacyTest['\"]\s*,\s*Test\s*\)", clean):
-        problems.append("build.gradle lacks legacyTest Test task")
+    for legacy in ("gametest", "legacytest"):
+        if re.search(r"\bsourceSets\s*\.\s*" + legacy + r"\b", clean):
+            problems.append("build.gradle still declares the %s source set" % legacy)
+    if "legacyTest" in clean:
+        problems.append("build.gradle still declares legacyTest")
 
     for name in ("foundationGameTest", "foundationClientGameTest"):
         blocks = groovy_blocks(build, r"(?:loom\.runs\.create\s*\(\s*['\"]" + name
@@ -1390,35 +1352,18 @@ def test_layer_source_set_problems(build):
                                  == {"foundationtest"} for _, _, body in blocks):
             problems.append("%s must use sourceSets.foundationtest" % name)
     optional = groovy_blocks(build, r"loom\.runs\.create\s*\(\s*runName\s*\)\s*\{")
-    if optional:
-        if not all(set(re.findall(r"\bsource\s*(?:\(\s*)?sourceSets\.(\w+)\b", body))
-                   == {"optionaltest"} for _, _, body in optional):
-            problems.append("optional runs must use sourceSets.optionaltest")
-    else:
-        for name in ("optionalGameTest", "optionalFoundationGameTest", "optionalClientGameTest",
-                     "optionalFoundationClientGameTest"):
-            blocks = groovy_blocks(build, r"loom\.runs\.create\s*\(\s*['\"]" + name
-                                   + r"['\"]\s*\)\s*\{")
-            if not blocks or not all(set(re.findall(r"\bsource\s*(?:\(\s*)?sourceSets\.(\w+)\b", body))
-                                     == {"optionaltest"} for _, _, body in blocks):
-                problems.append("%s must use sourceSets.optionaltest" % name)
-
-    # Legacy runs may retain their own outputs. Order-only runGameTest references,
-    # configuration inheritance (dependencies, not compiled classes), and removing
-    # legacy resources from an optional classpath are not reverse dependencies.
-    legacy_ranges = [(start, end) for start, end, _ in groovy_blocks(
-        build, r"tasks\.named\s*\(\s*['\"](?:runGameTest|runClientGameTest|gametestClasses)['\"]\s*\)\s*\{")]
-    for match in re.finditer(r"\bgametestClasses\b", clean):
-        if not any(start <= match.start() <= end for start, end in legacy_ranges):
-            problems.append("Foundation/optional configuration depends on gametestClasses")
-    for match in re.finditer(
-            r"\bsourceSets\s*\.\s*gametest\s*\.\s*"
-            r"(?:output(?!\s*\.\s*resourcesDir\b)|compileClasspath\b|runtimeClasspath\b)", clean):
-        if not any(start <= match.start() <= end for start, end in legacy_ranges):
-            problems.append("Foundation/optional configuration uses legacy gametest class output/classpath")
-    for match in re.finditer(r"classes/java/gametest(?:/|['\"])", clean):
-        if not any(start <= match.start() <= end for start, end in legacy_ranges):
-            problems.append("Foundation/optional configuration uses a legacy gametest class output path")
+    if not optional:
+        problems.append("build.gradle lacks the Foundation optional runs")
+    elif not all(set(re.findall(r"\bsource\s*(?:\(\s*)?sourceSets\.(\w+)\b", body))
+                 == {"optionaltest"} for _, _, body in optional):
+        problems.append("optional runs must use sourceSets.optionaltest")
+    if not re.search(r"optionalRuns\s*=\s*\[\s*optionalFoundationGameTest\s*:\s*false\s*,"
+                     r"\s*optionalFoundationClientGameTest\s*:\s*true\s*\]", clean):
+        problems.append("optional runs must be exactly Foundation server and client")
+    for token in ("gametestClasses", "classes/java/gametest", "sourceSets.gametest",
+                  "runGameTest", "runClientGameTest", "optionalGameTest", "optionalClientGameTest"):
+        if token in clean:
+            problems.append("build.gradle still references %s" % token)
     return list(dict.fromkeys(problems))
 
 
@@ -1427,209 +1372,11 @@ def java_imports(text):
         r"\bimport\s+(?:static\s+)?([\w$]+(?:\s*\.\s*(?:[\w$]+|\*))*)\s*;", code_text(text))]
 
 
-def symbol_matches(target, name):
-    return target == name or target.startswith(name + ".") or (
-        target.endswith(".*") and name.startswith(target[:-1]))
-
-
-def legacy_production_import(target):
-    return (any(symbol_matches(target, name) for name in LEGACY_PRODUCTION_CLASSES)
-            or any(target.startswith(prefix) for prefix in LEGACY_PRODUCTION_PREFIXES))
-
-
-def test_class_owners(root):
-    owners = defaultdict(set)
-    for source_set in TEST_JAVA_ROOTS:
-        base = root / "src" / source_set / "java"
-        for path in base.rglob("*.java"):
-            name = fqcn(path, base)
-            if name:
-                owners[name].add(source_set)
-    return owners
-
-
-def legacy_test_import(target, owners):
-    return any(source_sets & {"gametest", "legacytest"} and symbol_matches(target, name)
-               for name, source_sets in owners.items())
-
-
-def referenced_classes(text, names):
-    """Resolve imports, static imports, FQCNs, and same-package references."""
-    imports = java_imports(text)
-    masked = code_text(text)
-    package = re.search(r"\bpackage\s+([\w.]+)\s*;", masked)
-    package = package.group(1) if package else ""
-    result = set()
-    for name in names:
-        qualified = r"\s*\.\s*".join(map(re.escape, name.split(".")))
-        simple = name.rsplit(".", 1)[-1]
-        if (any(symbol_matches(target, name) for target in imports)
-                or re.search(r"(?<![\w$.])" + qualified + r"\b", masked)
-                or (name.rpartition(".")[0] == package
-                    and re.search(r"(?<![\w$.])" + re.escape(simple) + r"\b", masked))):
-            result.add(name)
-    return result
-
-
-def legacy_production_names(root):
-    names = set(LEGACY_PRODUCTION_CLASSES)
-    for base in (root / "src/main/java", root / "shared/src/main/java"):
-        names.update(fqcn(path, base) for path in base.rglob("*.java")
-                     if legacy_production_import(fqcn(path, base)))
-    return names
-
-
-def legacy_reference_targets(text, owners=None, production_names=()):
-    names = set(LEGACY_PRODUCTION_CLASSES) | set(production_names)
-    names.update("net.syncmaterial.syncmaterial.server.legacy." + name
-                 for name in ("LegacyServerContext", "LegacyServerRegistry"))
-    if owners:
-        names.update(name for name, sets in owners.items() if sets & {"gametest", "legacytest"})
-    result = referenced_classes(text, names)
-    for target in java_imports(text):
-        if legacy_production_import(target) or (owners and legacy_test_import(target, owners)):
-            # Preserve unknown/wildcard imports as forbidden symbols, rather than silently dropping them.
-            if not any(symbol_matches(target, name) for name in result):
-                result.add(target)
-    for match in re.finditer(r"\bnet\s*\.\s*syncmaterial\s*\.\s*syncmaterial"
-                            r"(?:\s*\.\s*[\w$]+)+", code_text(text)):
-        target = re.sub(r"\s+", "", match.group())
-        if legacy_production_import(target) and not any(symbol_matches(target, name) for name in result):
-            result.add(target)
-    for method in LEGACY_FACADE_METHODS:
-        if re.search(r"\bSyncMaterial\s*(?:\.\s*|::\s*)" + method + r"\b", code_text(text)) \
-                or any(target == LEGACY_FACADE_OWNER + "." + method
-                       or target == LEGACY_FACADE_OWNER + ".*" for target in java_imports(text)):
-            result.add(LEGACY_FACADE_OWNER + "." + method)
-    return result
-
-
-def method_span(text, name):
-    masked = code_text(text)
-    match = re.search(r"\b" + re.escape(name) + r"\s*\([^;{}]*\)\s*(?:throws[^;{}]+)?\{", masked)
-    if not match:
-        return None
-    end = closing_brace(masked, match.end() - 1)
-    return (match.start(), end + 1) if end is not None else None
-
-
-def declaration_span(text, name):
-    """Method span including its declaration line, so a probe return type is not "outside"."""
-    span = method_span(text, name)
-    if span is None:
-        return None
-    return (text.rfind("\n", 0, span[0]) + 1, span[1])
-
-
-def test_import_boundary_findings(root):
-    findings = Counter()
-    owners = test_class_owners(root)
-    production_names = legacy_production_names(root)
-    # The shared platform test layer (`test`) must not reference legacy production or
-    # legacy-only test helpers; `legacytest` is the only source set allowed to do so.
-    # The optional test mod may only reach legacy through its approved negative probe.
-    for source_set in ("foundationtest", "gametestcommon", "testcommon", "test", "optionaltest"):
-        base = root / "src" / source_set / "java"
-        for path in base.rglob("*.java"):
-            text = read(path)
-            relative = path.relative_to(root).as_posix()
-            for target in legacy_reference_targets(text, owners, production_names):
-                findings[(relative, target)] = 1
-            probe = IMPORT_BOUNDARY_PROBES.get(relative)
-            if probe is not None:
-                primary_method, probe_methods, probe_symbols = probe
-                if method_span(text, primary_method) is None:
-                    findings[(relative, "missing " + primary_method)] = 1
-                    continue
-                spans = [span for span in (declaration_span(text, method) for method in probe_methods)
-                         if span is not None]
-                outside_parts, cursor = [], 0
-                for start, end in sorted(spans):
-                    outside_parts.append(text[cursor:start])
-                    cursor = end
-                outside_parts.append(text[cursor:])
-                outside = code_text("".join(outside_parts))
-                outside = re.sub(r"\bimport\s+(?:static\s+)?[^;]+;", "", outside)
-                for target in probe_symbols:
-                    if (target in referenced_classes(outside, probe_symbols)
-                            or re.search(r"\b" + re.escape(target.rsplit(".", 1)[-1]) + r"\b", outside)):
-                        findings[(relative, "outside " + primary_method + ": " + target)] = 1
-                # An approved probe may only observe the registry from its allowed methods;
-                # it must not install/open legacy state or expose these symbols elsewhere.
-                body = code_text("".join(text[start:end] for start, end in sorted(spans)))
-                for owner, allowed in (("LegacyServerRegistry", {"get", "onlyOpenContext"}),
-                                       ("LegacyServerContext", set())):
-                    for match in re.finditer(r"\b" + owner + r"\s*(?:\.|::)\s*(\w+)\b", body):
-                        if match.group(1) not in allowed:
-                            findings[(relative, "probe writes legacy state: " + match.group())] = 1
-    return findings
-
-
-def test_import_boundary_problems(root, allowlists=None):
-    findings = test_import_boundary_findings(root)
-    accepted, _ = configured_allowlist(allowlists or {}, "import_boundary")
-    return ["%s imports/references legacy test/production: %s" % (source, target)
-            for source, target in sorted(findings - accepted)]
-
-
-def foundation_production_sources(root):
-    result = []
-    shared = root / "shared/src/main/java"
-    result.extend((path, shared) for path in shared.rglob("*.java"))
-    main = root / "src/main/java"
-    for path in main.rglob("*.java"):
-        if legacy_production_import(fqcn(path, main)):
-            continue
-        relative = path.relative_to(main).as_posix()
-        if ("foundation" in path.name.lower() or "/foundation/" in relative.lower()
-                or any(part in relative for part in ("/server/runtime/", "/server/area/",
-                                                    "/server/ingest/", "/adapter/"))):
-            result.append((path, main))
-    return result
-
-
-def foundation_legacy_dependencies(root):
-    names = legacy_production_names(root)
-    return Counter({(path.relative_to(root).as_posix(), target): 1
-                    for path, _ in foundation_production_sources(root)
-                    for target in legacy_reference_targets(read(path), production_names=names)})
-
-
 def all_java_sources(root):
     roots = [root / "src/main/java", root / "shared/src/main/java",
              *(root / "src" / name / "java" for name in TEST_JAVA_ROOTS),
              root / "shared/src/test/java"]
     return [(path, base) for base in roots for path in sorted(base.rglob("*.java"))]
-
-
-def static_facade_findings(root):
-    findings = Counter()
-    legacy_types = {name.rsplit(".", 1)[-1] for name in LEGACY_PRODUCTION_CLASSES}
-    legacy_types.update({"LegacyServerContext", "LegacyServerRegistry"})
-    for path, base in all_java_sources(root):
-        text = read(path)
-        masked = code_text(text)
-        relative = path.relative_to(root).as_posix()
-        # Freeze public/hidden production static service accessors, including new names.
-        if base in (root / "src/main/java", root / "shared/src/main/java"):
-            for match in re.finditer(r"\bstatic\s+(?:<[^{};]+>\s*)?([\w.$<>\[\], ?]+?)\s+"
-                                     r"(\w+)\s*\([^{};]*\)\s*(?:throws[^{};]+)?\{", masked):
-                end = closing_brace(masked, match.end() - 1)
-                if end is None:
-                    continue
-                body = masked[match.end():end]
-                returned = set(re.findall(r"\b[\w$]+\b", match.group(1)))
-                if returned & legacy_types or re.search(r"\bLegacyServerRegistry\s*\.\s*onlyOpenContext\b", body):
-                    findings[(relative, "define:" + fqcn(path, base) + "." + match.group(2))] += 1
-        for method in LEGACY_FACADE_METHODS:
-            pattern = r"\bSyncMaterial\s*(?:\.\s*|::\s*)" + method + r"\b"
-            count = len(re.findall(pattern, masked))
-            static_import = LEGACY_FACADE_OWNER + "." + method in java_imports(text)
-            if static_import or LEGACY_FACADE_OWNER + ".*" in java_imports(text):
-                count += len(re.findall(r"(?<![\w$.])" + method + r"\s*\(", masked))
-            if count:
-                findings[(relative, "call:" + LEGACY_FACADE_OWNER + "." + method)] += count
-    return findings
 
 
 def old_database_findings(root):
@@ -1646,12 +1393,10 @@ def old_database_findings(root):
                                    code_text(text, keep_strings=True))
             if filenames:
                 findings[(relative, "legacy-file:syncmaterial.db")] += len(filenames)
-        for symbol, pattern in (
-                ("open:java.sql.DriverManager.getConnection", r"\bDriverManager\s*(?:\.\s*|::\s*)getConnection\b"),
-                ("new:net.syncmaterial.syncmaterial.server.SchematicDatabase", r"\bnew\s+(?:net\.syncmaterial\.syncmaterial\.server\.)?SchematicDatabase\s*\(")):
-            count = len(re.findall(pattern, masked))
-            if count:
-                findings[(relative, symbol)] += count
+        pattern = r"\bDriverManager\s*(?:\.\s*|::\s*)getConnection\b"
+        count = len(re.findall(pattern, masked))
+        if count:
+            findings[(relative, "open:java.sql.DriverManager.getConnection")] += count
         imports = java_imports(read(path))
         if "java.sql.DriverManager.getConnection" in imports or "java.sql.DriverManager.*" in imports:
             findings[(relative, "open:java.sql.DriverManager.getConnection")] += len(
@@ -1665,8 +1410,6 @@ def configured_allowlist(allowlists, name):
     values = allowlists.get(name, []) if isinstance(allowlists, dict) else None
     if not isinstance(values, list):
         return result, ["%s allowlist must be a list" % name]
-    if name == "foundation_production" and values:
-        return result, ["Foundation production reverse dependencies cannot be allowlisted"]
     for value in values:
         if not isinstance(value, dict):
             problems.append("%s invalid allowlist entry" % name)
@@ -1681,29 +1424,8 @@ def configured_allowlist(allowlists, name):
         key = (source, target)
         if key in result:
             problems.append("%s duplicate allowlist entry: %s -> %s" % (name, source, target))
-        if name == "import_boundary":
-            approved = IMPORT_BOUNDARY_PROBES.get(source)
-            if approved is None or target not in approved[2] or value.get("method") not in approved[1]:
-                problems.append("import_boundary exception is not an approved negative probe: %r" % value)
-                continue
         result[key] = count
     return result, problems
-
-
-def merge_platform_junit(primary, legacy):
-    summary = {key: primary[key] + legacy[key]
-               for key in ("tests", "skipped", "failures", "errors")}
-    summary["classes"] = primary["classes"] | legacy["classes"]
-    summary["class_tests"] = Counter(primary["class_tests"]) + Counter(legacy["class_tests"])
-    issues = ["%s: %s" % (label, problem) for label, suite in (("test", primary), ("legacyTest", legacy))
-              for problem in suite.get("problems", [])]
-    for label, suite in (("test", primary), ("legacyTest", legacy)):
-        if suite["tests"] <= 0:
-            issues.append("%s selected zero tests" % label)
-    overlap = primary["classes"] & legacy["classes"]
-    if overlap:
-        issues.append("classes duplicated across test/legacyTest: %s" % sorted(overlap)[:8])
-    return summary, issues
 
 
 def test_mod_class_outputs(root, node, catalog, test_roots):
@@ -1733,7 +1455,7 @@ def foundation_run_database_problems(root, node, labels):
         run_dir = root / ".runs" / node / label
         for path in sorted(run_dir.rglob("*")):
             if path.name in forbidden:
-                problems.append("legacy database artifact: %s" % path.relative_to(root))
+                problems.append("old database artifact: %s" % path.relative_to(root))
         log = run_dir / "logs/latest.log"
         if not log.is_file():
             continue
@@ -1743,7 +1465,7 @@ def foundation_run_database_problems(root, node, labels):
             problems.append("cannot read Foundation database isolation log: %s" % error)
             continue
         if re.search(r"(?:数据库初始化完成:|jdbc:sqlite:)[^\n]*syncmaterial\.db(?:-wal|-shm)?", text):
-            problems.append("legacy database opened in Foundation run log: %s" % log.relative_to(root))
+            problems.append("old database opened in Foundation run log: %s" % log.relative_to(root))
     return problems
 
 
@@ -1754,27 +1476,16 @@ def gametest_id(mod_id, fqcn_name, method):
 
 
 def server_source_count_problems(baseline, catalog):
-    problems = []
-    sources = baseline.get("server_run_count_sources", {})
-    legacy = sources.get("legacy")
-    if not isinstance(legacy, dict):
-        return ["legacy runtime count lacks the registered-method / vanilla-instance source contract"]
-    info = catalog.get(legacy.get("mod_id"))
+    info = catalog.get("syncmaterial-foundation-test")
     if info is None:
-        return ["legacy server metadata is unavailable for the 40+1 runtime count contract"]
+        return ["Foundation server metadata is unavailable"]
     methods = sum(map(len, info["methods"].values()))
-    registered = legacy.get("registered_methods")
-    extra = legacy.get("additional_test_ids")
-    if extra != ["minecraft:always_pass"] or not legacy.get("source"):
-        problems.append("legacy count must document the single vanilla minecraft:always_pass instance")
-        extra = []
-    if methods != registered:
-        problems.append("legacy registered methods=%d != source contract %s" % (methods, registered))
-    runtime = baseline.get("server_run_test_counts", {}).get("legacy")
-    if methods + len(extra) != runtime:
-        problems.append("legacy registered=%d + vanilla=%d != runtime baseline %s"
-                        % (methods, len(extra), runtime))
-    return problems
+    runtime = baseline.get("server_run_test_counts", {}).get("foundation")
+    if runtime is None:
+        return ["Foundation runtime count baseline is missing"]
+    if methods != runtime:
+        return ["Foundation registered methods=%d != runtime baseline %d" % (methods, runtime)]
+    return []
 
 
 def count_filter_matches(info, mod_id, pattern):

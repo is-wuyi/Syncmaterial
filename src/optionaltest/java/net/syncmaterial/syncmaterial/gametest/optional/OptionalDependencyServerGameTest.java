@@ -17,9 +17,7 @@ import net.syncmaterial.syncmaterial.adapter.litematica.LitematicMaterialDecoder
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
-import net.syncmaterial.syncmaterial.gametest.common.BackendIsolationProbe;
 import net.syncmaterial.syncmaterial.gametest.common.LitematicFixtures;
-import net.syncmaterial.syncmaterial.server.runtime.BackendMode;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
@@ -45,14 +43,9 @@ public class OptionalDependencyServerGameTest {
         assertOptionalModsMissing(helper);
 
         var server = helper.getLevel().getServer();
-        if (BackendMode.isFoundationEnabled()) {
-            ServerRuntime runtime = ServerRuntimeRegistry.get(server);
-            helper.assertTrue(runtime != null, Component.literal("foundation 模式必须安装新 runtime"));
-            helper.assertTrue(runtime.isOpen(), Component.literal("新 runtime 必须处于打开状态"));
-            BackendIsolationProbe.assertLegacyBackendAbsent(server);
-        } else {
-            OptionalLegacyBackendProbe.assertQueryable(server);
-        }
+        ServerRuntime runtime = ServerRuntimeRegistry.get(server);
+        helper.assertTrue(runtime != null, Component.literal("foundation 模式必须安装新 runtime"));
+        helper.assertTrue(runtime.isOpen(), Component.literal("新 runtime 必须处于打开状态"));
 
         helper.succeed();
     }
@@ -63,8 +56,7 @@ public class OptionalDependencyServerGameTest {
 
         var server = helper.getLevel().getServer();
         String projectId = "optional-dependency-" + UUID.randomUUID();
-        ServerRuntime runtime = BackendMode.isFoundationEnabled()
-                ? ServerRuntimeRegistry.get(server) : null;
+        ServerRuntime runtime = ServerRuntimeRegistry.get(server);
         Path schematicFile = null;
         try {
             schematicFile = Files.createTempFile("syncmaterial-optional-", ".litematic");
@@ -82,20 +74,18 @@ public class OptionalDependencyServerGameTest {
                     Component.literal("独立解码器应数出 4 个 stone，实际 " + decodedStone
                             + "（材料: " + decoded + "）"));
 
-            if (BackendMode.isFoundationEnabled()) {
-                helper.assertTrue(runtime != null && runtime.isOpen(),
-                        Component.literal("foundation 模式必须安装可用的新 runtime"));
-                var owner = new PlayerIdentity(UUID.randomUUID(), "OptionalDependencyTest");
-                runtime.ingest(new SchematicMetadata(projectId, "optional", schematicFile,
-                        "optional-" + UUID.randomUUID(), owner)).join();
-                var stored = runtime.store().findProject(projectId).join().orElseThrow();
-                long storedStone = stored.materials().stream()
-                        .filter(material -> STONE_ITEM_ID.equals(material.itemId()))
-                        .mapToLong(material -> material.required())
-                        .sum();
-                helper.assertTrue(storedStone == 4,
-                        Component.literal("runtime.ingest 应把 4 个 stone 写入新库，实际 " + storedStone));
-            }
+            helper.assertTrue(runtime != null && runtime.isOpen(),
+                    Component.literal("foundation 模式必须安装可用的新 runtime"));
+            var owner = new PlayerIdentity(UUID.randomUUID(), "OptionalDependencyTest");
+            runtime.ingest(new SchematicMetadata(projectId, "optional", schematicFile,
+                    "optional-" + UUID.randomUUID(), owner)).join();
+            var stored = runtime.store().findProject(projectId).join().orElseThrow();
+            long storedStone = stored.materials().stream()
+                    .filter(material -> STONE_ITEM_ID.equals(material.itemId()))
+                    .mapToLong(material -> material.required())
+                    .sum();
+            helper.assertTrue(storedStone == 4,
+                    Component.literal("runtime.ingest 应把 4 个 stone 写入新库，实际 " + storedStone));
         } catch (AssertionError failure) {
             throw failure;
         } catch (Exception failure) {

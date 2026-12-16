@@ -29,7 +29,6 @@ import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import net.syncmaterial.syncmaterial.core.TeamAction;
 import net.syncmaterial.syncmaterial.core.TeamCommand;
 import net.syncmaterial.syncmaterial.core.TeamOutcome;
-import net.syncmaterial.syncmaterial.gametest.common.BackendIsolationProbe;
 import net.syncmaterial.syncmaterial.gametest.common.ProductionUiScenario;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
@@ -134,7 +133,6 @@ public final class FoundationProductionUiClientGameTest implements FabricClientG
             if (runtime == null) {
                 throw new AssertionError("Foundation UI 必须使用隔离的真实 runtime store");
             }
-            BackendIsolationProbe.assertLegacyBackendAbsent(instance);
             var player = instance.getPlayerList().getPlayers().getFirst();
             PlayerIdentity owner = new PlayerIdentity(player.getUUID(), player.getName().getString());
             runtime.store().ingest(new SchematicMetadata(projectId, "Foundation 真实材料界面",

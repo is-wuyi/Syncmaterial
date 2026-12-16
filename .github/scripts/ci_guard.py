@@ -25,20 +25,16 @@ ADAPTER = "syncmaterial-test-report"
 GRADLE_VERSION = "9.8.2"
 GRADLE_SHA256 = "21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607"
 OPTIONAL_RUNS = (
-    "optionalGameTest",
     "optionalFoundationGameTest",
-    "optionalClientGameTest",
     "optionalFoundationClientGameTest",
 )
 CLIENT_REPORT = re.compile(r"SYNCMATERIAL_CLIENT_TEST_(START|PASS|FAIL)\s+(\S+)\s+(\S+)")
 
 SNAPSHOT_SCHEMA = 1
 SUITES = ("shared", "platform", "client")
-SERVER_BACKENDS = ("legacy", "foundation", "optional-legacy", "optional-foundation")
+SERVER_BACKENDS = ("foundation", "optional-foundation")
 CLIENT_MODS = {
-    "legacy": ("src/gametest/resources/fabric.mod.json", "syncmaterial-test"),
     "foundation": ("src/foundationtest/resources/fabric.mod.json", "syncmaterial-foundation-test"),
-    "optional-legacy": ("src/optionaltest/resources/fabric.mod.json", "syncmaterial-optional-test"),
     "optional-foundation": ("src/optionaltest/resources/fabric.mod.json", "syncmaterial-optional-test"),
 }
 # Step names mirror .github/workflows/ci.yml.  The compile steps are detected but
@@ -52,9 +48,7 @@ PREFLIGHT_REQUIRED_STEPS = (
 )
 PLATFORM_REQUIRED_STEPS = (
     "Build, unit tests and SpotBugs",
-    "Legacy server GameTest",
     "Foundation server GameTest",
-    "Optional dependency legacy server GameTest",
     "Optional dependency foundation server GameTest",
     "Node guard scopes",
     "Unit test summary",
@@ -64,13 +58,9 @@ PLATFORM_REQUIRED_STEPS = (
     "Distributable jar guard",
 )
 CLIENT_REQUIRED_STEPS = (
-    "Legacy client GameTest",
     "Foundation client GameTest",
-    "Optional dependency legacy client GameTest",
     "Optional dependency foundation client GameTest",
-    "Legacy client test summary",
     "Foundation client test summary",
-    "Optional legacy client test summary",
     "Optional foundation client test summary",
     "Client guard scopes",
 )
@@ -191,7 +181,6 @@ def command_info(args: argparse.Namespace) -> None:
     note(f"- wrapper SHA-256 固定: {wrapper.get('distributionSha256Sum') == GRADLE_SHA256}")
     note(f"- Stonecutter detached: {detached}")
     for label, path, mod_id in (
-        ("legacy", root / "src" / "gametest" / "resources" / "fabric.mod.json", "syncmaterial-test"),
         ("foundation", root / "src" / "foundationtest" / "resources" / "fabric.mod.json",
          "syncmaterial-foundation-test"),
         ("optional", root / "src" / "optionaltest" / "resources" / "fabric.mod.json",
@@ -275,36 +264,16 @@ def unit_observation(results: Path) -> dict | None:
     }
 
 
-def combined_unit_observation(primary_results: Path, legacy_results: Path) -> dict | None:
-    primary = unit_observation(primary_results)
-    legacy = unit_observation(legacy_results)
-    if primary is None or legacy is None or primary["tests"] <= 0 or legacy["tests"] <= 0:
-        return None
-    return {
-        key: primary[key] + legacy[key]
-        for key in ("tests", "failures", "errors", "skipped", "files")
-    }
-
-
 def platform_unit_observation(build: Path) -> dict | None:
-    return combined_unit_observation(build / "test-results/test",
-                                     build / "test-results/legacyTest")
+    return unit_observation(build / "test-results/test")
 
 
 def command_unit(args: argparse.Namespace) -> None:
     results = Path(args.results)
-    legacy_results = getattr(args, "legacy_results", None)
-    if args.suite == "platform" or legacy_results:
-        legacy_results = Path(legacy_results) if legacy_results else results.parent / "legacyTest"
-        observation = combined_unit_observation(results, legacy_results)
-    else:
-        observation = unit_observation(results)
+    observation = unit_observation(results)
     label = args.suite + (f" {args.node}" if args.node else "")
     if observation is None:
-        if args.suite == "platform" or legacy_results:
-            problem = "test / legacyTest 结果缺失、为空或无法完整解析"
-        else:
-            problem = "结果文件无法解析或为空" if any(results.glob("*.xml")) else "未找到 JUnit 结果"
+        problem = "结果文件无法解析或为空" if any(results.glob("*.xml")) else "未找到 JUnit 结果"
         note(f"- 单元测试（{label}）: {problem}（实质判定由 verify_multiversion unit scope 负责）")
         return
     note(f"- 单元测试（{label}）: {observation['tests']} 个，失败 {observation['failures']}，"
@@ -613,11 +582,9 @@ def command_aggregates(args: argparse.Namespace) -> None:
                 ":shared:build", ":shared:check", ":shared:test"]
     for node in nodes:
         required.extend(f":{node}:{task}" for task in (
-            "build", "test", "legacytestClasses", "legacyTest", "spotbugsMain", "checkPlatform",
-            "runGameTest", "runFoundationGameTest",
-            "runClientGameTest", "runFoundationClientGameTest",
-            "runOptionalGameTest", "runOptionalFoundationGameTest",
-            "runOptionalClientGameTest", "runOptionalFoundationClientGameTest"))
+            "build", "test", "spotbugsMain", "checkPlatform",
+            "runFoundationGameTest", "runFoundationClientGameTest",
+            "runOptionalFoundationGameTest", "runOptionalFoundationClientGameTest"))
     missing = [task for task in required
                if not re.search(rf"(?m)^\s*{re.escape(task)}(?:\s|$)", text)]
     if missing:
@@ -1120,9 +1087,7 @@ def command_summary(args: argparse.Namespace) -> None:
             for backend in SERVER_BACKENDS
         }
         optional_tokens = [
-            step_token(step_lookup(platform_job, "Optional dependency legacy server GameTest")),
             step_token(step_lookup(platform_job, "Optional dependency foundation server GameTest")),
-            step_token(step_lookup(client_job, "Optional dependency legacy client GameTest")),
             step_token(step_lookup(client_job, "Optional dependency foundation client GameTest")),
         ]
         jar = snapshot_section(platform_snapshot, "jar")
@@ -1148,12 +1113,8 @@ def command_summary(args: argparse.Namespace) -> None:
             f"{md_cell(node)}<br>Java {md_cell(java)}",
             build_token,
             evidence_cell(build_token, unit_value),
-            evidence_cell(step_token(step_lookup(platform_job, "Legacy server GameTest")),
-                          server_values["legacy"]),
             evidence_cell(step_token(step_lookup(platform_job, "Foundation server GameTest")),
                           server_values["foundation"]),
-            evidence_cell(step_token(step_lookup(client_job, "Legacy client GameTest")),
-                          client_values["legacy"]),
             evidence_cell(step_token(step_lookup(client_job, "Foundation client GameTest")),
                           client_values["foundation"]),
             optional_token(optional_tokens),
@@ -1197,9 +1158,9 @@ def command_summary(args: argparse.Namespace) -> None:
         "",
         "## 平台节点",
         "",
-        "| 节点 | 构建 | 单测 | Legacy 服务端 | Foundation 服务端 | Legacy 客户端 | "
-        "Foundation 客户端 | 缺依赖 | SpotBugs | 产物 / 报告 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 节点 | 构建 | 单测 | Foundation 服务端 | Foundation 客户端 | "
+        "缺依赖 | SpotBugs | 产物 / 报告 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     lines.extend(rows)
     if compile_notes:
@@ -1240,7 +1201,6 @@ def build_parser() -> argparse.ArgumentParser:
     unit.add_argument("--suite", required=True)
     unit.add_argument("--node")
     unit.add_argument("--results", required=True)
-    unit.add_argument("--legacy-results", help="平台 legacyTest 结果；提供后要求两个任务均非空再合并")
     unit.set_defaults(func=command_unit)
 
     server = sub.add_parser("server", help="汇总服务端 GameTest 通过数")

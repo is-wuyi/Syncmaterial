@@ -204,9 +204,7 @@ jobs:
 
       - name: Prepare server run directories
         run: |
-          mkdir -p ".runs/${{ matrix.node }}/legacy-server" \
-                   ".runs/${{ matrix.node }}/foundation-server" \
-                   ".runs/${{ matrix.node }}/optional-legacy-server" \
+          mkdir -p ".runs/${{ matrix.node }}/foundation-server" \
                    ".runs/${{ matrix.node }}/optional-foundation-server"
 
       - name: Start platform summary
@@ -215,24 +213,16 @@ jobs:
       # 编译失败不再重复启动游戏；编译成功后，单测或某个后端失败仍不阻断其他后端。
       - name: Compile platform sources
         id: platform_compile
-        run: ./gradlew :${{ matrix.node }}:clean :${{ matrix.node }}:classes :${{ matrix.node }}:testClasses :${{ matrix.node }}:legacytestClasses :${{ matrix.node }}:gametestClasses :${{ matrix.node }}:foundationtestClasses :${{ matrix.node }}:optionaltestClasses --no-build-cache --stacktrace
+        run: ./gradlew :${{ matrix.node }}:clean :${{ matrix.node }}:classes :${{ matrix.node }}:testClasses :${{ matrix.node }}:foundationtestClasses :${{ matrix.node }}:optionaltestClasses --no-build-cache --stacktrace
 
       - name: Build, unit tests and SpotBugs
         id: platform_build
-        run: ./gradlew :${{ matrix.node }}:build :${{ matrix.node }}:spotbugsMain :${{ matrix.node }}:test :${{ matrix.node }}:legacyTest --continue --no-build-cache --stacktrace
+        run: ./gradlew :${{ matrix.node }}:build :${{ matrix.node }}:spotbugsMain :${{ matrix.node }}:test --continue --no-build-cache --stacktrace
 
-      # 四个服务端回归分开执行，任一失败后仍尝试其余后端，避免一条失败掩盖其它缺口。
-      - name: Legacy server GameTest
-        if: ${{ always() && steps.platform_compile.outcome == 'success' }}
-        run: ./gradlew :${{ matrix.node }}:runGameTest --no-build-cache --stacktrace
-
+      # Foundation 与缺依赖服务端回归分开执行，任一失败后仍尝试另一入口，避免一条失败掩盖其它缺口。
       - name: Foundation server GameTest
         if: ${{ always() && steps.platform_compile.outcome == 'success' }}
         run: ./gradlew :${{ matrix.node }}:runFoundationGameTest --no-build-cache --stacktrace
-
-      - name: Optional dependency legacy server GameTest
-        if: ${{ always() && steps.platform_compile.outcome == 'success' }}
-        run: ./gradlew :${{ matrix.node }}:runOptionalGameTest --no-build-cache --stacktrace
 
       - name: Optional dependency foundation server GameTest
         if: ${{ always() && steps.platform_compile.outcome == 'success' }}
@@ -264,21 +254,14 @@ jobs:
           set -o pipefail
           python3 -I .github/scripts/ci_guard.py unit --suite platform --node "${{ matrix.node }}" \
             --results "versions/${{ matrix.node }}/build/test-results/test" \
-            --legacy-results "versions/${{ matrix.node }}/build/test-results/legacyTest" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Server GameTest summary
         if: always()
         run: |
           set -o pipefail
-          python3 -I .github/scripts/ci_guard.py server --backend legacy \
-            --run-dir ".runs/${{ matrix.node }}/legacy-server" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -I .github/scripts/ci_guard.py server --backend foundation \
             --run-dir ".runs/${{ matrix.node }}/foundation-server" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 -I .github/scripts/ci_guard.py server --backend optional-legacy \
-            --run-dir ".runs/${{ matrix.node }}/optional-legacy-server" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -I .github/scripts/ci_guard.py server --backend optional-foundation \
             --run-dir ".runs/${{ matrix.node }}/optional-foundation-server" \
@@ -320,7 +303,7 @@ jobs:
         if: always()
         run: |
           if [ "${{ job.status }}" = "success" ]; then
-            echo "- 结论: 通过（单测、四个服务端 GameTest、SpotBugs、产物）" >> "$GITHUB_STEP_SUMMARY"
+            echo "- 结论: 通过（单测、Foundation／缺依赖服务端 GameTest、SpotBugs、产物）" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "- 结论: 失败，详见本 job 日志与上传的报告/运行目录" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -422,34 +405,19 @@ jobs:
 
       - name: Prepare client run directories
         run: |
-          mkdir -p ".runs/${{ matrix.node }}/legacy-client" \
-                   ".runs/${{ matrix.node }}/foundation-client" \
-                   ".runs/${{ matrix.node }}/optional-legacy-client" \
+          mkdir -p ".runs/${{ matrix.node }}/foundation-client" \
                    ".runs/${{ matrix.node }}/optional-foundation-client"
 
       - name: Start client summary
         run: echo "## 客户端回归 ${{ matrix.node }}（Java ${{ matrix.java }}）" >> "$GITHUB_STEP_SUMMARY"
 
-      # 先统一编译客户端运行所需源集，失败时不重复启动四个游戏客户端。
+      # 先统一编译客户端运行所需源集，失败时不重复启动两个游戏客户端。
       - name: Compile client test sources
         id: client_compile
-        run: ./gradlew :${{ matrix.node }}:classes :${{ matrix.node }}:gametestClasses :${{ matrix.node }}:foundationtestClasses :${{ matrix.node }}:optionaltestClasses --no-build-cache --stacktrace
+        run: ./gradlew :${{ matrix.node }}:classes :${{ matrix.node }}:foundationtestClasses :${{ matrix.node }}:optionaltestClasses --no-build-cache --stacktrace
 
-      # 四个客户端任务分开执行，保证一个后端失败时其余入口仍被真实运行。
+      # Foundation 与缺依赖客户端任务分开执行，保证一个入口失败时另一入口仍被真实运行。
       # --no-build-cache 避免客户端测试任务被缓存结果顶替。
-      - name: Legacy client GameTest
-        if: ${{ always() && steps.client_compile.outcome == 'success' }}
-        env:
-          LIBGL_ALWAYS_SOFTWARE: 1
-          MESA_GL_VERSION_OVERRIDE: 4.6
-          MESA_GLSL_VERSION_OVERRIDE: 460
-        run: |
-          if [ "${{ matrix.node }}" = "1.21.8" ]; then
-            .github/scripts/record_client_demo.sh --run-dir ".runs/${{ matrix.node }}/legacy-client" --out "$RUNNER_TEMP/demo-media" --node "${{ matrix.node }}" --backend legacy --mode suite --timeout-seconds 1200 --gradle-arg=":${{ matrix.node }}:runClientGameTest" --gradle-arg=--no-build-cache --gradle-arg=--stacktrace
-          else
-            xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24' ./gradlew :${{ matrix.node }}:runClientGameTest --no-build-cache --stacktrace
-          fi
-
       - name: Foundation client GameTest
         if: ${{ always() && steps.client_compile.outcome == 'success' }}
         env:
@@ -457,18 +425,11 @@ jobs:
           MESA_GL_VERSION_OVERRIDE: 4.6
           MESA_GLSL_VERSION_OVERRIDE: 460
         run: |
-          xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24' \
-            ./gradlew :${{ matrix.node }}:runFoundationClientGameTest --no-build-cache --stacktrace
-
-      - name: Optional dependency legacy client GameTest
-        if: ${{ always() && steps.client_compile.outcome == 'success' }}
-        env:
-          LIBGL_ALWAYS_SOFTWARE: 1
-          MESA_GL_VERSION_OVERRIDE: 4.6
-          MESA_GLSL_VERSION_OVERRIDE: 460
-        run: |
-          xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24' \
-            ./gradlew :${{ matrix.node }}:runOptionalClientGameTest --no-build-cache --stacktrace
+          if [ "${{ matrix.node }}" = "1.21.8" ]; then
+            .github/scripts/record_client_demo.sh --run-dir ".runs/${{ matrix.node }}/foundation-client" --out "$RUNNER_TEMP/demo-media" --node "${{ matrix.node }}" --backend foundation --mode suite --timeout-seconds 1200 --gradle-arg=":${{ matrix.node }}:runFoundationClientGameTest" --gradle-arg=--no-build-cache --gradle-arg=--stacktrace
+          else
+            xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24' ./gradlew :${{ matrix.node }}:runFoundationClientGameTest --no-build-cache --stacktrace
+          fi
 
       - name: Optional dependency foundation client GameTest
         if: ${{ always() && steps.client_compile.outcome == 'success' }}
@@ -481,16 +442,7 @@ jobs:
             ./gradlew :${{ matrix.node }}:runOptionalFoundationClientGameTest --no-build-cache --stacktrace
 
       # 客户端真实执行以 verify_multiversion client scope 为准；这里只汇总标签，
-      # 不复制 23/2/1 等基线数字，避免双基线漂移。
-      - name: Legacy client test summary
-        if: always()
-        run: |
-          set -o pipefail
-          python3 -I .github/scripts/ci_guard.py client --mod syncmaterial-test \
-            --metadata src/gametest/resources/fabric.mod.json --node "${{ matrix.node }}" \
-            --run-dir ".runs/${{ matrix.node }}/legacy-client" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-
+      # 不复制基线数字，避免双基线漂移。
       - name: Foundation client test summary
         if: always()
         run: |
@@ -498,15 +450,6 @@ jobs:
           python3 -I .github/scripts/ci_guard.py client --mod syncmaterial-foundation-test \
             --metadata src/foundationtest/resources/fabric.mod.json --node "${{ matrix.node }}" \
             --run-dir ".runs/${{ matrix.node }}/foundation-client" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Optional legacy client test summary
-        if: always()
-        run: |
-          set -o pipefail
-          python3 -I .github/scripts/ci_guard.py client --mod syncmaterial-optional-test \
-            --metadata src/optionaltest/resources/fabric.mod.json --node "${{ matrix.node }}" \
-            --run-dir ".runs/${{ matrix.node }}/optional-legacy-client" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Optional foundation client test summary
@@ -537,7 +480,7 @@ jobs:
         if: always()
         run: |
           if [ "${{ job.status }}" = "success" ]; then
-            echo "- 结论: 通过（全部客户端入口真实 PASS，详见 verify_multiversion client scope）" >> "$GITHUB_STEP_SUMMARY"
+            echo "- 结论: 通过（Foundation／缺依赖客户端入口真实 PASS，详见 verify_multiversion client scope）" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "- 结论: 失败，详见本 job 日志与上传的客户端运行目录" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -555,7 +498,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      # 录制沿用上面的正式 legacy 测试；转码或上传失败不改变真实测试结论。
+      # 录制沿用上面的正式 Foundation 客户端套件；转码或上传失败不改变真实测试结论。
       - name: Upload demo media
         if: ${{ always() && matrix.node == '1.21.8' }}
         continue-on-error: true

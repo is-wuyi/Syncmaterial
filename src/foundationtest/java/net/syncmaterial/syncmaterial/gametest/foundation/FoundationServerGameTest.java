@@ -33,7 +33,6 @@ import net.syncmaterial.syncmaterial.core.ChunkKey;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
-import net.syncmaterial.syncmaterial.gametest.common.BackendIsolationProbe;
 import net.syncmaterial.syncmaterial.mixin.ChunkAccessMixin;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
@@ -53,7 +52,6 @@ public class FoundationServerGameTest {
         var server = helper.getLevel().getServer();
         var runtime = ServerRuntimeRegistry.get(server);
         helper.assertTrue(runtime != null && runtime.isOpen(), Component.literal("新 runtime 应已初始化"));
-        BackendIsolationProbe.assertLegacyBackendAbsent(server);
         helper.succeed();
     }
 

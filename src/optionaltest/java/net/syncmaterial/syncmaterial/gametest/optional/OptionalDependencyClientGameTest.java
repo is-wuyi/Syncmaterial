@@ -7,10 +7,8 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerCon
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
-import net.syncmaterial.syncmaterial.gametest.common.BackendIsolationProbe;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolHandshake;
-import net.syncmaterial.syncmaterial.server.runtime.BackendMode;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
@@ -51,14 +49,9 @@ public class OptionalDependencyClientGameTest implements FabricClientGameTest {
         try (var server = context.worldBuilder().createServer();
              var connection = server.connect()) {
             server.computeOnServer(instance -> {
-                if (BackendMode.isFoundationEnabled()) {
-                    ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
-                    if (runtime == null || !runtime.isOpen()) {
-                        throw new AssertionError("foundation 模式必须安装打开的新 runtime");
-                    }
-                    BackendIsolationProbe.assertLegacyBackendAbsent(instance);
-                } else {
-                    OptionalLegacyBackendProbe.assertActive(instance);
+                ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
+                if (runtime == null || !runtime.isOpen()) {
+                    throw new AssertionError("foundation 模式必须安装打开的新 runtime");
                 }
                 return null;
             });

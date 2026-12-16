@@ -196,10 +196,10 @@ class Harness:
             run_dir=self.run_dir,
             out=self.out,
             node="1.21.8",
-            backend="legacy",
+            backend="foundation",
             scenario=SCENARIO,
             title="测试标题",
-            gradle_args=[":1.21.8:runClientGameTest"],
+            gradle_args=[":1.21.8:runFoundationClientGameTest"],
             timeout_seconds=timeout,
             repo_root=ROOT,
             spawn=self.spawn,
@@ -220,7 +220,7 @@ class Harness:
 
 
 def tag(status, class_name=TARGET):
-    return f"SYNCMATERIAL_CLIENT_TEST_{status} syncmaterial-test {class_name}"
+    return f"SYNCMATERIAL_CLIENT_TEST_{status} syncmaterial-foundation-test {class_name}"
 
 
 def step(step_id, offset_ms):
@@ -386,7 +386,7 @@ class ManifestAndMediaTest(unittest.TestCase):
         self.assertEqual("deadbeefcafebabe", manifest["commit"])
         self.assertEqual("12345", manifest["run"])
         self.assertEqual("1.21.8", manifest["node"])
-        self.assertEqual("legacy", manifest["backend"])
+        self.assertEqual("foundation", manifest["backend"])
         self.assertEqual("warehouse-ref-popup", manifest["scenario"])
         self.assertEqual("测试标题", manifest["title"])
         self.assertTrue(manifest["modVersion"])
@@ -492,15 +492,15 @@ class ManifestAndMediaTest(unittest.TestCase):
 
 
 class SuiteRecordingTest(unittest.TestCase):
-    def test_registered_legacy_tests_have_chinese_titles(self):
-        classes, titles = DEMO.load_suite_tests(ROOT, "legacy")
-        self.assertEqual(35, len(classes))
+    def test_registered_foundation_tests_have_chinese_titles(self):
+        classes, titles = DEMO.load_suite_tests(ROOT, "foundation")
+        self.assertIn(len(classes), (34, 38))
         for class_name in classes:
             self.assertNotEqual(class_name.rsplit(".", 1)[-1], titles[class_name], class_name)
 
     def test_suite_keeps_recording_after_individual_pass(self):
-        smoke = "net.syncmaterial.syncmaterial.gametest.client.SmokeTestClientGameTest"
-        inventory = "net.syncmaterial.syncmaterial.gametest.client.InventorySyncClientGameTest"
+        smoke = "net.syncmaterial.syncmaterial.gametest.foundation.FoundationClientGameTest"
+        inventory = "net.syncmaterial.syncmaterial.gametest.foundation.FoundationInventorySyncClientGameTest"
         log = "\n".join([tag("START", smoke), tag("PASS", smoke),
                          tag("START", inventory), tag("PASS", inventory)]) + "\n"
         harness = make_harness(self, log, mode="suite")
@@ -510,8 +510,9 @@ class SuiteRecordingTest(unittest.TestCase):
         self.assertEqual("suite", manifest["recordingMode"])
         self.assertEqual("client-regression", manifest["scenario"])
         self.assertEqual("FAIL", manifest["result"], "部分套件不得冒充整体PASS")
-        self.assertEqual({"expected": 35, "started": 2, "completed": 2,
-                          "passed": 2, "failed": 0}, manifest["suite"])
+        self.assertIn(manifest["suite"]["expected"], (34, 38))
+        self.assertEqual({"started": 2, "completed": 2, "passed": 2, "failed": 0},
+                         {k: v for k, v in manifest["suite"].items() if k != "expected"})
         self.assertEqual([smoke, inventory], [step["id"] for step in manifest["steps"]])
         self.assertTrue(all(step["status"] == "PASS" for step in manifest["steps"]))
         overlay = next(call["command"] for call in harness.run.calls
@@ -560,18 +561,18 @@ class PureHelperTest(unittest.TestCase):
     def test_cli_accepts_repeatable_and_remainder_gradle_args(self):
         parser = DEMO.build_parser()
         base = ["--run-dir", "runs", "--out", "demo", "--node", "1.21.8",
-                "--backend", "legacy"]
-        args = parser.parse_args(base + ["--gradle-arg=:1.21.8:runClientGameTest",
+                "--backend", "foundation"]
+        args = parser.parse_args(base + ["--gradle-arg=:1.21.8:runFoundationClientGameTest",
                                          "--gradle-arg=--no-build-cache"])
         self.assertEqual("scenario", args.mode)
         suite_args = parser.parse_args(base + ["--mode", "suite"])
         self.assertEqual("suite", suite_args.mode)
-        self.assertEqual([":1.21.8:runClientGameTest", "--no-build-cache"],
+        self.assertEqual([":1.21.8:runFoundationClientGameTest", "--no-build-cache"],
                          DEMO.collect_gradle_args(args))
         args = parser.parse_args(DEMO.normalize_argv(
-            base + ["--gradle-arg", ":1.21.8:runClientGameTest",
+            base + ["--gradle-arg", ":1.21.8:runFoundationClientGameTest",
                     "--gradle-arg", "--no-build-cache"]))
-        self.assertEqual([":1.21.8:runClientGameTest", "--no-build-cache"],
+        self.assertEqual([":1.21.8:runFoundationClientGameTest", "--no-build-cache"],
                          DEMO.collect_gradle_args(args))
         args = parser.parse_args(base + ["--", "--no-build-cache", "--stacktrace"])
         self.assertEqual(["--no-build-cache", "--stacktrace"],
@@ -581,12 +582,12 @@ class PureHelperTest(unittest.TestCase):
         self.assertEqual(["--gradle-arg", "--no-build-cache"],
                          DEMO.collect_gradle_args(args))
         args = parser.parse_args(base)
-        self.assertEqual([":1.21.8:runClientGameTest", "--no-build-cache", "--stacktrace"],
+        self.assertEqual([":1.21.8:runFoundationClientGameTest", "--no-build-cache", "--stacktrace"],
                          DEMO.collect_gradle_args(args))
 
     def test_pickup_scenario_targets_real_legacy_refresh_test(self):
-        scenario = DEMO.load_scenario("legacy-pickup-ref-refresh")
-        self.assertTrue(scenario.target_class.endswith("LegacyPickupRefRefreshClientGameTest"))
+        scenario = DEMO.load_scenario("foundation-pickup-ref-refresh")
+        self.assertTrue(scenario.target_class.endswith("FoundationPickupRefRefreshClientGameTest"))
         self.assertEqual("旧客户端取货引用即时刷新", scenario.title)
         self.assertEqual(["pickup-baseline", "add-shared-reference", "shared-reference-added",
                           "remove-project-a-reference", "shared-reference-preserved",

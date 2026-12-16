@@ -10,7 +10,6 @@ import net.syncmaterial.syncmaterial.core.InterestKind;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
-import net.syncmaterial.syncmaterial.gametest.common.BackendIsolationProbe;
 import net.syncmaterial.syncmaterial.gametest.common.ProjectPreviewSwitchScenario;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
@@ -69,7 +68,6 @@ public final class FoundationProjectPreviewSwitchClientGameTest implements Fabri
             if (runtime == null || !runtime.isOpen()) {
                 throw new AssertionError("Foundation 预览夹具必须绑定当前 server 的打开 runtime");
             }
-            BackendIsolationProbe.assertLegacyBackendAbsent(server);
             return runtime;
         }
     }

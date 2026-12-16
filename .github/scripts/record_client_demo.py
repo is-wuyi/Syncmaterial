@@ -67,8 +67,8 @@ FONT_CANDIDATES = (
 # step-id -> human title map. Unknown step ids fall back to the id itself.
 SCENARIOS = {
     DEFAULT_SCENARIO: {
-        "target": "net.syncmaterial.syncmaterial.gametest.client."
-                  "WarehouseRefPopupClientGameTest",
+        "target": "net.syncmaterial.syncmaterial.gametest.foundation."
+                  "FoundationWarehouseRefPopupClientGameTest",
         "title": "仓库引用弹窗闭环演示",
         "explanation": "在编辑器中选择仓库，保存或移除项目引用",
         "steps": {
@@ -90,9 +90,9 @@ SCENARIOS = {
             "demo-complete": "仓库引用弹窗闭环完成",
         },
     },
-    "legacy-pickup-ref-refresh": {
-        "target": "net.syncmaterial.syncmaterial.gametest.client."
-                  "LegacyPickupRefRefreshClientGameTest",
+    "foundation-pickup-ref-refresh": {
+        "target": "net.syncmaterial.syncmaterial.gametest.foundation."
+                  "FoundationPickupRefRefreshClientGameTest",
         "title": "旧客户端取货引用即时刷新",
         "explanation": "旧客户端无需重开取货，仓库引用增删后立即同步高亮",
         "steps": {
@@ -113,55 +113,53 @@ SCENARIOS = {
 }
 
 BACKEND_TASKS = {
-    "legacy": "runClientGameTest",
     "foundation": "runFoundationClientGameTest",
-    "optional-legacy": "runOptionalClientGameTest",
     "optional-foundation": "runOptionalFoundationClientGameTest",
 }
 
 SUITE_TEST_TITLES = {
-    "SmokeTestClientGameTest": "客户端启动与基础连接",
-    "InventorySyncClientGameTest": "背包库存同步",
-    "DisconnectCleanupClientGameTest": "断线后的客户端状态清理",
-    "HudToggleDataFlowClientGameTest": "HUD开关与后台数据流",
-    "StagingAreaSelectionClientGameTest": "准星选区操作",
-    "PickupHighlightClientGameTest": "取货高亮显示",
-    "WarehouseCrudClientGameTest": "仓库创建、编辑、引用与删除",
-    "OwnerManagementClientGameTest": "负责人与副负责人管理",
-    "MultiplayerClaimBroadcastClientGameTest": "多人认领状态广播",
-    "MaterialListOpenClientGameTest": "材料清单打开与数据加载",
-    "BatchAssignKickClientGameTest": "批量分配与按材料踢人",
-    "RefreshPickupClientGameTest": "手动刷新与取货开关",
-    "LeaveAndUnsubscribeClientGameTest": "退出认领与取消订阅",
-    "WarehousePickupIndicatorClientGameTest": "仓库取货指示器",
-    "WarehouseContainerPushClientGameTest": "容器变化主动推送",
-    "MaterialListSortClientGameTest": "材料清单排序与筛选",
-    "ConfigPersistenceClientGameTest": "配置保存与重载",
-    "ConcurrencyClaimsClientGameTest": "多人并发认领",
-    "OwnerActionConflictClientGameTest": "负责人操作冲突处理",
-    "StressContainerPushClientGameTest": "大量容器推送压力测试",
-    "StagingAreaScanPerfClientGameTest": "备货区扫描性能",
-    "StagingAreaSnapshotClientGameTest": "备货区库存快照",
-    "StagingAreaEditorClientGameTest": "备货区编辑器操作",
-    "LegacyServerReopenClientGameTest": "旧服务端关闭与重开",
-    "ProductionUiClientGameTest": "生产界面与多语言布局",
-    "ClaimIntentClosedLoopClientGameTest": "认领意图完整闭环",
-    "ActiveProjectBackgroundUpdateClientGameTest": "后台项目数据持续更新",
-    "CarriedItemHudHighlightClientGameTest": "手持物品HUD与高亮",
-    "WarehouseRefPopupClientGameTest": "仓库引用弹窗操作",
-    "ClientSessionLifecycleClientGameTest": "客户端会话生命周期",
-    "StagingAreaDimensionChangeClientGameTest": "换维度后的区域状态",
-    "LegacyPickupRefRefreshClientGameTest": "旧客户端引用变化即时刷新",
-    "ProjectPreviewSwitchClientGameTest": "双项目只读预览与显式切换",
-    "LegacyProjectDeletionClientGameTest": "旧后端真实项目删除与订阅隔离",
-    "LegacyDimensionPickupClientGameTest": "旧后端跨维度取货与线框恢复",
+    "FoundationDimensionPickupClientGameTest": "跨维度取货与线框恢复",
+    "FoundationPickupFreshnessClientGameTest": "取货快照新鲜度恢复",
+    "FoundationDisconnectReopenClientGameTest": "同 JVM 服务端关闭与重开",
+    "FoundationAreaCrudClientGameTest": "生产区域编辑器与仓库引用",
+    "FoundationClientGameTest": "生产客户端基础闭环",
+    "FoundationPickupRefRefreshClientGameTest": "旧客户端引用变化即时刷新",
+    "MaterialResolverOracleClientGameTest": "材料解释金标准对照",
+    "FoundationTeamOwnerClientGameTest": "负责人与副负责人管理",
+    "FoundationTeamAssignKickClientGameTest": "批量分配与按材料踢人",
+    "FoundationClaimIntentClosedLoopClientGameTest": "认领意图完整闭环",
+    "FoundationActiveProjectBackgroundUpdateClientGameTest": "后台项目数据持续更新",
+    "FoundationCarriedItemHudHighlightClientGameTest": "手持物品HUD与高亮",
+    "FoundationWarehouseRefPopupClientGameTest": "仓库引用弹窗操作",
+    "FoundationClientSessionLifecycleClientGameTest": "客户端会话生命周期",
+    "FoundationProjectDeletionClientGameTest": "项目删除与订阅隔离",
+    "FoundationStagingAreaDimensionChangeClientGameTest": "换维度后的区域状态",
     "FoundationProjectPreviewSwitchClientGameTest": "双项目只读预览与显式切换",
+    "FoundationPlacementDiscoveryClientGameTest": "真实 placements 发现与重载",
+    "FoundationSyncmaticaEventsClientGameTest": "Syncmatica 事件接入",
+    "FoundationProductionUiClientGameTest": "生产界面与多语言布局",
+    "FoundationInventorySyncClientGameTest": "背包库存同步",
+    "FoundationDisconnectCleanupClientGameTest": "断线后的客户端状态清理",
+    "FoundationConfigPersistenceClientGameTest": "配置保存与重载",
+    "FoundationPickupHighlightClientGameTest": "取货高亮显示",
+    "FoundationWarehouseCrudClientGameTest": "仓库创建、编辑、引用与删除",
+    "FoundationRefreshPickupClientGameTest": "手动刷新与取货开关",
+    "FoundationWarehousePickupIndicatorClientGameTest": "仓库取货指示器",
+    "FoundationWarehouseContainerPushClientGameTest": "容器变化主动推送",
+    "FoundationMaterialListOpenClientGameTest": "材料清单打开与数据加载",
+    "FoundationStagingAreaSelectionClientGameTest": "准星选区操作",
+    "FoundationStressContainerPushClientGameTest": "大量容器推送压力测试",
+    "FoundationStagingAreaScanPerfClientGameTest": "备货区扫描性能",
+    "FoundationStagingAreaSnapshotClientGameTest": "备货区库存快照",
+    "FoundationStagingAreaEditorClientGameTest": "备货区编辑器操作",
+    "FoundationConcurrencyClaimsClientGameTest": "多人并发认领",
+    "FoundationMultiplayerClaimBroadcastClientGameTest": "多人认领状态广播",
+    "FoundationOwnerActionConflictClientGameTest": "负责人操作冲突处理",
+    "FoundationLeaveAndUnsubscribeClientGameTest": "退出认领与取消订阅",
 }
 
 SUITE_METADATA = {
-    "legacy": "src/gametest/resources/fabric.mod.json",
     "foundation": "src/foundationtest/resources/fabric.mod.json",
-    "optional-legacy": "src/optionaltest/resources/fabric.mod.json",
     "optional-foundation": "src/optionaltest/resources/fabric.mod.json",
 }
 
@@ -1364,10 +1362,10 @@ def build_parser():
         epilog=(
             "示例:\n"
             "  .github/scripts/record_client_demo.sh \\\n"
-            "    --run-dir .runs/1.21.8/legacy-client --out demo-out \\\n"
-            "    --node 1.21.8 --backend legacy --scenario warehouse-ref-popup \\\n"
+            "    --run-dir .runs/1.21.8/foundation-client --out demo-out \\\n"
+            "    --node 1.21.8 --backend foundation --scenario warehouse-ref-popup \\\n"
             "    --title \"仓库引用弹窗闭环\" --timeout-seconds 900 \\\n"
-            "    --gradle-arg=:1.21.8:runClientGameTest --gradle-arg=--no-build-cache\n\n"
+            "    --gradle-arg=:1.21.8:runFoundationClientGameTest --gradle-arg=--no-build-cache\n\n"
             "以 - 开头的 Gradle 参数可直接跟在 --gradle-arg 后，也可用 = 形式，或放在 -- 之后。\n"
             "媒体处理失败只输出警告；Gradle 的退出码始终原样返回。\n"
         ),
@@ -1378,7 +1376,7 @@ def build_parser():
     parser.add_argument("--out", required=True, help="媒体与 manifest 输出目录")
     parser.add_argument("--node", required=True, help="Minecraft 节点，如 1.21.8")
     parser.add_argument("--backend", required=True,
-                        help="后端标识；默认 Gradle 任务由它推导（legacy/foundation/...）")
+                        help="后端标识；默认 Gradle 任务由它推导（foundation/optional-foundation）")
     parser.add_argument("--mode", choices=("scenario", "suite"), default="scenario",
                         help="scenario只录目标场景；suite记录整个客户端测试套件")
     parser.add_argument("--scenario", default=DEFAULT_SCENARIO,

@@ -24,7 +24,6 @@ import net.syncmaterial.syncmaterial.core.AreaSpec;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.SchematicMetadata;
-import net.syncmaterial.syncmaterial.gametest.common.BackendIsolationProbe;
 import net.syncmaterial.syncmaterial.network.AreaInventorySnapshotS2CPacket;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.CollaborationStatusS2CPacket;
@@ -49,7 +48,6 @@ public class FoundationClientGameTest implements FabricClientGameTest {
                     if (runtime == null) {
                         throw new AssertionError("The experiment must use its isolated runtime");
                     }
-                    BackendIsolationProbe.assertLegacyBackendAbsent(instance);
                     var player = instance.getPlayerList().getPlayers().get(0);
                     var metadata = new SchematicMetadata(projectId, "Foundation test", Path.of("foundation.litematic"),
                             "fixture", new PlayerIdentity(player.getUUID(), player.getName().getString()));

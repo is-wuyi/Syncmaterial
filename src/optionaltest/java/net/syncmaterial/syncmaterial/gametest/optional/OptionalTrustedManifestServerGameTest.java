@@ -18,7 +18,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.syncmaterial.syncmaterial.gametest.common.LitematicFixtures;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
 import net.syncmaterial.syncmaterial.gametest.common.GameTestCleanup;
-import net.syncmaterial.syncmaterial.server.runtime.BackendMode;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntime;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
@@ -40,15 +39,6 @@ public final class OptionalTrustedManifestServerGameTest {
             GameTestHelper helper) {
         assertOptionalModsMissing(helper);
         var server = helper.getLevel().getServer();
-        if (!BackendMode.isFoundationEnabled()) {
-            // optional filter 同时运行双后端；legacy 没有 Foundation 文件发现 runtime，不能把
-            // 直接导入或旧 watcher 的结果冒充本次 Foundation absence 证据。
-            helper.assertTrue(ServerRuntimeRegistry.get(server) == null,
-                    Component.literal("legacy 分支不得安装 Foundation runtime"));
-            helper.succeed();
-            return;
-        }
-
         ServerRuntime runtime = ServerRuntimeRegistry.get(server);
         helper.assertTrue(runtime != null && runtime.isOpen(),
                 Component.literal("Foundation absence 场景必须安装可用 runtime"));
