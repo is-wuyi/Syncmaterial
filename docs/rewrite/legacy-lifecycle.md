@@ -1,4 +1,6 @@
-# Legacy 服务器生命周期
+# Legacy 服务器生命周期（历史记录）
+
+> **状态（历史记录，2026-12-16 更新）**：本文记录 beta.56（2026-11-13）对 legacy 后端的服务器生命周期整合。相关实现（`LegacyServerContext`、`LegacyServerRegistry`、`LegacyTickTasks`、`LegacySchematicIngest` 等）已在 beta.20（WP10）随旧业务删除，当前只有 Foundation 单后端；本文仅作历史设计与回归证据，不代表现有代码。
 
 ## 范围
 
@@ -49,11 +51,11 @@ watcher 的目录注册、初始读取与事件循环在后台；`initialScanCom
 
 - 5 秒是线程终止的总等待预算，不是强制中断任何本地 IO／JDBC／第三方阻塞调用的硬时限。seal 等待已进入的完整事务，解析 NBT 解压在原生读取返回后才响应协作式中断；后台线程使用 daemon 作为退出保障。
 - 历史 `getExecutor()` 普通 executor 入口与 `QueryResult.getResultSet()` 原始 ResultSet 逃生口仍存在；生产 parser 使用 tracked submit，正常查询代理方法经数据库 monitor。raw ResultSet 在 seal 被物理关闭，但调用方若绕过代理并发读取，不能获得同样的锁语义。
-- legacy 扫描算法仍是待 WP10 退役的旧实现；本批不宣称已把 Foundation 的全部被动扫描语义移植到旧 scanner。
+- legacy 扫描算法仍是待 WP10 退役的旧实现；本批不宣称已把 Foundation 的全部被动扫描语义移植到旧 scanner。（beta.20 已随旧实现退役。）
 
 ## 验证与证据
 
-当前状态：**同一源码 clean／禁用缓存三节点完整本地验收已通过；实现 [`ddbc699`](https://github.com/is-wuyi/Syncmaterial/commit/ddbc6998018a0b46b161f8f591583ac244c4f17f) 已提交推送，[CI](https://github.com/is-wuyi/Syncmaterial/actions/runs/43291803984) attempt 1 全部 8 项通过。** 完整进度见 [统一进度入口](progress.md)。
+记录时状态（2026-11-13）：**同一源码 clean／禁用缓存三节点完整本地验收已通过；实现 [`ddbc699`](https://github.com/is-wuyi/Syncmaterial/commit/ddbc6998018a0b46b161f8f591583ac244c4f17f) 已提交推送，[CI](https://github.com/is-wuyi/Syncmaterial/actions/runs/43291803984) attempt 1 全部 8 项通过。** 完整进度见 [统一进度入口](progress.md)。
 
 测试分别覆盖：可控单调时钟／4-tick 节奏，关闭／旧队列／原连接，真实 SQLite seal／事务等待／回滚失败，实际任务中断与排队取消，发现 generation／共享句柄／晚完成删除，以及真实客户端同 JVM A→B 重开。
 

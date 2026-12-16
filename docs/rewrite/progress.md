@@ -20,7 +20,7 @@
 | 当前边界 | 旧库不导入／迁移／覆盖／删除原文件；历史协议与客户端兼容延至稳定版后；WP11与正式发布待全部任务完成后另行评估 |
 | 发布状态 | beta.20已集成主开发分支，主线CI全部成功且Foundation demo-pages已部署；未打tag、未release、未部署正式服，WP11未开始 |
 
-当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环及 WP6／WP7 的团队收集、订阅与生产主清单已交付；WP8剩余客户端状态迁移和旧结构退场不能混为一谈，不能据此宣称全项目重构完成。
+当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环、WP6／WP7 的团队收集／订阅／生产主清单与 WP8 客户端会话及状态迁移均已完成，WP10 旧业务已实际退场（beta.20，见§4ZD）；WP1 覆盖清单、WP9 职责收敛与 WP11 全仓终态验收尚未完成，不能据此宣称全项目重构完成。
 
 - [Foundation 后端与隔离边界](foundation.md)
 - [多版本架构、构建与验收](multiversion.md)
@@ -140,12 +140,12 @@
 - [ ] 收敛资源管理、日志、错误处理、命名与测试约定中的实际问题。
 - [ ] 对巨型协调类按已验证职责拆分；保留正确可复用的实现，不追求每行重写。
 
-### WP10 旧实现退场 — ⬜ 未开始
+### WP10 旧实现退场 — ✅ 已完成
 
-- [ ] 先核对 Foundation 达到约定功能对等，再逐项删除已被替代的旧存储、协作、扫描、发现和网络业务。
-- [ ] 清理旧后端专属接口、配置、依赖、夹具与文档，保留仍必要的兼容适配和有效回归。
-- [ ] 最终只维护一套业务实现，不将 legacy／Foundation 双轨永久化。
-- [ ] 默认后端切换的时点及正式服使用另行确认，不用“旧实现已可删除”替代切换授权。
+- [x] 先核对 Foundation 达到约定功能对等，再逐项删除已被替代的旧存储、协作、扫描、发现和网络业务（beta.20 按删除 DAG 退役 28 个 `src/main/java` 生产文件，精确清单见 [WP10准入文档](wp10-admission.md) §2.1）。
+- [x] 清理旧后端专属接口、配置、依赖、夹具与文档，保留仍必要的兼容适配和有效回归（旧测试层、legacy／optional-legacy 运行与旧探针已删除，协议／wire 回归与旧包适配保留；历史专题文档已标注历史口径）。
+- [x] 最终只维护一套业务实现，不将 legacy／Foundation 双轨永久化。
+- [x] 默认后端切换已由用户于 2026-12-16 批准并实施为 Foundation（见§5与§4ZD）；正式服使用仍按独立授权另行确认。
 
 ### WP11 全仓终态验收与交付 — ⬜ 未开始
 
@@ -434,7 +434,7 @@
 以beta.19最终主线`955bc18`为基线。用户已明确现在可以删除旧业务、默认后端／客户端无需继续等待，当前无人使用模组且版本仍属早期阶段；旧库情况不阻塞退场，历史迁移与兼容和正式发布均延后。默认切换Foundation，客户端跟随服务端与当前协议，不保留另一套独立客户端业务后端。
 
 - **实际删除与覆盖门槛**：先建立Foundation测试夹具并迁移18项legacy独有客户端覆盖，再按生产DAG删除旧存储、协作、扫描、发现、旧网络业务和parser／statistics引擎，最后清理测试层、构建、守卫、CI与demo后端。未映射或未移植的覆盖不得直接消失。
-- **退场实施结果**：生产删除已按DAG完成32个旧实现文件退役，组合根只注册Foundation；18项独有客户端覆盖全部迁移到Foundation，并补重复扫描稳定值、仓库GUI名称和真实C2S并发JOIN／LEAVE。38个Foundation客户端入口已注册且类文件齐全。旧`gametest`／`legacytest`层、legacy optional运行与旧探针已删除，公共协议／wire测试保留；构建、CI和demo已切到Foundation。各组定向场景均实际通过，最终仍以整合树完整矩阵为准。
+- **退场实施结果**：生产删除已按DAG完成28个旧实现文件退役（精确路径见[WP10准入文档](wp10-admission.md) §2.1），组合根只注册Foundation；18项独有客户端覆盖全部迁移到Foundation，并补重复扫描稳定值、仓库GUI名称和真实C2S并发JOIN／LEAVE。38个Foundation客户端入口已注册且类文件齐全。旧`gametest`／`legacytest`层、legacy optional运行与旧探针已删除，公共协议／wire测试保留；构建、CI和demo已切到Foundation。各组定向场景均实际通过，最终仍以整合树完整矩阵为准。
 - **最终本地验收**：2026-12-16最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，34分47秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，0警告／0缺证据／0失败；134项Python合同测试通过。shared 606项，平台744／744／741项（前两节点744，26.2为741），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1。SpotBugs shared 0、平台各2且无新增。三个beta.20 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。503份受控输入的验后逐文件SHA-256清单与最终候选完全一致，清单摘要为`ff9f637dbc13d35c5a6f3e0787c1f2900e405dc70865f6476d147066f1741f2d`。
 - **退场修正与失败边界**：三节点最低单测下限按实际741修正；Loom `configureTests`移除后，Foundation与optional客户端显式固定`--username Player0`，恢复真实离线身份。已成功修订改为只交付一次、失败未交付修订仍可重试，避免旧initial失败完成撤销新快照。重复扫描先等客户端恢复新鲜再比较稳定值，恢复后禁止的是更高代次的重试，不把同代次合法迟到广播误判为新重试。Fabric `NetworkSynchronizer`与一次SQLite关闭超时均保留失败记录，重跑通过但不宣称框架／环境时序已根治；最终数量以本次整合树的XML、日志和严格守卫为准。
 - **最终验证与主线集成**：最终提交`1a66b07274802366fe6fc2d520982f6323c45c9c`对应[验证CI 49816261755](https://github.com/is-wuyi/Syncmaterial/actions/runs/49816261755)，9项测试／汇总全部成功，demo-pages按验证分支规则跳过。随后将该提交快进`rewrite/backend-foundation`并推送，未改写历史或纳入主工作区受保护未跟踪目录。
@@ -732,7 +732,7 @@ beta.9交付后复核beta.8的取货新鲜度边界：服务端虽拒绝将未�
 | 2026-11-11，批准的扫描边界 | 不加载区块、不初始化 pending BE、不生成 loot | 卸载不是拆箱；未知不等于零；最近观测可显示但必须标过期 |
 | 2026-12-11，用户确认停机删除对账 | 重启时若placements主文件或`.new`回退文件存在且完整可信，数据库中已从清单移除的原理图也停止提供材料与协作数据 | 与在线删除一致；文件缺失、损坏、含坏行、重复ID或歧义时不得删除任何项目，避免把不可信快照当成清空授权 |
 | 2026-12-11，用户确认legacy重导入边界 | 不为管理员手工改文件／API／改包等罕见同ID换hash路径另写一套legacy保留进度重导入 | 原版Syncmatica GUI新内容使用新UUID且同ID重传被拒绝，正常玩家不可达；legacy保留重置语义并修复取货投影残留，WP10后由Foundation提供保留ID／认领／背包／区域语义 |
-| 已批准的实施边界 | 默认 legacy；新库独立；旧业务库只备份 | 不自动导入／覆盖／删除旧库，不自行切换正式服 |
+| 已批准的实施边界（2026-12-16 前的历史口径） | 当时默认 legacy；新库独立；旧业务库只备份 | 新库独立与旧库只备份继续有效；默认后端已按 2026-12-16 决策改为 Foundation（见下表末行），正式服仍不自行切换 |
 | 项目协议约定 | Hello 和已发布字段冻结，协议版本独立 | 真实新增语义带能力门；纯 UI／内部调整不无谓升级 |
 | 2026-11-12，用户批准建立本文件 | 工作区内可见的统一进度与决策入口，纳入 Git | 会话 Todo 与助手记忆仅补充，不能替代项目记录 |
 | 2026-11-13，用户批准 WP5 具体计划 | 共享团队业务＋协议 4 项目／请求关联＋现有管理闭环 | 保留旧包与最低兼容 1、schema 3；合法项部分成功，存储故障整批回滚，UUID／目录及踢人双层清理；默认 legacy、无旧库导入／发布／UI 改版 |
@@ -757,9 +757,9 @@ beta.9交付后复核beta.8的取货新鲜度边界：服务端虽拒绝将未�
 | 已批准、已交付 | WP6／WP7共享进度、提交闭环、协议5项目视图及必要WP8＋生产主清单 | 同一源码完整矩阵和50项严格守卫通过；实现 `3653033` 已提交推送且CI全绿，不扩大为WP8全量或旧业务退场 |
 | 已批准、已交付 | WP8客户端会话、选区与渲染生命周期及本批必要WP9 | 同一源码完整矩阵和50项严格守卫通过；实现 `cab2945` 已提交推送且CI全绿，不扩大为WP9全仓清理或WP10旧业务退场 |
 | 已接受基线、生产本地验收通过 | 标准MaLiLib控件、八列／来源条、个人底栏、宽屏团队栏／窄屏浮层 | 最终三节点各29个 legacy＋8个 Foundation 客户端入口、8语言26图通过；主线程已读图核对动作标签、长语言和横向提示。用户尚未确认后续生产视觉为终稿，见 [设计与证据](ui-design.md) |
-| 需要用户批准 | 默认切换时点、正式服验证／部署、tag 和 release | 不执行，待明确指示 |
+| 需要用户批准 | 正式服验证／部署、tag 和 release | 默认后端已于 2026-12-16 批准并完成切换（见§5、§4ZD）；其余不执行，待明确指示 |
 | 本轮范围之外 | 更换 UI 库、单人功能、跨项目库存预留、旧业务库导入 | 不自行纳入 UI 设计或重构实施；如新增需求，单独设计和确认 |
-| 已修复、完整验收与 CI 通过（P1） | legacy 服务器资源与启动扫描生命周期隔离 | 已移除全局资源／5 秒 common-pool 回调；上下文、真实任务取消、两阶段关闭、订阅／握手归属及 A→B 重开回归通过。`ddbc699` 本地与 CI 均通过，详见 [生命周期专题](legacy-lifecycle.md) |
+| 已修复、完整验收与 CI 通过（P1） | legacy 服务器资源与启动扫描生命周期隔离 | 已移除全局资源／5 秒 common-pool 回调；上下文、真实任务取消、两阶段关闭、订阅／握手归属及 A→B 重开回归通过。`ddbc699` 本地与 CI 均通过，详见 [生命周期专题](legacy-lifecycle.md)。相关旧实现已在 beta.20 随 WP10 退场删除，该专题保留为历史记录 |
 | P2 可选职责清理 | `AreaScanService` 的队列、重扫请求和就绪通知职责拆分 | 对应 WP9；可降低异步维护成本，但改动面较大，须保留现有回归；不抢在 WP5 前无依据重写 |
 
 目前没有为了推进 WP5 必须重新询问的已知产品规则；已确认的权限、去重、多版本和 GUI 边界不重复争论。
@@ -770,6 +770,9 @@ beta.9交付后复核beta.8的取货新鲜度边界：服务端虽拒绝将未�
 
 | 日期 | 批次 | 实现提交 | 提交／推送 | CI |
 |---|---|---|---|---|
+| 2026-12-16 | beta.20 WP10旧业务实际退场与默认Foundation | [`1a66b07`](https://github.com/is-wuyi/Syncmaterial/commit/1a66b07274802366fe6fc2d520982f6323c45c9c) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49816261755)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49818470044) |
+| 2026-12-16 | beta.19 WP10准入与WP9残余收尾 | [`61d8257`](https://github.com/is-wuyi/Syncmaterial/commit/61d82571fc5d26f679ec7184fa2d4ffed3cd9426)（实现 `52aa855`） | 已提交、已推送验证及主开发分支 | [最终验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49699947890)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49702976530) |
+| 2026-12-15 | beta.18 WP9规范收尾与WP10退场准备 | [`9ce46e0`](https://github.com/is-wuyi/Syncmaterial/commit/9ce46e0df6275a6a4355844e3189e1a8a2cb6d5d)（实现 `4caa448`） | 已提交、已推送验证及主开发分支 | [最终验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49480071512)；[主线10项重跑后全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49482693059) |
 | 2026-12-14 | beta.17公共网络中立化、测试分层、UI证据与退场守卫 | [`cf4b562`](https://github.com/is-wuyi/Syncmaterial/commit/cf4b5629adb3193bab263b36fde7f7f9fc957215) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49199575653)；[主线10项重跑后全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49203250731) |
 | 2026-12-08 | beta.7导入隔离、`.json.new`恢复与真实Syncmatica世界监听 | [`9809dae`](https://github.com/is-wuyi/Syncmaterial/commit/9809dae19939feb9ffb1236685782f71c6ca31fc) | 已提交、已推送验证分支 | [9项测试／汇总全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/47863297858) |
 | 2026-11-08 | 独立 Foundation 底层及材料／基础协作闭环 | [`33112c2`](https://github.com/is-wuyi/Syncmaterial/commit/33112c2c515e1fb9f7cf841e16d9cc701ebf39ab) | 已提交、已推送 | [通过](https://github.com/is-wuyi/Syncmaterial/actions/runs/42483807696) |

@@ -1,17 +1,19 @@
 # Foundation 后端
 
+> **状态（2026-12-16 更新）**：本文记录 Foundation 后端在 2026-11 至 beta.59 前后的建设与验收；其中“默认 legacy／双后端并行”的描述属于历史口径。beta.20（WP10，见 [统一进度](progress.md) §4ZD）起只保留 Foundation 单后端并默认启用，旧业务与旧测试层已删除；当前架构与验收以 [项目约定](../../AGENTS.md) 和统一进度为准。
+
 首批建立新运行时、新 SQLite 仓储、统一导入及材料／认领／库存闭环。多版本基座之后继续区域扫描重写，细节见 [区域扫描](area-scanning.md)。**不改现有 GUI 布局**，不切换正式服，不发布 tag。
 
 ## 模式和数据隔离
 
-默认仍是 `legacy`。只有游戏 JVM 显式设置 `-Dsyncmaterial.backend=foundation` 才使用新后端。
+（历史口径，beta.59 及以前）当时默认后端仍是 `legacy`，需要在游戏 JVM 显式设置 `-Dsyncmaterial.backend=foundation` 才启用新后端；beta.20 起默认 Foundation，不再保留 legacy 分支。
 
 - 新库：`<world>/syncmaterial/runtime-v2.sqlite`。
 - 若首次创建新库时发现旧 `syncmaterial.db`（优先旧后端的进程工作目录，兼容回退到游戏目录），将旧文件与必要的 `-wal/-shm` 复制到 `<world>/syncmaterial/legacy-backups/<timestamp>/`，不打开旧库连接、不自动导入、不删除原文件。
 - 两模式不同时运行；Foundation 不创建旧数据库、旧扫描器或旧解析线程池。
 - 已发布的 Hello、材料、认领和库存包字段顺序和类型不变。协议 2 新增材料目录原地更新；协议 3 新增有序权威区域库存快照，绑定当前目录投递修订；协议 4 增加项目／请求关联的团队管理结果和状态推送。新包各自按能力门发送，最低兼容版本仍为 1。
 - 新客户端收到 Foundation 目录后自动启用每 100 tick 的库存心跳，不依赖客户端启动参数；服务端 10 秒未续期即不计入可用量。旧客户端仍可使用已发布包，但没有权威区域快照时不应把界面“收集完成”作为有效备货确认，首次查询明确提示限制。
-- 区域配置、仓库引用、被动扫描与明细由新共享仓储和扫描服务接通；客户端只在当前目录的权威区域快照完整、新鲜时确认准备状态。WP5 负责人／批量协作已接通共享事务及管理界面，三节点本地完整验收通过，提交／CI 状态见 [团队管理](team-management.md)；完整团队搬运、订阅整合与旧实现退场仍有后续批次。
+- 区域配置、仓库引用、被动扫描与明细由新共享仓储和扫描服务接通；客户端只在当前目录的权威区域快照完整、新鲜时确认准备状态。WP5 负责人／批量协作已接通共享事务及管理界面，三节点本地完整验收通过，提交／CI 状态见 [团队管理](team-management.md)；其后 WP6／WP7／WP8 已完成，旧实现已在 beta.20 退场（见统一进度 §4ZD）。
 
 普通启动时将 `-D` 交给 **Minecraft JVM**，不是只传给 Gradle daemon。测试任务已正确传递模式，无需手动设全局属性。
 
@@ -48,10 +50,10 @@ JAVA_HOME=<Java25> ./gradlew :1.21.7:runFoundationGameTest
 JAVA_HOME=<Java25> ./gradlew :26.2:runFoundationClientGameTest
 ```
 
-- 常规 `build` 保持旧后端回归。
+- （历史）当时常规 `build` 保持旧后端回归；beta.20 起 `build` 与 `checkAllVersions` 只跑 Foundation 与 optional Foundation。
 - Foundation 服务器任务只选 `syncmaterial-foundation-test:foundation_server_game_test_*`。
-- 缺依赖验收用独立测试 mod，服务器分别验证旧／新后端启动和实际 NBT → 解码／导入；客户端验证无 MaLiLib 时主菜单与真实专服连接可用，未握手不会收到业务包。MaLiLib 缺失时不提供 GUI/HUD/选区，不把启动冒烟称为完整界面可用。
-- Foundation 客户端使用独立测试 mod，只运行 Foundation 网络闭环和实际 Litematica oracle，不静默跳过旧测试。
+- （历史）缺依赖验收当时用独立测试 mod，服务器分别验证旧／新后端启动和实际 NBT → 解码／导入；beta.20 后只保留 Foundation 与 optional Foundation 运行。客户端验证无 MaLiLib 时主菜单与真实专服连接可用，未握手不会收到业务包；MaLiLib 缺失时不提供 GUI/HUD/选区，不把启动冒烟称为完整界面可用。
+- Foundation 客户端使用独立测试 mod，只运行 Foundation 网络闭环和实际 Litematica oracle；旧测试层已在 beta.20 删除，不再存在可静默跳过的旧测试。
 - `LegacyWireGoldenTest` 固定 Hello 和材料／库存请求的编码字节。
 - JUnit 覆盖回滚、ID 稳定、重复导入、失败重试、项目更新、未知 schema 拒绝、关闭与旧库隔离。
 - 目录同步回归覆盖同 hash 重命名、保留勾选与认领、不同玩家／连接独立投递及删后重建；旧协议握手与包字节保持不变。
@@ -62,6 +64,6 @@ JAVA_HOME=<Java25> ./gradlew :26.2:runFoundationClientGameTest
 
 ## 后续批次
 
-负责人／批量协作、完整团队收集／搬运、协议5项目视图和生产主清单已交付，详见 [统一进度](progress.md)。beta.61 客户端项目协调、编辑意图与世界投影已完成完整验收；beta.62 收敛服务器兴趣桥接、团队实际投递去重、全兴趣项目删除和global仓库发布，已完成本地完整验收。beta.63 已完成旧协议引用增删刷新、按区域 revision 发布的 typed 仓库容器及缺项目订阅建立时机修复，并通过本地三节点完整验收；实现 `0f3d6a6ae327dca94de25f4b524cb63124c1b07e` 已提交推送，[CI全部9项通过](https://github.com/is-wuyi/Syncmaterial/actions/runs/45398103776)。功能对等核对后才进入旧结构退场和全仓终态验收。
+负责人／批量协作、完整团队收集／搬运、协议5项目视图和生产主清单已交付，详见 [统一进度](progress.md)。beta.61 客户端项目协调、编辑意图与世界投影已完成完整验收；beta.62 收敛服务器兴趣桥接、团队实际投递去重、全兴趣项目删除和global仓库发布，已完成本地完整验收。beta.63 已完成旧协议引用增删刷新、按区域 revision 发布的 typed 仓库容器及缺项目订阅建立时机修复，并通过本地三节点完整验收；实现 `0f3d6a6ae327dca94de25f4b524cb63124c1b07e` 已提交推送，[CI全部9项通过](https://github.com/is-wuyi/Syncmaterial/actions/runs/45398103776)。功能对等核对后进入旧结构退场：beta.20（2026-12-16）已完成 WP10 实际退场并默认 Foundation，删除 28 个旧生产文件与旧测试层（见 [WP10准入文档](wp10-admission.md) §2.1）；WP11 全仓终态验收尚未开始。
 
 区域扫描详见 [本批规则与验收](area-scanning.md)。分批实施不等于完整后端已完成，也不代表正式服可直接切换。
