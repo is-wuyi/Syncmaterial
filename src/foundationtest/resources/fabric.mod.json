@@ -124,6 +124,30 @@
       {
         "adapter": "syncmaterial-foundation-test-report",
         "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationWarehouseContainerPushClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationMaterialListOpenClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationStagingAreaSelectionClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationStressContainerPushClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationStagingAreaScanPerfClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationStagingAreaSnapshotClientGameTest"
+      },
+      {
+        "adapter": "syncmaterial-foundation-test-report",
+        "value": "net.syncmaterial.syncmaterial.gametest.foundation.FoundationStagingAreaEditorClientGameTest"
       }
     ]
   },
