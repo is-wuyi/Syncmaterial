@@ -5,8 +5,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.GuiListBase;
@@ -16,6 +19,7 @@ import fi.dy.masa.malilib.gui.widgets.WidgetBase;
 import fi.dy.masa.malilib.gui.widgets.WidgetListBase;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -23,6 +27,8 @@ import net.minecraft.world.item.Items;
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.InventoryWatcher;
+import net.syncmaterial.syncmaterial.client.ProjectViewClient;
+import net.syncmaterial.syncmaterial.client.SyncMaterialClient;
 import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.gui.MaterialListBase;
 import net.syncmaterial.syncmaterial.client.gui.MaterialListEntry;
@@ -31,14 +37,17 @@ import net.syncmaterial.syncmaterial.client.gui.MaterialRowStatus;
 import net.syncmaterial.syncmaterial.client.gui.SyncMaterialList;
 import net.syncmaterial.syncmaterial.client.gui.widgets.WidgetListMaterialList;
 import net.syncmaterial.syncmaterial.client.gui.widgets.WidgetMaterialListEntry;
+import net.syncmaterial.syncmaterial.client.session.ClientSessionManager;
 import net.syncmaterial.syncmaterial.core.AreaInventoryWarning;
 import net.syncmaterial.syncmaterial.core.AreaKind;
+import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProgressParticipant;
 import net.syncmaterial.syncmaterial.core.ProjectProgressMaterial;
 import net.syncmaterial.syncmaterial.core.ProjectProgressSnapshot;
 import net.syncmaterial.syncmaterial.network.AreaOverlapStatus;
 import net.syncmaterial.syncmaterial.network.CollaborationStatusS2CPacket;
+import net.syncmaterial.syncmaterial.core.TeamOutcome;
 
 /**
  * Real dedicated-client GameTest for the production material list on all supported nodes.
@@ -58,6 +67,9 @@ import net.syncmaterial.syncmaterial.network.CollaborationStatusS2CPacket;
  */
 public final class ProductionUiScenario {
     private static final Path SCREENSHOT_DIR = Path.of("screenshots", "production-ui");
+    /** Full Foundation 12-material/8-language/960/320 sweep writes its own evidence set. */
+    private static final Path FOUNDATION_FULL_SCREENSHOT_DIR =
+            Path.of("screenshots", "foundation-production-ui-full");
     private static final String PROJECT_ID = "production-ui-fixture";
     private static final String PROJECT_NAME = "主仓库扩建 · 当前版本界面";
     private static final String OTHER_NAME = "云杉";
@@ -92,6 +104,8 @@ public final class ProductionUiScenario {
 
     private final List<String> defects = new ArrayList<>();
     private int screenshotsCaptured;
+    private Path screenshotDirectory = SCREENSHOT_DIR;
+    private boolean foundationRealData;
 
     public void runLegacy(ClientGameTestContext context) {
         try {
@@ -171,6 +185,301 @@ public final class ProductionUiScenario {
     // =================================================================================
     // Fixtures / screen setup
     // =================================================================================
+
+    /**
+     * 使用真实 Foundation store／协议5数据重跑旧 12 材料生产 UI 全量回归。
+     *
+     * <p>12 材料、8 语言、960x540 侧栏、720x450/640x360、320x240 极窄、搜索/排序/勾选/
+     * 团队浮层/滚轮/键盘、长数量与 UNKNOWN 警告全部走真实 GUI 输入与真实服务端快照。
+     * 不删除旧 {@link #runLegacy(ClientGameTestContext)}，也不削弱其中的测量和输入断言；
+     * 本方法只替换数据来源并复用同一个生产界面。</p>
+     */
+    public void runFoundationFull(ClientGameTestContext context, TestDedicatedServerContext server) {
+        this.screenshotDirectory = FOUNDATION_FULL_SCREENSHOT_DIR;
+        this.foundationRealData = true;
+        try {
+            Files.createDirectories(FOUNDATION_FULL_SCREENSHOT_DIR);
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("无法创建 Foundation UI 截图目录 " + FOUNDATION_FULL_SCREENSHOT_DIR, failure);
+        }
+        FoundationStoreFixture.UiProject main = null;
+        FoundationStoreFixture.UiProject inputsProject = null;
+        FoundationStoreFixture.UiProject longProject = null;
+        FoundationStoreFixture.UiAreas areas = null;
+        FoundationStoreFixture.UiAreas inputAreas = null;
+        try {
+            main = FoundationStoreFixture.seedUiProject(context, server, "full-main",
+                    PROJECT_NAME, foundationMaterialCounts());
+            areas = FoundationStoreFixture.addUiAreas(context, server, main,
+                    foundationInventory(STAGING), foundationInventory(WAREHOUSE));
+            int chestId = requireUiMaterialId(main, ITEM_IDS[0]);
+            int stoneId = requireUiMaterialId(main, ITEM_IDS[1]);
+            int ironId = requireUiMaterialId(main, ITEM_IDS[4]);
+            int torchId = requireUiMaterialId(main, ITEM_IDS[6]);
+            if (chestId != CHEST_MATERIAL_ID || stoneId != STONE_MATERIAL_ID
+                    || ironId != IRON_MATERIAL_ID) {
+                throw new AssertionError("真实 Foundation UI 材料 ID 与旧场景不一致: "
+                        + main.materialIds());
+            }
+            TeamOutcome claimed = FoundationStoreFixture.assignUi(server, main,
+                    List.of(stoneId, ironId, torchId), FoundationStoreFixture.OWNER_NAME);
+            if (!claimed.success()) {
+                throw new AssertionError("真实 Foundation 材料认领失败: " + claimed);
+            }
+            longProject = FoundationStoreFixture.seedUiProject(context, server, "full-long",
+                    "长数量压力项目", List.of(
+                            new MaterialCount(ITEM_IDS[0], Long.MAX_VALUE),
+                            new MaterialCount(ITEM_IDS[2], Long.MAX_VALUE)));
+            // A second complete 12-material project carries the input sweep so its deliberate
+            // catalog-row deletion cannot alter the main project's layout/language/warning data.
+            inputsProject = FoundationStoreFixture.seedUiProject(context, server, "full-inputs",
+                    "输入压力项目", foundationMaterialCounts());
+            inputAreas = FoundationStoreFixture.addUiAreas(context, server, inputsProject,
+                    foundationInventory(STAGING), foundationInventory(WAREHOUSE));
+            TeamOutcome inputClaimed = FoundationStoreFixture.assignUi(server, inputsProject,
+                    List.of(requireUiMaterialId(inputsProject, ITEM_IDS[1]),
+                            requireUiMaterialId(inputsProject, ITEM_IDS[4]),
+                            requireUiMaterialId(inputsProject, ITEM_IDS[6])),
+                    FoundationStoreFixture.OWNER_NAME);
+            if (!inputClaimed.success()) {
+                throw new AssertionError("真实 Foundation 输入夹具材料认领失败: " + inputClaimed);
+            }
+            PlayerIdentity memberOwner = FoundationStoreFixture.uiMemberOwner(main.id());
+
+            selectChineseAndReload(context);
+            final GuiMaterialList firstGui = openRealProject(context, main.id(), ITEMS.length);
+            awaitUi(context, () -> context.computeOnClient(client -> {
+                GuiMaterialList current = currentGuiUnchecked(client);
+                return current == firstGui && current.isOwner() && current.isMainOwner()
+                        && current.getMaterialList().hasProjectProgress()
+                        && current.getMaterialList().isPreparationKnown()
+                        && current.getMaterialList().getAreaFreshness().isEmpty()
+                        && current.getMaterialList().getMaterialsAll().size() == ITEMS.length;
+            }), "真实 Foundation owner 12 材料/已知区域快照未就绪");
+
+            // 1) Owner wide: 960x540 logical, docked team management, 12/12 rows.
+            resize(context, 960, 540, 2);
+            verifyRows(context, "foundation-owner-wide-960x540", 960, 540);
+            verifyColumns(context, "foundation-owner-wide-960x540", 960, 540);
+            verifyWideManagementPanel(context);
+            capture(context, "production-owner-wide-960x540", 960, 540, 2);
+            verifySelectionAndClear(context, "production-owner-wide-selected-960x540", 960, 540, 2);
+
+            // 2) Owner medium: real row clicks, HUD/pickup, search/sort/filter/team/scroll.
+            resize(context, 720, 450, 2);
+            verifyRows(context, "foundation-owner-medium-720x450", 720, 450);
+            verifyColumns(context, "foundation-owner-medium-720x450", 720, 450);
+            capture(context, "production-owner-medium-720x450", 720, 450, 2);
+
+            // 3) Owner at large GUI scale: 640x360 logical, 7 rows, compact scroll.
+            resize(context, 640, 360, 3);
+            verifyRows(context, "foundation-owner-large-scale-640x360", 640, 360);
+            verifyColumns(context, "foundation-owner-large-scale-640x360", 640, 360);
+            capture(context, "production-owner-large-scale-640x360", 640, 360, 3);
+            verifyCompactScroll(context, "foundation-owner-large-scale");
+            verifyViewportPreservation(context);
+            // Viewport checks leave a search filter behind; reopen the real project so each
+            // language frame shows the complete 12-row production table, not one filtered row.
+            openRealProject(context, main.id(), ITEMS.length);
+            resize(context, 720, 450, 2);
+
+            // 4) Eight real languages, normal and selected frames.
+            for (String language : List.of("en_us", "de_de", "es_es", "fr_fr",
+                    "ja_jp", "ko_kr", "ru_ru", "zh_cn")) {
+                selectLanguageAndReload(context, language);
+                resize(context, 720, 450, 2);
+                context.runOnClient(client -> currentGuiUnchecked(client).initGui());
+                context.waitTicks(3);
+                awaitUi(context, () -> context.computeOnClient(client ->
+                                currentGuiUnchecked(client) != null
+                                        && currentGuiUnchecked(client).getMaterialList()
+                                        .getMaterialsAll().size() == ITEMS.length),
+                        "语言切换后真实材料清单未恢复: " + language);
+                verifyColumns(context, "language-" + language, 720, 450);
+                capture(context, "production-language-" + language + "-720x450", 720, 450, 2);
+                context.runOnClient(client -> currentGuiUnchecked(client)
+                        .getSelectedMaterialIds().add(STONE_MATERIAL_ID));
+                context.runOnClient(client -> currentGuiUnchecked(client).initGui());
+                verifyScreenControlGeometry(context, language, 720, 450);
+                capture(context, "production-language-" + language + "-selected-720x450",
+                        720, 450, 2);
+            }
+            selectChineseAndReload(context);
+            resize(context, 720, 450, 2);
+
+            // 5) Member: real protocol-5 team transfer, same screen without owner controls.
+            TeamOutcome transferred = FoundationStoreFixture.transferUiOwnership(server, main.id(),
+                    main.owner(), memberOwner);
+            if (!transferred.success()) {
+                throw new AssertionError("真实 Foundation 转让给成员失败: " + transferred);
+            }
+            awaitUi(context, () -> context.computeOnClient(client ->
+                            currentGuiUnchecked(client) != null
+                                    && !currentGuiUnchecked(client).isOwner()
+                                    && !currentGuiUnchecked(client).isMainOwner()),
+                    "协议5团队推送未把真实界面更新为 member");
+            openRealProject(context, main.id(), ITEMS.length);
+            resize(context, 720, 450, 2);
+            verifyRows(context, "foundation-member-medium-720x450", 720, 450);
+            verifyColumns(context, "foundation-member-medium-720x450", 720, 450);
+            verifyMemberView(context);
+            capture(context, "production-member-medium-720x450", 720, 450, 2);
+
+            TeamOutcome restored = FoundationStoreFixture.transferUiOwnership(server, main.id(),
+                    memberOwner, main.owner());
+            if (!restored.success()) {
+                throw new AssertionError("真实 Foundation 负责人恢复失败: " + restored);
+            }
+            awaitUi(context, () -> context.computeOnClient(client ->
+                            currentGuiUnchecked(client) != null
+                                    && currentGuiUnchecked(client).isOwner()
+                                    && currentGuiUnchecked(client).isMainOwner()),
+                    "恢复负责人后真实界面未回到 owner");
+
+            // 6) Real search/sort/filter/selection/team/scroll. The input sweep runs on a
+            // second real 12-material project because it intentionally deletes one catalog row
+            // under a dialog; the main project stays intact for the warning and language frames.
+            openRealProject(context, inputsProject.id(), ITEMS.length, false);
+            resize(context, 720, 450, 2);
+            verifyInputs(context,
+                    requireUiMaterialId(inputsProject, ITEM_IDS[0]),
+                    requireUiMaterialId(inputsProject, ITEM_IDS[1]),
+                    requireUiMaterialId(inputsProject, ITEM_IDS[4]));
+            FoundationStoreFixture.addOverlappingUiArea(context, server, main);
+            final GuiMaterialList warningGui = openRealProject(context, main.id(), ITEMS.length);
+            awaitUi(context, () -> context.computeOnClient(client ->
+                            currentGuiUnchecked(client) == warningGui
+                                    && warningGui.getMaterialList().getMaterialsAll().size() == ITEMS.length),
+                    "切回真实主项目后 12 材料未恢复");
+
+            // 7) Two real unloaded Nether staging areas: store-derived UNKNOWN warnings,
+            // 11 UNKNOWN + 1 NO_DEMAND rows, and the reserved two-line banner geometry.
+            FoundationStoreFixture.addUnknownUiAreas(context, server, main, 2);
+            awaitUi(context, () -> context.computeOnClient(client ->
+                            currentGuiUnchecked(client) != null
+                                    && !currentGuiUnchecked(client).getMaterialList().isPreparationKnown()
+                                    && currentGuiUnchecked(client).getMaterialList()
+                                    .getAreaFreshness().size() == 2),
+                    "真实 Foundation UNKNOWN 双警告未回流");
+            resize(context, 960, 540, 2);
+            verifyRows(context, "foundation-warning-960x540", 960, 540);
+            verifyColumns(context, "foundation-warning-960x540", 960, 540);
+            verifyWarningState(context);
+            capture(context, "production-warning-960x540", 960, 540, 2);
+
+            // 8) Real store Long.MAX project: exact aggregate, horizontal overflow, 320x240.
+            // German has the widest production headers, matching the old suite's overflow frame.
+            selectLanguageAndReload(context, "de_de");
+            openRealProject(context, longProject.id(), 2, false);
+            resize(context, 640, 360, 3);
+            context.runOnClient(client -> currentGuiUnchecked(client).initGui());
+            context.waitTicks(5);
+            verifyLongQuantitiesOnCurrentGui(context, longProject.id());
+
+            check(screenshotsCaptured() == 26, "foundation_full_screenshot_count",
+                    "expected=26 actual=" + screenshotsCaptured());
+            SyncMaterial.LOGGER.info(
+                    "UI_FOUNDATION_FULL PASS screenshots={} materials={} languages=8 "
+                            + "sizes=960x540,720x450,640x360,320x240 "
+                            + "inputs=sort/search/filter/selection/team/scroll "
+                            + "evidence=real-store,real-containers,real-team,protocol5",
+                    screenshotsCaptured(), ITEMS.length);
+        } finally {
+            context.runOnClient(client -> {
+                ClientScreenAccess.showScreen(client, null);
+                InventoryWatcher.clearContext();
+                ClientSessionManager.pickup().clear();
+            });
+            FoundationStoreFixture.cleanupUi(server, longProject, null);
+            FoundationStoreFixture.cleanupUi(server, inputsProject, inputAreas);
+            FoundationStoreFixture.cleanupUi(server, main, areas);
+        }
+    }
+
+    private static int requireUiMaterialId(FoundationStoreFixture.UiProject project, String itemId) {
+        Integer id = project.materialIds().get(itemId);
+        if (id == null) {
+            throw new AssertionError("真实 UI 项目缺少材料 " + itemId + ": " + project.materialIds());
+        }
+        return id;
+    }
+
+    private static List<MaterialCount> foundationMaterialCounts() {
+        List<MaterialCount> counts = new ArrayList<>(ITEM_IDS.length);
+        for (int index = 0; index < ITEM_IDS.length; index++) {
+            counts.add(new MaterialCount(ITEM_IDS[index], REQUIRED[index]));
+        }
+        return counts;
+    }
+
+    private static Map<String, Long> foundationInventory(long[] counts) {
+        Map<String, Long> inventory = new LinkedHashMap<>();
+        for (int index = 0; index < ITEM_IDS.length; index++) {
+            if (counts[index] > 0) inventory.put(ITEM_IDS[index], counts[index]);
+        }
+        return inventory;
+    }
+
+    private static GuiMaterialList openRealProject(ClientGameTestContext context,
+            String projectId, int materialCount) {
+        return openRealProject(context, projectId, materialCount, true);
+    }
+
+    private static GuiMaterialList openRealProject(ClientGameTestContext context,
+            String projectId, int materialCount, boolean withEditor) {
+        context.runOnClient(client -> ClientScreenAccess.showScreen(client, null));
+        context.waitTicks(1);
+        context.runOnClient(client -> {
+            if (!SyncMaterialClient.requestMaterialList(projectId)) {
+                throw new AssertionError("真实协议5项目材料请求未建立: " + projectId);
+            }
+        });
+        context.waitForScreen(GuiMaterialList.class);
+        GuiMaterialList gui = currentGui(context);
+        final GuiMaterialList openedGui = gui;
+        // Let the material view OPEN complete before claiming AREA_CONFIG; issuing a direct
+        // editor intent during the pending OPEN can supersede the switch on a real project.
+        awaitUi(context, () -> context.computeOnClient(client -> {
+            GuiMaterialList current = currentGuiUnchecked(client);
+            return current == openedGui
+                    && current.getMaterialList().hasProjectProgress()
+                    && current.getMaterialList().getMaterialsAll().size() == materialCount;
+        }), "真实 Foundation 项目材料未通过协议5回流: " + projectId);
+        // Opening a non-active project from an existing list is a read-only preview by design;
+        // promote it through the same explicit production action the UI exposes so the full
+        // regression really exercises owner/member/input behavior on the active project.
+        if (context.computeOnClient(client -> currentGuiUnchecked(client) != null
+                && currentGuiUnchecked(client).isPreviewMode())) {
+            context.runOnClient(client -> {
+                if (!SyncMaterialClient.promoteToCurrentProject(projectId)) {
+                    throw new AssertionError("真实项目预览显式提升失败: " + projectId);
+                }
+            });
+            awaitUi(context, () -> context.computeOnClient(client -> {
+                GuiMaterialList current = currentGuiUnchecked(client);
+                return current != null && !current.isPreviewMode()
+                        && current.getMaterialList().hasProjectProgress()
+                        && current.getMaterialList().getMaterialsAll().size() == materialCount;
+            }), "真实项目预览提升后活动材料未就绪: " + projectId);
+        }
+        if (withEditor) {
+            context.runOnClient(client -> ProjectViewClient.current().orElseThrow()
+                    .openEditor(projectId));
+            context.waitTicks(3);
+        }
+        // Promotion or an editor lease may replace the preview screen object; return the
+        // currently visible production screen so callers do not hold a stale identity.
+        return currentGui(context);
+    }
+
+    private static void awaitUi(ClientGameTestContext context, BooleanSupplier condition,
+            String failure) {
+        for (int elapsed = 0; elapsed <= 400; elapsed += 5) {
+            if (condition.getAsBoolean()) return;
+            context.waitTicks(5);
+        }
+        throw new AssertionError(failure);
+    }
 
     private static ProjectProgressSnapshot snapshot(UUID actorId, String actor, long sequence,
                                                     boolean known) {
@@ -535,7 +844,7 @@ public final class ProductionUiScenario {
 
     private void capture(ClientGameTestContext context, String name, int logicalWidth,
                          int logicalHeight, int scale) {
-        capture(context, SCREENSHOT_DIR, name, logicalWidth, logicalHeight, scale);
+        capture(context, this.screenshotDirectory, name, logicalWidth, logicalHeight, scale);
     }
 
     /** Captures a real production frame for either backend without duplicating screenshot logic. */
@@ -689,6 +998,10 @@ public final class ProductionUiScenario {
     }
 
     private void verifyInputs(ClientGameTestContext context) {
+        verifyInputs(context, CHEST_MATERIAL_ID, STONE_MATERIAL_ID, IRON_MATERIAL_ID);
+    }
+
+    private void verifyInputs(ClientGameTestContext context, int chestId, int stoneId, int ironId) {
         normalizeInputs(context);
 
         // Header sort: missing column descending, same column reverses, total resets direction.
@@ -699,7 +1012,7 @@ public final class ProductionUiScenario {
         if (criteria != MaterialListBase.SortCriteria.COUNT_MISSING || reverse) {
             defect("header_sort_missing", "criteria=" + criteria + " reverse=" + reverse);
         }
-        if (missingOrder.isEmpty() || missingOrder.get(0) != IRON_MATERIAL_ID) {
+        if (missingOrder.isEmpty() || missingOrder.get(0) != ironId) {
             defect("header_sort_missing_order", "expected iron first, got " + missingOrder);
         }
         SyncMaterial.LOGGER.info("UI_INPUT header_sort missing criteria={} reverse={} order={}",
@@ -712,7 +1025,7 @@ public final class ProductionUiScenario {
         if (criteria != MaterialListBase.SortCriteria.COUNT_MISSING || !reverse) {
             defect("header_sort_reverse", "criteria=" + criteria + " reverse=" + reverse);
         }
-        if (reversed.isEmpty() || reversed.get(reversed.size() - 1) != IRON_MATERIAL_ID) {
+        if (reversed.isEmpty() || reversed.get(reversed.size() - 1) != ironId) {
             defect("header_sort_reverse_order", "expected iron last, got " + reversed);
         }
         SyncMaterial.LOGGER.info("UI_INPUT header_sort reverse criteria={} reverse={} order={}",
@@ -725,7 +1038,7 @@ public final class ProductionUiScenario {
         if (criteria != MaterialListBase.SortCriteria.COUNT_TOTAL || reverse) {
             defect("header_sort_total", "criteria=" + criteria + " reverse=" + reverse);
         }
-        if (totalOrder.isEmpty() || totalOrder.get(0) != STONE_MATERIAL_ID) {
+        if (totalOrder.isEmpty() || totalOrder.get(0) != stoneId) {
             defect("header_sort_total_order", "expected stone first, got " + totalOrder);
         }
         SyncMaterial.LOGGER.info("UI_INPUT header_sort total criteria={} reverse={} order={}",
@@ -760,8 +1073,8 @@ public final class ProductionUiScenario {
                 hudBefore, hudAfter, currentGui(context).getMaterialList().getHudRenderer().getShouldRender());
 
         // Select an unclaimed row before filtering it out; the hidden selection must remain explicit.
-        clickCheckboxForMaterial(context, CHEST_MATERIAL_ID);
-        if (!selectedIds(context).equals(List.of(CHEST_MATERIAL_ID))) {
+        clickCheckboxForMaterial(context, chestId);
+        if (!selectedIds(context).equals(List.of(chestId))) {
             defect("filter_selection_fixture", "expected chest selected, got " + selectedIds(context));
         }
 
@@ -802,7 +1115,7 @@ public final class ProductionUiScenario {
         }
         SyncMaterial.LOGGER.info("UI_INPUT filter_restore on={} rows={}",
                 currentGui(context).isFilterMyMaterials(), currentGui(context).getCurrentEntryIds().size());
-        clickCheckboxForMaterial(context, CHEST_MATERIAL_ID);
+        clickCheckboxForMaterial(context, chestId);
         if (!selectedIds(context).isEmpty()) {
             defect("filter_selection_restore", "chest selection did not clear: " + selectedIds(context));
         }
@@ -873,7 +1186,51 @@ public final class ProductionUiScenario {
         }
         SyncMaterial.LOGGER.info("UI_INPUT scroll up value={} rows={}",
                 scrollBack, visibleEntryIds(context));
-        verifyCatalogDeletionUnderDialog(context);
+        if (this.foundationRealData) {
+            verifyCatalogDeletionUnderDialogReal(context, chestId);
+        } else {
+            verifyCatalogDeletionUnderDialog(context);
+        }
+    }
+
+    /**
+     * Real-GUI variant of the catalog-under-dialog check. The Foundation screen detaches its
+     * model binding while a child dialog owns input; the production catalog update must still
+     * invalidate the stale hidden selection when the dialog returns. The assertion is made at
+     * that observable boundary instead of during the child dialog, where the legacy synthetic
+     * screen never detached its binding.
+     */
+    private void verifyCatalogDeletionUnderDialogReal(ClientGameTestContext context, int chestId) {
+        GuiMaterialList parent = currentGui(context);
+        context.runOnClient(client -> {
+            parent.getSelectedMaterialIds().add(chestId);
+            parent.openAssignDialog();
+            if (!(ClientScreenAccess.currentScreen(client)
+                    instanceof net.syncmaterial.syncmaterial.client.gui.GuiPlayerSelectDialog)) {
+                throw new AssertionError("目录删除夹具未能打开玩家选择弹窗");
+            }
+            List<net.syncmaterial.syncmaterial.api.MaterialEntry> remaining =
+                    parent.getMaterialList().getMaterialsAll().stream()
+                            .filter(entry -> entry.getDatabaseId() != chestId)
+                            .map(entry -> new net.syncmaterial.syncmaterial.api.MaterialEntry(
+                                    entry.getDatabaseId(), entry.getStack(), entry.getCountTotal()))
+                            .toList();
+            parent.getMaterialList().setMaterialEntries(remaining, 8);
+        });
+        context.runOnClient(client -> ClientScreenAccess.showScreen(client, parent));
+        context.waitTicks(8);
+        List<Integer> selected = context.computeOnClient(client ->
+                List.copyOf(parent.getSelectedMaterialIds()));
+        boolean dialogVisible = context.computeOnClient(client -> ClientScreenAccess.currentScreen(client)
+                instanceof net.syncmaterial.syncmaterial.client.gui.GuiPlayerSelectDialog);
+        int rows = currentGui(context).getMaterialList().getMaterialsAll().size();
+        if (dialogVisible || !selected.isEmpty() || rows != ITEMS.length - 1) {
+            defect("catalog_delete_under_dialog_real",
+                    "dialogVisible=" + dialogVisible + " selected=" + selected + " rows=" + rows);
+        }
+        SyncMaterial.LOGGER.info(
+                "UI_INPUT catalog_delete_under_dialog_real visible={} selected={} rows={}",
+                dialogVisible, selected, rows);
     }
 
     private void verifyCatalogDeletionUnderDialog(ClientGameTestContext context) {
@@ -1066,6 +1423,12 @@ public final class ProductionUiScenario {
                         new ProjectProgressMaterial(2, "minecraft:dirt", maximum, maximum, maximum,
                                 List.of(new ProgressParticipant(new PlayerIdentity(actorId, actor), maximum)))));
         open(context, actor, true, true, 640, 360, 3, huge);
+        verifyLongQuantitiesOnCurrentGui(context, null);
+    }
+
+    /** Long.MAX exact aggregate, horizontal scroll and 320x240 extreme layout on the open screen. */
+    private void verifyLongQuantitiesOnCurrentGui(ClientGameTestContext context, String projectId) {
+        long maximum = Long.MAX_VALUE;
         if (metrics(context).horizontalOverflow <= 0) {
             defect("long_quantity_overflow_hint", "19 digit quantity columns must retain measured widths");
         }
@@ -1087,7 +1450,14 @@ public final class ProductionUiScenario {
         if (offset <= 0) defect("long_horizontal_scroll", "Shift+scroll did not move the viewport");
         verifyColumns(context, "long-right", 640, 360);
         capture(context, "production-long-quantities-right-640x360", 640, 360, 3);
-        open(context, actor, true, true, 320, 240, 3, huge);
+        if (projectId != null) {
+            // Re-open the real project at the extreme size so the evidence frame starts at the
+            // logical left edge instead of inheriting the Shift+scroll offset from the right frame.
+            openRealProject(context, projectId, 2, false);
+        }
+        resize(context, 320, 240, 3);
+        context.runOnClient(client -> currentGuiUnchecked(client).initGui());
+        context.waitTicks(5);
         verifyColumns(context, "extreme-320x240", 320, 240);
         capture(context, "production-extreme-320x240", 320, 240, 3);
     }

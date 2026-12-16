@@ -35,8 +35,10 @@ import net.syncmaterial.syncmaterial.network.ProtocolVersion;
 import net.syncmaterial.syncmaterial.server.runtime.ServerRuntimeRegistry;
 
 /**
- * Thin Foundation complement to the legacy UI suite: real store data, protocol-5 delivery,
- * three backend-sensitive frames, and the same production geometry measurements.
+ * Foundation production UI coverage: a thin backend-sensitive frame check plus the full
+ * 12-material/8-language/960x540-sidebar/320x240 production sweep. Both use real store data,
+ * protocol-5 delivery and the same production geometry/input measurements; the historical
+ * legacy runner remains in {@link ProductionUiScenario} and is not deleted or weakened.
  */
 public final class FoundationProductionUiClientGameTest implements FabricClientGameTest {
     private static final Path SCREENSHOT_DIR = Path.of("screenshots", "foundation-production-ui");
@@ -55,6 +57,15 @@ public final class FoundationProductionUiClientGameTest implements FabricClientG
                 await(context, () -> ClientProtocolState.isUsable()
                         && ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS),
                         "协议5握手未完成");
+
+                // Run the full production sweep first on the fresh isolated server so its
+                // 12-material fixture owns the same database auto-increment ids (1..12) that
+                // the historical 12-material assertions use. The thin three-frame check below
+                // then keeps its own store ids and screenshots unchanged.
+                ProductionUiScenario full = new ProductionUiScenario();
+                full.runFoundationFull(context, server);
+                full.assertNoDefects("Foundation full UI");
+
                 ProductionUiScenario.selectLanguageAndReload(context, "zh_cn");
                 Fixture fixture = seedProject(server, projectId);
                 GuiMaterialList gui = openRealProject(context, projectId, fixture);
