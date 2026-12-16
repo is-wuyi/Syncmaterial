@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToIntFunction;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -136,11 +137,14 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         String warning = this.warningText(model);
         Font font = mc.font;
         int scaledWidth = GuiUtils.getScaledWindowWidth();
+        int scaledHeight = GuiUtils.getScaledWindowHeight();
+        double scale = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_SCALE.getDoubleValue();
+        boolean scaled = scale != 1.0;
         int titleWidth = Math.min(240, Math.max(80, scaledWidth / 3));
 
         if (model.rows().isEmpty()) {
             this.renderEmpty(drawContext, xOffset, yOffset, alignment,
-                    this.title(isPickupMode, font, titleWidth),
+                    isPickupMode, titleWidth,
                     StringUtils.translate(model.emptyState() == MaterialHudProjection.EmptyState.NONE
                             ? "syncmaterial.gui.hint.no_materials"
                             : model.emptyState().translationKey()),
@@ -191,10 +195,12 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         String title = this.title(isPickupMode, font, titleWidth);
         desiredLineLength = Math.max(desiredLineLength, (long) font.width(title) + 10L);
         desiredLineLength = Math.max(desiredLineLength, (long) font.width(warning) + 10L);
-        int maxLineLength = (int) Math.min(desiredLineLength, Integer.MAX_VALUE);
-        double scale = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_SCALE.getDoubleValue();
-        int scaledHeight = GuiUtils.getScaledWindowHeight();
-        boolean scaled = scale != 1.0;
+        // 窄窗口/大 scale：行宽先按可用宽度收口，右对齐才不会算出负 X；
+        // 放得下的正常文本保持原行宽与位置。
+        int maxLineLength = clampLineLength(
+                (int) Math.min(desiredLineLength, Integer.MAX_VALUE), scaledWidth, scale, xOffset);
+        String displayTitle = this.title(isPickupMode, font,
+                Math.min(titleWidth, textWidthBudget(maxLineLength)));
 
         // 参照 MaLiLib renderText：缩放后用 scaledWidth/scale 和 scaledHeight/scale 定位
         int posX, posY;
@@ -204,17 +210,17 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
                 posY = yOffset;
                 break;
             case TOP_RIGHT:
-                posX = (int)(scaledWidth / scale) - maxLineLength - xOffset;
+                posX = rightAlignedX(scaledWidth, scale, maxLineLength, xOffset);
                 posY = yOffset;
                 break;
             case BOTTOM_LEFT:
                 posX = xOffset;
-                posY = (int)(scaledHeight / scale) - contentHeight - yOffset;
+                posY = toLogical(scaledHeight, scale) - contentHeight - yOffset;
                 break;
             case BOTTOM_RIGHT:
             default:
-                posX = (int)(scaledWidth / scale) - maxLineLength - xOffset;
-                posY = (int)(scaledHeight / scale) - contentHeight - yOffset;
+                posX = rightAlignedX(scaledWidth, scale, maxLineLength, xOffset);
+                posY = toLogical(scaledHeight, scale) - contentHeight - yOffset;
                 break;
         }
         posY += getHudOffsetForPotions(alignment, scale, mc.player);
@@ -244,11 +250,13 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         }
 
         // 标题：取货模式时显示"材料清单 · 取货模式"
-        drawContext.drawString(font, title, posX + 2, posY + 2, textColor, false);
+        drawContext.drawString(font, displayTitle, posX + 2, posY + 2, textColor, false);
 
         // 未知/过期即使有正数行也要显示警告；这里不显示任何"已备齐"结论。
         if (!warning.isEmpty()) {
-            drawContext.drawString(font, warning, posX + 2, posY + 13, 0xFFAAAAAA, false);
+            drawContext.drawString(font, clampTextToWidth(warning,
+                            textWidthBudget(maxLineLength), font::width),
+                    posX + 2, posY + 13, 0xFFAAAAAA, false);
         }
 
         int textX = posX + 18;
@@ -261,7 +269,9 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
             String strCount = MaterialListBase.getFormattedCountStringHud(
                     row.count(), entry.getStack().getMaxStackSize(), shulkerBoxAbbr);
             int cntLen = font.width(strCount);
-            int cntPosX = posX + maxLineLength - cntLen - 2;
+            // 计数保持原样，但位置不得落到背景左侧之外
+            int cntPosX = countX(posX, maxLineLength, cntLen);
+            text = clampTextToWidth(text, labelWidthBudget(maxLineLength, cntLen), font::width);
 
             drawContext.drawString(font, text, textX, textY, textColor, false);
             drawContext.drawString(font, strCount, cntPosX, textY, textColor, false);
@@ -269,7 +279,9 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
 
             // 取货模式下显示仓库小字
             if (isPickupMode && row.view().warehouse() > 0) {
-                String whText = StringUtils.translate("syncmaterial.gui.label.warehouse_has", row.view().warehouse());
+                String whText = clampTextToWidth(StringUtils.translate(
+                                "syncmaterial.gui.label.warehouse_has", row.view().warehouse()),
+                        warehouseWidthBudget(maxLineLength), font::width);
                 drawContext.drawString(font, whText, textX + 4, textY, 0xFFAAAAAA, false);
                 textY += warehouseLineHeight;
             }
@@ -295,6 +307,71 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         return ClientSessionManager.current()
                 .map(session -> session.pickup().isActive())
                 .orElse(false);
+    }
+
+    /** 缩放后的逻辑像素尺寸；非法 scale 退回未缩放值，避免除零。 */
+    static int toLogical(int scaledPixels, double scale) {
+        if (scale <= 0d) return Math.max(1, scaledPixels);
+        return Math.max(1, (int) (scaledPixels / scale));
+    }
+
+    /** 行宽上限：逻辑宽度减 xOffset，再留 2px 背景边距，保证右对齐 X 不为负。 */
+    static int availableLineLength(int scaledWidth, double scale, int xOffset) {
+        return Math.max(1, toLogical(scaledWidth, scale) - xOffset - 2);
+    }
+
+    /** 需求行宽按可用宽度收口；放得下时保持原值，正常文本布局不变。 */
+    static int clampLineLength(int desiredLength, int scaledWidth, double scale, int xOffset) {
+        return Math.min(Math.max(1, desiredLength), availableLineLength(scaledWidth, scale, xOffset));
+    }
+
+    /** 右侧对齐的左上角 X；窄窗口/大 scale 下也不得回落到负坐标。 */
+    static int rightAlignedX(int scaledWidth, double scale, int lineLength, int xOffset) {
+        return Math.max(0, toLogical(scaledWidth, scale) - lineLength - xOffset);
+    }
+
+    /** 右侧计数 X：随行宽收口，最差也停在背景内 2px，不再推到背景左侧之外。 */
+    static int countX(int posX, int lineLength, int countWidth) {
+        return posX + Math.max(2, lineLength - Math.max(0, countWidth) - 2);
+    }
+
+    /** 物品名预算：左侧图标 18px、右侧计数与 2px 边距之外的全部宽度。 */
+    static int labelWidthBudget(int lineLength, int countWidth) {
+        return Math.max(0, lineLength - 18 - Math.max(0, countWidth) - 2);
+    }
+
+    /** 从 x+2 起绘制的标题/警告预算。 */
+    static int textWidthBudget(int lineLength) {
+        return Math.max(0, lineLength - 4);
+    }
+
+    /** 从 x+5 起绘制的空态提示预算。 */
+    static int hintWidthBudget(int lineLength) {
+        return Math.max(0, lineLength - 7);
+    }
+
+    /** 仓库小字预算：沿用原行宽口径（文本 + 20），放不下才截断。 */
+    static int warehouseWidthBudget(int lineLength) {
+        return Math.max(0, lineLength - 20);
+    }
+
+    /**
+     * 按像素宽度截断文本；放得下时原样返回（正常文本不被改动）。
+     * widthOf 由 Font#width 注入以便脱离客户端单测；按码点边界截断，不拆代理对。
+     */
+    static String clampTextToWidth(String text, int maxWidth, ToIntFunction<String> widthOf) {
+        if (text == null || text.isEmpty()) return text == null ? "" : text;
+        if (maxWidth <= 0) return "";
+        if (widthOf.applyAsInt(text) <= maxWidth) return text;
+        int low = 0;
+        int high = text.codePointCount(0, text.length());
+        while (low < high) {
+            int mid = (low + high + 1) >>> 1;
+            int end = text.offsetByCodePoints(0, mid);
+            if (widthOf.applyAsInt(text.substring(0, end)) <= maxWidth) low = mid;
+            else high = mid - 1;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, low));
     }
 
     public static String titleText(String projectName, boolean pickupMode) {
@@ -327,26 +404,29 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
      */
     //? if >=26.2 {
     private void renderEmpty(GuiContext drawContext, int xOffset, int yOffset, HudAlignment alignment,
-                             String title, String hint, String warning) {
+                             boolean pickupMode, int titleMaxWidth, String hint, String warning) {
     //?} else {
     /*private void renderEmpty(GuiGraphics drawContext, int xOffset, int yOffset, HudAlignment alignment,
-                             String title, String hint, String warning) {
+                             boolean pickupMode, int titleMaxWidth, String hint, String warning) {
     *///?}
         Minecraft mc = Minecraft.getInstance();
         Font font = mc.font;
         int warningLineHeight = 11;
         int warningHeight = warning.isEmpty() ? 0 : warningLineHeight;
-        int titleWidth = font.width(title);
+        String sizedTitle = this.title(pickupMode, font, titleMaxWidth);
+        int titleWidth = font.width(sizedTitle);
         int hintWidth = font.width(hint);
         int warningWidth = warning.isEmpty() ? 0 : font.width(warning);
-        int maxLineLength = Math.max(Math.max(titleWidth, hintWidth), warningWidth) + 10;
-        int contentHeight = 30 + warningHeight; // 标题行 + 提示行 + 上下内边距（有警告时再加一行）
-        int bgColor = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_BG_COLOR.getIntegerValue();
-        int textColor = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_TEXT_COLOR.getIntegerValue();
         double scale = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_SCALE.getDoubleValue();
         int scaledWidth = GuiUtils.getScaledWindowWidth();
         int scaledHeight = GuiUtils.getScaledWindowHeight();
         boolean scaled = scale != 1.0;
+        // 空态同样按可用宽度收口，右对齐不会因长标题/警告/提示落到负 X
+        int maxLineLength = clampLineLength(
+                Math.max(Math.max(titleWidth, hintWidth), warningWidth) + 10, scaledWidth, scale, xOffset);
+        int contentHeight = 30 + warningHeight; // 标题行 + 提示行 + 上下内边距（有警告时再加一行）
+        int bgColor = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_BG_COLOR.getIntegerValue();
+        int textColor = net.syncmaterial.syncmaterial.client.config.Configs.Hud.HUD_TEXT_COLOR.getIntegerValue();
 
         int posX, posY;
         switch (alignment) {
@@ -355,17 +435,17 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
                 posY = yOffset;
                 break;
             case TOP_RIGHT:
-                posX = (int)(scaledWidth / scale) - maxLineLength - xOffset;
+                posX = rightAlignedX(scaledWidth, scale, maxLineLength, xOffset);
                 posY = yOffset;
                 break;
             case BOTTOM_LEFT:
                 posX = xOffset;
-                posY = (int)(scaledHeight / scale) - contentHeight - yOffset;
+                posY = toLogical(scaledHeight, scale) - contentHeight - yOffset;
                 break;
             case BOTTOM_RIGHT:
             default:
-                posX = (int)(scaledWidth / scale) - maxLineLength - xOffset;
-                posY = (int)(scaledHeight / scale) - contentHeight - yOffset;
+                posX = rightAlignedX(scaledWidth, scale, maxLineLength, xOffset);
+                posY = toLogical(scaledHeight, scale) - contentHeight - yOffset;
                 break;
         }
         posY += getHudOffsetForPotions(alignment, scale, mc.player);
@@ -380,11 +460,16 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         int x2 = x1 + maxLineLength + 4;
         int y2 = y1 + contentHeight + 2;
         drawContext.fill(x1, y1, x2, y2, bgColor);
+        String title = this.title(pickupMode, font, Math.min(titleMaxWidth, textWidthBudget(maxLineLength)));
         drawContext.drawString(font, title, posX + 2, posY + 2, textColor, false);
         if (!warning.isEmpty()) {
-            drawContext.drawString(font, warning, posX + 2, posY + 13, 0xFFAAAAAA, false);
+            drawContext.drawString(font, clampTextToWidth(warning,
+                            textWidthBudget(maxLineLength), font::width),
+                    posX + 2, posY + 13, 0xFFAAAAAA, false);
         }
-        drawContext.drawString(font, hint, posX + 5, posY + 16 + warningHeight, 0xFFAAAAAA, false);
+        drawContext.drawString(font, clampTextToWidth(hint,
+                        hintWidthBudget(maxLineLength), font::width),
+                posX + 5, posY + 16 + warningHeight, 0xFFAAAAAA, false);
 
         if (scaled) {
             drawContext.pose().popMatrix();
