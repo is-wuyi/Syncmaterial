@@ -23,6 +23,8 @@ import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.gametest.common.FoundationStoreFixture;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
 import fi.dy.masa.litematica.util.PositionUtils.Corner;
+import fi.dy.masa.malilib.gui.GuiListBase;
+import fi.dy.masa.malilib.gui.widgets.WidgetListBase;
 import fi.dy.masa.malilib.util.position.PositionUtils.CoordinateType;
 
 /**
@@ -75,9 +77,13 @@ public final class FoundationWarehouseCrudClientGameTest implements FabricClient
                 manager.setPendingWarehouseNameForTest(WAREHOUSE_NAME);
                 manager.onSelectionConfirmed(null, pos1, pos2);
             });
-            await(ctx, "created warehouse appears in the GUI list",
-                    () -> ctx.computeOnClient(client -> managerRef.get() != null
-                            && managerRef.get().getWarehouses().size() == 1));
+            await(ctx, "created warehouse appears in the GUI list with the new name",
+                    () -> ctx.computeOnClient(client -> {
+                        GuiWarehouseManager manager = managerRef.get();
+                        return manager != null && manager.getWarehouses().size() == 1
+                                && displayedWarehouses(manager).stream()
+                                        .anyMatch(row -> WAREHOUSE_NAME.equals(row.name()));
+                    }));
             WarehouseEntry created = ctx.computeOnClient(client -> managerRef.get().getWarehouses().get(0));
             int warehouseId = created.warehouseId();
             String world = created.world();
@@ -135,6 +141,14 @@ public final class FoundationWarehouseCrudClientGameTest implements FabricClient
 
             ctx.runOnClient(client -> ClientScreenAccess.showScreen(client, managerRef.get()));
             ctx.waitTicks(2);
+            await(ctx, "returned GUI list displays the renamed warehouse row",
+                    () -> ctx.computeOnClient(client -> {
+                        GuiWarehouseManager manager = managerRef.get();
+                        return ClientScreenAccess.currentScreen(client) == manager
+                                && displayedWarehouses(manager).stream()
+                                        .anyMatch(row -> row.warehouseId() == warehouseId
+                                                && RENAMED.equals(row.name()));
+                    }));
 
             openMaterialList(ctx, projectId);
             ctx.runOnClient(client -> ProjectViewClient.current().orElseThrow()
@@ -230,6 +244,24 @@ public final class FoundationWarehouseCrudClientGameTest implements FabricClient
                 ctx.runOnClient(client -> globalLease.get().close());
             }
             cleanup(server, project, warehouse);
+        }
+    }
+
+    /** 读取仓库管理界面真实列表控件当前渲染的行，而不是只看数据库或配置数据。 */
+    private static List<WarehouseEntry> displayedWarehouses(GuiWarehouseManager manager) {
+        try {
+            var getter = GuiListBase.class.getDeclaredMethod("getListWidget");
+            getter.setAccessible(true);
+            Object widget = getter.invoke(manager);
+            if (widget == null) {
+                return List.of();
+            }
+            @SuppressWarnings("unchecked")
+            List<WarehouseEntry> rows = (List<WarehouseEntry>) ((WidgetListBase<?, ?>) widget)
+                    .getCurrentEntries();
+            return List.copyOf(rows);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError("无法读取仓库列表显示行", failure);
         }
     }
 
