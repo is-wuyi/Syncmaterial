@@ -9,16 +9,16 @@
 | 项目 | 状态 |
 |---|---|
 | 最近核对日期 | 2026-12-17 |
-| 当前阶段 | beta.21 WP11终态验收本地完成，默认Foundation与单业务实现，验证CI待完成；历史兼容与正式发布延后 |
+| 当前阶段 | beta.21 WP11终态验收已完成，默认Foundation与单业务实现，本地、验证与主线CI均通过；历史兼容与正式发布延后 |
 | 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta21-wp11-final` |
-| 最新已验收实现 | beta.21 WP11终态验收，本地完整矩阵及51项严格守卫通过，实现提交、验证CI与主线集成待完成，详见§4ZE |
+| 最新已验收实现 | [`00ba1f0`](https://github.com/is-wuyi/Syncmaterial/commit/00ba1f0b18ef79e675bc08084f2d0de0418e4e16)：beta.21 WP11终态验收，默认Foundation与单业务实现，本地、验证与主线CI通过并已集成，详见§4ZE |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.21本地验收完成；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.21本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **切换为 Foundation**；旧后端业务按删除DAG退场，不再维持双后端默认路径 |
 | 本批范围 | WP11全仓终态验收、覆盖保全、明确缺陷修复与终态文档；不迁移旧库、不恢复历史兼容、不进入正式发布 |
 | 当前边界 | 旧库不导入／迁移／覆盖／删除原文件；历史协议与客户端兼容延至稳定版后；WP11与正式发布待全部任务完成后另行评估 |
-| 发布状态 | beta.20已集成主开发分支；beta.21本地完整矩阵与严格守卫通过，实现提交、验证CI、主线集成及公开演示待完成；未打tag、未release、未部署正式服 |
+| 发布状态 | beta.21已集成主开发分支，主线CI全部成功且Foundation demo-pages已部署；未打tag、未release、未部署正式服，历史兼容延后 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环、WP6／WP7 的团队收集／订阅／生产主清单与 WP8 客户端会话及状态迁移均已完成，WP10 旧业务已实际退场（beta.20，见§4ZD）；WP1 覆盖清单、WP9 职责收敛与 WP11 全仓终态验收尚未完成，不能据此宣称全项目重构完成。
 
@@ -430,7 +430,7 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
-## 4ZE. beta.21 WP11全仓终态验收（本地验收通过，验证CI待完成）
+## 4ZE. beta.21 WP11全仓终态验收（本地、验证与主线CI通过）
 
 以beta.20最终主线`5f85147`为基线。WP1／WP9持续项按[终态覆盖清单](final-verification.md)核对，区分实现、动态证据、静态复核和发布前限制；不为形式上的全绿再引入新功能或另起全仓重写。
 
@@ -439,8 +439,10 @@
 - **死代码与文档**：清理未引用BackendMode、重复AreaFreshnessInfo、无效fallback与过时双后端注释，保持生产语义。修正WP10 TODO、默认后端、28个实际删除路径、客户端映射和里程碑，终态文档不得自相矛盾。
 - **发布边界**：旧库不迁移、历史兼容与正式发布延后；临时工作树不擅自删除，用户视觉终稿另行确认，WP11完成不等于发布批准。
 - **最终本地验收**：2026-12-17最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，33分18秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，0警告／0缺证据／0失败；146项Python合同测试通过。shared 611项，平台753／753／750项（前两节点753，26.2为750），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1。SpotBugs shared 0、平台各2且无新增。三个beta.21 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。502份受控输入的验后逐文件SHA-256清单与最终候选完全一致，清单摘要为`0341947550ae4d294cb6198745a28194700d9c71af257985f54ce8f72b78ae48`。shared／平台最低值按实测收紧为611／750。
+- **最终验证与主线集成**：终态提交`00ba1f0b18ef79e675bc08084f2d0de0418e4e16`对应[验证CI 49869603102](https://github.com/is-wuyi/Syncmaterial/actions/runs/49869603102)，9项测试／汇总全部成功，demo-pages按验证分支规则跳过。随后将该提交快进`rewrite/backend-foundation`并推送，未改写历史或纳入主工作区受保护未跟踪目录。
+- **主线CI与公开演示**：[主线CI 49873281710](https://github.com/is-wuyi/Syncmaterial/actions/runs/49873281710)的preflight、shared、三节点平台／客户端及统一summary、独立demo-pages全部成功。完整[Foundation离线演示](https://is-wuyi.github.io/Syncmaterial/demos/49873281710/)为1.21.8 Foundation 38个步骤全部PASS，run、完整commit `00ba1f0b18ef79e675bc08084f2d0de0418e4e16`与beta.21匹配，公开素材仅含CI离线Player0／测试世界。
 
-本批实现与本地验收已完成；实现提交、验证CI、主线集成与公开演示结果必须按实际运行另行记录，不能由本地结果预写。
+本批实现与本地、验证、主线CI验收均已完成并集成主开发分支；历史兼容、正式发布和视觉终稿确认在全部任务完成后另行评估。
 
 ## 4ZD. beta.20 WP10旧业务实际退场（本地、验证与主线CI通过）
 
@@ -783,6 +785,7 @@ beta.9交付后复核beta.8的取货新鲜度边界：服务端虽拒绝将未�
 
 | 日期 | 批次 | 实现提交 | 提交／推送 | CI |
 |---|---|---|---|---|
+| 2026-12-17 | beta.21 WP11全仓终态验收 | [`00ba1f0`](https://github.com/is-wuyi/Syncmaterial/commit/00ba1f0b18ef79e675bc08084f2d0de0418e4e16) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49869603102)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49873281710) |
 | 2026-12-16 | beta.20 WP10旧业务实际退场与默认Foundation | [`1a66b07`](https://github.com/is-wuyi/Syncmaterial/commit/1a66b07274802366fe6fc2d520982f6323c45c9c) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49816261755)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49818470044) |
 | 2026-12-16 | beta.19 WP10准入与WP9残余收尾 | [`61d8257`](https://github.com/is-wuyi/Syncmaterial/commit/61d82571fc5d26f679ec7184fa2d4ffed3cd9426)（实现 `52aa855`） | 已提交、已推送验证及主开发分支 | [最终验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49699947890)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49702976530) |
 | 2026-12-15 | beta.18 WP9规范收尾与WP10退场准备 | [`9ce46e0`](https://github.com/is-wuyi/Syncmaterial/commit/9ce46e0df6275a6a4355844e3189e1a8a2cb6d5d)（实现 `4caa448`） | 已提交、已推送验证及主开发分支 | [最终验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49480071512)；[主线10项重跑后全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49482693059) |
