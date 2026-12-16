@@ -214,6 +214,15 @@ public class LegacySchematicIngestTest {
         ExecutorService serializer = Executors.newSingleThreadExecutor();
         ingest.close();
         ingest = new LegacySchematicIngest(owner, serializer);
+        CountDownLatch finalPublication = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            BooleanSupplier currentIntent = invocation.getArgument(1);
+            if (currentIntent.getAsBoolean()) {
+                changed.add(invocation.getArgument(0));
+                finalPublication.countDown();
+            }
+            return null;
+        }).when(owner).schematicChanged(eq("s1"), any(BooleanSupplier.class));
         SchematicDatabase spyDb = spy(db);
         CountDownLatch firstUpdate = new CountDownLatch(1);
         CountDownLatch releaseUpdate = new CountDownLatch(1);
@@ -251,6 +260,8 @@ public class LegacySchematicIngestTest {
         assertFalse(first.completion().isDone(), "COMMITTING 改名后必须等待后续元数据提交");
         releaseUpdate.countDown();
         first.completion().get(5, TimeUnit.SECONDS);
+        assertTrue(finalPublication.await(5, TimeUnit.SECONDS),
+                "completion 后仍须等待最终 schematicChanged 发布");
 
         assertEquals(2, metadataUpdates.get(), "提交窗口后的改名必须有后续元数据任务");
         assertEquals("第二次改名", schematicColumn("name", "s1"));
