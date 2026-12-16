@@ -70,12 +70,6 @@ public final class NetworkLifecycle {
                 ProtocolVersion.CURRENT, SyncMaterial.getModVersion());
     }
 
-    /** 测试捕获 receiver 的入口，不重置生产静态状态。 */
-    static void registerLegacyReceiversForTests() {
-        registerHandshakeReceiver();
-        selectedBackend().register();
-    }
-
     static void handleHello(HelloC2SPacket payload, ServerPlayNetworking.Context context) {
         ServerPlayer player = context.player();
         MinecraftServer server = context.server();

@@ -5,7 +5,6 @@ import net.minecraft.world.Container;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.BlockPos;
 import net.syncmaterial.syncmaterial.adapter.minecraft.FoundationAreaEvents;
-import net.syncmaterial.syncmaterial.adapter.minecraft.LegacyContainerEvents;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -16,18 +15,12 @@ public abstract class BlockEntityMixin {
 
     @Inject(method = "setChanged", at = @At("HEAD"))
     private void onMarkDirty(CallbackInfo ci) {
-        this.withServerContainerContext((world, pos) -> {
-            LegacyContainerEvents.containerChanged(world, pos);
-            FoundationAreaEvents.containerChanged(world, pos);
-        });
+        this.withServerContainerContext(FoundationAreaEvents::containerChanged);
     }
 
     @Inject(method = "setRemoved", at = @At("HEAD"))
     private void onMarkRemoved(CallbackInfo ci) {
-        this.withServerContainerContext((world, pos) -> {
-            LegacyContainerEvents.containerRemoved(world, pos);
-            FoundationAreaEvents.containerRemovalSuspected(world, pos);
-        });
+        this.withServerContainerContext(FoundationAreaEvents::containerRemovalSuspected);
     }
 
     private void withServerContainerContext(java.util.function.BiConsumer<ServerLevel, BlockPos> action) {

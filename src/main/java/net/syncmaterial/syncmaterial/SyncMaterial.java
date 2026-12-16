@@ -1,18 +1,14 @@
 package net.syncmaterial.syncmaterial;
 
-import net.fabricmc.api.EnvType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.syncmaterial.syncmaterial.adapter.fabric.ServerEventAdapter;
 import net.syncmaterial.syncmaterial.adapter.minecraft.FoundationAreaEvents;
-import net.syncmaterial.syncmaterial.adapter.minecraft.LegacyContainerEvents;
 import net.syncmaterial.syncmaterial.adapter.minecraft.MinecraftAreaSnapshotSource;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.syncmaterial.syncmaterial.network.NetworkLifecycle;
 import net.syncmaterial.syncmaterial.network.NetworkPayloadTypes;
-import net.syncmaterial.syncmaterial.server.legacy.LegacyServerContext;
-import net.syncmaterial.syncmaterial.server.legacy.LegacyServerRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,42 +21,11 @@ public class SyncMaterial implements ModInitializer {
         NetworkPayloadTypes.register();
         LOGGER.info("SyncMaterial 初始化中...");
 
-        boolean foundation = net.syncmaterial.syncmaterial.server.runtime.BackendMode.isFoundationEnabled();
-        var legacyBackend = net.syncmaterial.syncmaterial.network.LegacyNetworkAdapter.backend();
-        NetworkLifecycle.register(foundation
-                ? net.syncmaterial.syncmaterial.network.FoundationNetworkAdapter.backend() : legacyBackend,
-                foundation ? legacyBackend : null);
+        // 组合根只注入 Foundation 网络后端与运行时；legacy 后端已退役，不再保留第二套接线。
+        NetworkLifecycle.register(
+                net.syncmaterial.syncmaterial.network.FoundationNetworkAdapter.backend());
         net.syncmaterial.syncmaterial.server.ingest.SyncmaticaServerContextLifecycle.register();
-        if (foundation) {
-            registerFoundationRuntime();
-            return;
-        }
-
-        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
-            try {
-                LegacyServerContext context = LegacyServerContext.open(server,
-                        server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT),
-                        FabricLoader.getInstance().getGameDir());
-                LegacyServerRegistry.install(context);
-                LOGGER.info("SyncMaterial 服务端组件初始化完成: {}", context.epoch());
-            } catch (RuntimeException error) {
-                LOGGER.error("SyncMaterial 服务端组件初始化失败", error);
-                if (FabricLoader.getInstance().getEnvironmentType() == EnvType.SERVER) {
-                    throw new IllegalStateException("Failed to initialize SyncMaterial server components", error);
-                }
-            }
-        });
-        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
-            LegacyServerContext context = LegacyServerRegistry.get(server);
-            if (context != null) context.start();
-        });
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
-            LegacyServerContext context = LegacyServerRegistry.get(server);
-            if (context != null) context.tick();
-        });
-        ServerLifecycleEvents.SERVER_STOPPING.register(LegacyServerRegistry::stop);
-        ServerLifecycleEvents.SERVER_STOPPED.register(LegacyServerRegistry::close);
-        ServerEventAdapter.onChunkLoaded(LegacyContainerEvents::chunkLoaded);
+        registerFoundationRuntime();
 
         LOGGER.info("SyncMaterial 初始化完成！");
     }
