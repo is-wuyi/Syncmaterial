@@ -187,7 +187,6 @@ afterEvaluate {
     loom.runs.create('foundationGameTest') {
         inherit serverRun
         source sourceSets.foundationtest
-        property 'syncmaterial.backend', 'foundation'
         property 'fabric-api.gametest', ''
         property 'fabric-api.gametest.filter', 'syncmaterial-foundation-test:foundation_*'
         runDir = new File(runRoot, 'foundation-server').absolutePath
@@ -195,7 +194,6 @@ afterEvaluate {
     loom.runs.create('foundationClientGameTest') {
         inherit clientRun
         source sourceSets.foundationtest
-        property 'syncmaterial.backend', 'foundation'
         property 'fabric.client.gametest', ''
         property 'fabric.client.gametest.modid', 'syncmaterial-foundation-test'
         property 'fabric.client.gametest.testModResourcesPath', foundationResources.absolutePath
@@ -259,7 +257,6 @@ afterEvaluate {
         loom.runs.create(runName) {
             inherit client ? clientRun : serverRun
             source sourceSets.optionaltest
-            property 'syncmaterial.backend', 'foundation'
             property 'fabric.debug.disableModIds', 'malilib,litematica,syncmatica,syncmaterial-foundation-test'
             property 'fabric.classPathGroups', optionalClassPathGroups
             if (client) {

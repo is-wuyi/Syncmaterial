@@ -1,6 +1,6 @@
 # 区域扫描重写
 
-Foundation 使用独立运行时和 `runtime-v2.sqlite`，默认后端仍为 legacy。本文说明区域扫描批次的设计和验收口径；最终通过记录以同一源码快照的构建／测试结果为准。
+Foundation 使用独立运行时和 `runtime-v2.sqlite`，是当前唯一生产后端。本文说明区域扫描批次的设计和验收口径；最终通过记录以同一源码快照的构建／测试结果为准。
 
 ## 库存怎么算
 
@@ -92,7 +92,7 @@ JAVA_HOME=<Java25> bash ./gradlew buildAllVersions checkAllVersions \
 python3 -I scripts/verify_multiversion.py --root . --scope all --strict
 ```
 
-三节点都需通过共享／平台单测、旧后端／Foundation GameTest、真实客户端与缺依赖启动；新 GameTest 方法的注册、filter 与精确执行数必须一致，空选集或复用旧日志不算成功。
+三节点都需通过共享／平台单测、Foundation GameTest、真实客户端与缺依赖启动；新 GameTest 方法的注册、filter 与精确执行数必须一致，空选集或复用旧日志不算成功。
 
 回归重点：重叠去重／备货区优先、跨维度同坐标、跨区块／重复加载／卸载缓存、拆箱、几何变化、未展开 loot 不变、dirty 管线和预算、迁移备份／回滚、旧 epoch／旧目录／旧库存响应拒绝、警告显示与清除。测试数据通过生产仓储创建，不复制一份猜测的当前 schema。
 

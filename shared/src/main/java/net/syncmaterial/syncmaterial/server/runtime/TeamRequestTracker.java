@@ -13,7 +13,7 @@ public final class TeamRequestTracker {
     private long sequence;
     private long nextConnection;
 
-    /** Legacy adapters use actual connection identity, never a hash as an ownership token. */
+    /** Connection ownership uses actual identity, never a hash as an ownership token. */
     public synchronized long connection(UUID playerId, Object connection) {
         if (playerId == null || connection == null) return 0;
         ConnectionIdentity current = identities.get(playerId);

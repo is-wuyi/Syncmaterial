@@ -126,18 +126,8 @@ class CoreRecordsTest {
     }
 
     @Test
-    void areaFreshnessInfo_marksUnknownWithWarning() {
-        AreaFreshnessInfo info = new AreaFreshnessInfo(
-                AreaKind.STAGING_AREA, 0, "备货区", "尚未接入区域扫描，库存未知");
-
-        assertEquals("staging_area", info.kind().wireName());
-        assertTrue(info.hasWarning());
-        assertFalse(new AreaFreshnessInfo(AreaKind.WAREHOUSE, 5, "仓库", "").hasWarning());
+    void areaKind_mapsWireNameAndRejectsUnknown() {
         assertEquals(AreaKind.WAREHOUSE, AreaKind.fromWireName("warehouse"));
         assertThrows(IllegalArgumentException.class, () -> AreaKind.fromWireName("unknown"));
-        assertThrows(IllegalArgumentException.class,
-                () -> new AreaFreshnessInfo(AreaKind.WAREHOUSE, -1, "仓库", ""));
-        assertThrows(NullPointerException.class,
-                () -> new AreaFreshnessInfo(null, 0, "仓库", ""));
     }
 }

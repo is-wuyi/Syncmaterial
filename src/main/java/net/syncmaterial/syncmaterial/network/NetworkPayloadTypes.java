@@ -1,7 +1,7 @@
 package net.syncmaterial.syncmaterial.network;
 
 /**
- * 双后端共用的线上 payload 类型表。
+ * Foundation 的线上 payload 类型表。
  *
  * <p>必须在 common 初始化最前执行：客户端 receiver 注册依赖这些类型已经存在。
  * 这里只搬运既有注册项，不改变任何包 ID、字段或 codec。</p>

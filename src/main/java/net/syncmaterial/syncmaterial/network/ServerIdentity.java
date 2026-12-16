@@ -3,7 +3,7 @@ package net.syncmaterial.syncmaterial.network;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
-/** 双后端共用的玩家、服务器与原始连接身份判定。 */
+/** 玩家、服务器与原始连接身份判定。 */
 final class ServerIdentity {
     private ServerIdentity() {
     }

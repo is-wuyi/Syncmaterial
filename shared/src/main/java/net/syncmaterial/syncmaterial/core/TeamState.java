@@ -6,7 +6,7 @@ import java.util.Objects;
 /** Authoritative roles; names are presentation, UUIDs are identity whenever known. */
 public record TeamState(String projectId, PlayerIdentity owner, List<PlayerIdentity> deputies,
                         boolean allowSelfClaim, boolean allowNameAuthority) {
-    /** Name-only authority is retained for the temporary legacy adapter and its fixtures. */
+    /** Name-only authority is retained for frozen protocol responses and their fixtures. */
     public TeamState(String projectId, PlayerIdentity owner, List<PlayerIdentity> deputies, boolean allowSelfClaim) {
         this(projectId, owner, deputies, allowSelfClaim, true);
     }

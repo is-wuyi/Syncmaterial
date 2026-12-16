@@ -4,7 +4,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.compat.McCompat;
 
-/** 双后端共用的 C2S 输入校验，线上协议及既有白名单保持不变。 */
+/** Foundation 的 C2S 输入校验，线上协议及既有白名单保持不变。 */
 final class NetworkValidation {
     private static final int COORD_LIMIT = 30_000_000;
     private static final int MAX_AREA_CHUNKS = 1024;
