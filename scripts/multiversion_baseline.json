@@ -118,7 +118,7 @@
     }
   },
   "junit": {
-    "shared_min_tests": 611,
+    "shared_min_tests": 612,
     "platform_min_tests": 750,
     "required_classes": {
       "shared": [

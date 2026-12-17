@@ -1667,14 +1667,11 @@ public final class AreaScanService implements AutoCloseable {
                 return;
             }
             projectWatermarkPending.removeAll(captured);
-            Set<String> recovered = new LinkedHashSet<>(captured);
-            recovered.retainAll(projectWatermarkFailed);
             projectWatermarkFailed.removeAll(captured);
-            if (!recovered.isEmpty()) {
-                // The earlier broadcast happened while the failed fence was still active;
-                // publish the settled known=true state once the watermark is confirmed.
-                broadcastReady(recovered);
-            }
+            // A view may have opened while this ordinary delayed read was pending, not only
+            // while recovering from a failure. Publish the settled known=true state for every
+            // captured project so such views cannot remain unknown until an unrelated change.
+            broadcastReady(captured);
             requestProjectWatermark();
         }));
     }

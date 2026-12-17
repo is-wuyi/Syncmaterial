@@ -162,9 +162,16 @@ public final class FoundationProductionUiClientGameTest implements FabricClientG
 
     private static GuiMaterialList openRealProject(ClientGameTestContext context, String projectId,
                                                     Fixture fixture) {
+        // 资源重载后旧握手状态可能短暂降级；本场景验证协议5真实视图，不能把旧包容量
+        // 拒绝误当成 UI 数据缺失，也不能用旧协议路径替代协议5覆盖。
+        await(context, () -> ClientProtocolState.isUsable()
+                        && ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS),
+                "协议5握手未在真实项目打开前恢复");
         context.runOnClient(client -> {
-            if (!SyncMaterialClient.requestMaterialList(projectId)) {
-                throw new AssertionError("真实协议5项目材料请求未建立");
+            // 本场景要求活动项目的 owner 视图；requestMaterialList 在已有活动项目时只打开
+            // 预览，必须使用生产的显式提升入口，不能依赖旧项目删除广播的到达时序。
+            if (!SyncMaterialClient.promoteToCurrentProject(projectId)) {
+                throw new AssertionError("真实协议5活动项目材料请求未建立");
             }
         });
         context.waitForScreen(GuiMaterialList.class);
@@ -268,7 +275,23 @@ public final class FoundationProductionUiClientGameTest implements FabricClientG
             if (elapsed == 400) break;
             context.waitTicks(5);
         }
-        throw new AssertionError(failure);
+        String state = context.computeOnClient(client -> {
+            var current = ClientScreenAccess.currentScreen(client);
+            if (!(current instanceof GuiMaterialList gui)) {
+                return "currentScreen=" + (current == null ? "null" : current.getClass().getName())
+                        + ", protocol5=" + ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS);
+            }
+            var model = gui.getMaterialList();
+            return "project=" + model.getSchematicId()
+                    + ", owner=" + gui.isOwner() + ", mainOwner=" + gui.isMainOwner()
+                    + ", progress=" + model.hasProjectProgress()
+                    + ", preparationKnown=" + model.isPreparationKnown()
+                    + ", catalogRevision=" + model.getCatalogRevision()
+                    + ", materials=" + model.getMaterialsAll().stream()
+                    .map(entry -> entry.getDatabaseId() + ":" + entry.getCountTotal()).toList()
+                    + ", protocol5=" + ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS);
+        });
+        throw new AssertionError(failure + "; " + state);
     }
 
     private record Fixture(PlayerIdentity owner, int stoneId, int dirtId) {}

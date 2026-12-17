@@ -8,17 +8,17 @@
 
 | 项目 | 状态 |
 |---|---|
-| 最近核对日期 | 2026-12-17 |
-| 当前阶段 | beta.21 WP11终态验收已完成，默认Foundation与单业务实现，本地、验证与主线CI均通过；历史兼容与正式发布延后 |
-| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta21-wp11-final` |
-| 最新已验收实现 | [`00ba1f0`](https://github.com/is-wuyi/Syncmaterial/commit/00ba1f0b18ef79e675bc08084f2d0de0418e4e16)：beta.21 WP11终态验收，默认Foundation与单业务实现，本地、验证与主线CI通过并已集成，详见§4ZE |
+| 最近核对日期 | 2026-12-18 |
+| 当前阶段 | beta.22定向性能与健壮性改进本地完成，默认Foundation与单业务实现，验证CI待完成；历史兼容与正式发布延后 |
+| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta22-targeted-final` |
+| 最新已验收实现 | beta.22定向性能与健壮性改进，本地完整矩阵及51项严格守卫通过，实现提交、验证CI与主线集成待完成，详见§4ZF |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.21本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.22本地验收完成；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **切换为 Foundation**；旧后端业务按删除DAG退场，不再维持双后端默认路径 |
-| 本批范围 | WP11全仓终态验收、覆盖保全、明确缺陷修复与终态文档；不迁移旧库、不恢复历史兼容、不进入正式发布 |
+| 本批范围 | GUI／渲染热路径、网络异常边界、SQLite关闭与测试支撑的定向改进；不迁移旧库、不恢复历史兼容、不进入正式发布 |
 | 当前边界 | 旧库不导入／迁移／覆盖／删除原文件；历史协议与客户端兼容延至稳定版后；WP11与正式发布待全部任务完成后另行评估 |
-| 发布状态 | beta.21已集成主开发分支，主线CI全部成功且Foundation demo-pages已部署；未打tag、未release、未部署正式服，历史兼容延后 |
+| 发布状态 | beta.21已集成主开发分支；beta.22本地完整矩阵与严格守卫通过，实现提交、验证CI、主线集成及公开演示待完成；未打tag、未release、未部署正式服 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环、WP6／WP7 的团队收集／订阅／生产主清单与 WP8 客户端会话及状态迁移均已完成，WP10 旧业务已实际退场（beta.20，见§4ZD）；WP1 覆盖清单、WP9 职责收敛与 WP11 全仓终态验收尚未完成，不能据此宣称全项目重构完成。
 
@@ -429,6 +429,20 @@
 - **定向与线上验收**：NixOS临时JDK21／25下shared、1.21.8平台定向测试和SpotBugs通过，112项Python合同测试通过。验证分支[CI 47621665773](https://github.com/is-wuyi/Syncmaterial/actions/runs/47621665773)的9项测试／汇总全绿，demo-pages按分支规则跳过；快进后[当前分支CI 47623318852](https://github.com/is-wuyi/Syncmaterial/actions/runs/47623318852)全部10项成功。`gh`已永久安装到Nix用户环境，Java／构建工具使用临时Nix环境，未改系统级开发配置。
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
+
+## 4ZF. beta.22 定向性能与健壮性改进（本地验收通过，验证CI待完成）
+
+以beta.21最终主线`052a052`为基线，复核外部只读性能／维护性报告后按证据选择改造，不按行数或重复率进行全仓重写。
+
+- **GUI与渲染**：`resumeBinding`只在首次可见或重新绑定时同步一次，重复tick调用幂等；目录回调不再重复刷新，空选择不枚举全部材料；仓库渲染循环前只取一次引用并集。新增5项绑定／选择回归，1.21.8与26.2全量生产UI定向场景通过。
+- **网络健壮性**：`FoundationNetworkAdapter.execute`记录异步RuntimeException；rescan目录读取失败回ERROR，不再发布null catalog；区域配置超限或非法时只向对应视图回ERROR，不让异常冲出server线程。两个适配器116项定向测试通过。
+- **存储与测试支撑**：仅提取`SqliteProjectStore`原生关闭重复，保留事务、封存、path lease、close retry/latch语义；新增零@Test的`StoreTestSupport`复用通用await/failureOf/metadata，PlacementsDiscovery负向sleep改单线程executor屏障。终审另修复正常延迟的项目水位成功后未补发settled广播的问题，避免期间打开的视图长期停在preparationKnown=false；新增无区块／无故障的红绿回归。
+- **刻意不做**：不抽统一`ConnectionScope`，不做StoreWorker四职责大拆分，不整体重写`AreaScanService`，不改协议／schema／项目上限／UI视觉，也不把协议内硬编码文案的i18n语义变化混入本批。
+
+- **最终本地验收**：2026-12-18最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，39分53秒完成并以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，0警告／0缺证据／0失败；146项Python合同测试通过。shared 612项，平台762／762／759项（前两节点762，26.2为759），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1。SpotBugs shared 0、平台各2且无新增。三个beta.22 jar的版本、Java 65／65／69、shared／SQLite嵌套与测试隔离均通过。504份受控输入的验后逐文件SHA-256清单与最终候选完全一致，清单摘要为`626f04b4b39b62f529c2df5fba0809735efc9d753949bbfaa8a0a16a6445adaa`。
+- **验收修正与环境边界**：首轮平台结果文件异常已定位为同树并行Gradle争用，后续改为主线程独占构建；真实UI失败通过状态诊断定位到项目水位settled发布缺口并修复。另有多次Fabric创建测试服务端10秒超时，与外部高负载任务并存，未改超时、未跳过场景，也不宣称环境时序已根治。thin UI使用生产显式提升入口打开活动项目，并保留协议5可用性等待。
+
+本批实现与本地验收已完成；实现提交、验证CI、主线集成与公开演示结果必须按实际运行另行记录，不能由本地结果预写。
 
 ## 4ZE. beta.21 WP11全仓终态验收（本地、验证与主线CI通过）
 

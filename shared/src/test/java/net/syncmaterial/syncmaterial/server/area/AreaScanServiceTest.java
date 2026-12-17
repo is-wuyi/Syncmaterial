@@ -1336,6 +1336,30 @@ class AreaScanServiceTest {
     }
 
     @Test
+    void delayedProjectWatermarkPublishesSettledStateWithoutChunkOrFailure() {
+        Fixture fixture = new Fixture();
+        fixture.runTicks(4);
+        assertFalse(fixture.service.hasPendingWork());
+
+        fixture.backend.deferRevision = true;
+        fixture.backend.projectName = "Renamed";
+        fixture.service.refreshConfiguration();
+        fixture.runTicks(6);
+        assertTrue(fixture.broadcasts.contains(PROJECT),
+                "the configuration apply still publishes before the project watermark settles");
+        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)),
+                "a normally delayed project watermark must fence views opened meanwhile");
+
+        fixture.broadcasts.clear();
+        fixture.backend.completeRevisions();
+        fixture.runTicks(5);
+
+        assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
+        assertTrue(fixture.broadcasts.contains(PROJECT),
+                "ordinary delayed success must republish settled state even without chunks or failure");
+    }
+
+    @Test
     void partialDirtyApplyFailureKeepsSuccessfulAreaAndRecoversTheRest() {
         Fixture fixture = new Fixture();
         fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
@@ -1588,6 +1612,7 @@ class AreaScanServiceTest {
     private static final class FakeBackend implements AreaScanBackend {
         private final List<AreaDefinition> areas = new ArrayList<>();
         private final Set<String> projects = new HashSet<>();
+        private String projectName = "Project";
         private final List<AppliedChunk> chunkApplies = new ArrayList<>();
         private final List<AppliedDirty> dirtyApplies = new ArrayList<>();
         private final List<ChunkKey> invalidated = new ArrayList<>();
@@ -1662,7 +1687,7 @@ class AreaScanServiceTest {
                 return simulatedFailure();
             }
             AreaCatalog catalog = new AreaCatalog(List.copyOf(areas), warehouseReferences,
-                    Map.of(PROJECT, "Project"), catalogRevision);
+                    Map.of(PROJECT, projectName), catalogRevision);
             if (deferCatalog) {
                 return deferredCatalog;
             }
