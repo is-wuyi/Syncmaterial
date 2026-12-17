@@ -525,6 +525,13 @@ class FoundationNetworkAdapterTest {
     }
 
     @Test
+    void executeContainsActionFailure() {
+        assertDoesNotThrow(() -> FoundationNetworkAdapter.execute(server, runtime, () -> {
+            throw new IllegalStateException("async failure");
+        }));
+    }
+
+    @Test
     void rescanCompletesTruthfullyAndRequestsInventoryBroadcast() {
         when(areas.rescan(PROJECT)).thenReturn(CompletableFuture.completedFuture(
                 new AreaScanService.RescanResult(true, "已刷新已加载区块；未加载部分保留缓存")));

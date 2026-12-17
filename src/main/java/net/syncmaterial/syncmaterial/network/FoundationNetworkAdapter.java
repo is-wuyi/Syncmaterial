@@ -555,7 +555,12 @@ public final class FoundationNetworkAdapter {
     static void execute(MinecraftServer server, ServerRuntime runtime, Runnable action) {
         if (!runtime.isOpen()) return;
         server.execute(() -> {
-            if (runtime.isOpen() && ServerRuntimeRegistry.get(server) == runtime) action.run();
+            if (!runtime.isOpen() || ServerRuntimeRegistry.get(server) != runtime) return;
+            try {
+                action.run();
+            } catch (RuntimeException error) {
+                SyncMaterial.LOGGER.error("Foundation 网络异步任务执行失败", error);
+            }
         });
     }
 

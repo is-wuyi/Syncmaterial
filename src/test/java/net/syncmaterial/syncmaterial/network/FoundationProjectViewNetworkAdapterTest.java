@@ -35,6 +35,7 @@ import net.syncmaterial.syncmaterial.core.ProjectProgressSnapshot;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
 import net.syncmaterial.syncmaterial.core.ProjectState;
 import net.syncmaterial.syncmaterial.core.ProjectViewAction;
+import net.syncmaterial.syncmaterial.core.ProjectViewLimits;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.server.runtime.CollaborationService;
 import net.syncmaterial.syncmaterial.server.runtime.OnlineInventorySnapshot;
@@ -1087,6 +1088,45 @@ class FoundationProjectViewNetworkAdapterTest {
         pending.complete(Optional.empty());
 
         verify(runtime, never()).unsubscribe(any(), any());
+    }
+
+    @Test
+    void rescanCatalogFailureReturnsErrorWithoutPublishingNull() {
+        views.open(playerId, 1L, SCOPE, 7, 3, InterestKind.AREA_CONFIG.bit());
+        when(runtime.areas().rescan(PROJECT, 0)).thenReturn(CompletableFuture.completedFuture(
+                new net.syncmaterial.syncmaterial.server.area.AreaScanService.RescanResult(true, "ok")));
+        when(store.areaCatalog()).thenReturn(CompletableFuture.failedFuture(
+                new IllegalStateException("catalog unavailable")));
+        packets.clear();
+
+        assertDoesNotThrow(() -> receive(command(
+                SCOPE, 99, 7, 3, ProjectViewAction.RESCAN, 0)));
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.ERROR && result.requestId() == 99
+                && result.viewId() == 7 && result.generation() == 3
+                && result.action() == ProjectViewAction.RESCAN));
+        assertTrue(configurationPackets().isEmpty());
+    }
+
+    @Test
+    void oversizedAreaConfigurationReturnsViewErrorInsteadOfThrowing() {
+        views.open(playerId, 1L, SCOPE, 7, 3, InterestKind.AREA_CONFIG.bit());
+        List<AreaDefinition> oversized = new ArrayList<>();
+        for (int id = 1; id <= ProjectViewLimits.AREAS + 1; id++) {
+            oversized.add(area(id, PROJECT, AreaKind.STAGING_AREA, "area-" + id, 0, 1));
+        }
+        AreaCatalog catalog = new AreaCatalog(oversized, Map.of(), Map.of(PROJECT, "Project"), 9);
+        packets.clear();
+
+        assertDoesNotThrow(() -> FoundationProjectViewNetworkAdapter.publishConfiguration(
+                server, runtime, SCOPE, catalog, true, false));
+
+        assertTrue(packets.stream().anyMatch(packet -> packet instanceof ProjectViewS2CPacket result
+                && result.result() == ProjectViewS2CPacket.Result.ERROR && result.requestId() == 0
+                && result.viewId() == 7 && result.generation() == 3
+                && result.action() == ProjectViewAction.NONE));
+        assertTrue(configurationPackets().isEmpty());
     }
 
     @Test

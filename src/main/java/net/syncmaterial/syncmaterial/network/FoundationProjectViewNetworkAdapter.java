@@ -205,9 +205,20 @@ final class FoundationProjectViewNetworkAdapter {
                     result.success(), result.success(), result.message()));
             if (result.success()) {
                 runtime.requestBroadcast(request.scope().projectId());
-                runtime.store().areaCatalog().whenComplete((catalog, ignored) ->
-                        FoundationNetworkAdapter.execute(server, runtime, () ->
-                                publishConfiguration(server, runtime, request.scope(), catalog)));
+                runtime.store().areaCatalog().whenComplete((catalog, catalogError) ->
+                        FoundationNetworkAdapter.execute(server, runtime, () -> {
+                            if (catalogError != null) {
+                                ServerPlayer currentPlayer = player(server, runtime, playerId);
+                                if (currentPlayer != null && runtime.views().matches(playerId, runtime.connection(playerId),
+                                        request.scope(), request.viewId(), request.generation())) {
+                                    FoundationNetworkAdapter.send(currentPlayer, ProjectViewPackets.error(request.scope(),
+                                            request.requestId(), request.viewId(), request.generation(), request.action(),
+                                            "区域配置读取失败，请查看服务端日志"));
+                                }
+                                return;
+                            }
+                            publishConfiguration(server, runtime, request.scope(), catalog);
+                        }));
             }
         }));
     }
@@ -486,10 +497,15 @@ final class FoundationProjectViewNetworkAdapter {
         ServerPlayer player = player(server, runtime, view);
         if (player == null) return;
         String actual = scope.global() ? "LIST_WAREHOUSES" : action;
-        FoundationNetworkAdapter.send(player, ProjectViewPackets.configuration(scope, 0,
-                view.viewId(), view.generation(), catalog.revision(), ProjectViewAction.NONE,
-                true, "", new ProjectViewS2CPacket.AreaConfigData(actual,
-                        areas(catalog, scope, actual))));
+        try {
+            FoundationNetworkAdapter.send(player, ProjectViewPackets.configuration(scope, 0,
+                    view.viewId(), view.generation(), catalog.revision(), ProjectViewAction.NONE,
+                    true, "", new ProjectViewS2CPacket.AreaConfigData(actual,
+                            areas(catalog, scope, actual))));
+        } catch (IllegalArgumentException error) {
+            SyncMaterial.LOGGER.warn("项目视图区域配置无法投影", error);
+            sendError(server, runtime, view, "区域配置超过协议容量或包含非法数据");
+        }
     }
 
     private static List<AreaDefinition> areas(AreaCatalog catalog, ProjectViewScope scope, String action) {
