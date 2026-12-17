@@ -909,40 +909,18 @@ public final class SqliteProjectStore implements AutoCloseable {
     }
 
     private void abortOpen() {
-        Connection local = connection;
-        Connection retained = discardedConnection;
-        connection = null;
-        discardedConnection = null;
-
-        Connection unclosed = null;
-        Throwable failure = closeConnection(local);
-        if (failure != null) {
-            unclosed = local;
-        }
-        if (retained != null && retained != local) {
-            Throwable retainedFailure = closeConnection(retained);
-            if (retainedFailure != null && unclosed == null) {
-                unclosed = retained;
-            }
-            failure = mergeCloseFailures(failure, retainedFailure);
-        }
-
-        if (failure == null) {
-            PATH_LEASES.remove(dbPath, this);
-            closed = true;
-            closeFailure = null;
-        } else {
-            // A failed open must not release the path lease while its native connection
-            // may still be open.
-            discardedConnection = unclosed;
-            closeFailure = failure;
-        }
-        closeInProgress = false;
+        completeNativeClose();
         closeLatch.countDown();
         writer.shutdownNow();
     }
 
     private void finishClose(CountDownLatch attempt) {
+        completeNativeClose();
+        attempt.countDown();
+    }
+
+    /** Closes current and retained handles, then publishes the resulting lifecycle state. */
+    private void completeNativeClose() {
         Connection local = connection;
         Connection retained = discardedConnection;
         connection = null;
@@ -961,8 +939,7 @@ public final class SqliteProjectStore implements AutoCloseable {
             failure = mergeCloseFailures(failure, retainedFailure);
         }
 
-        // Publish closed only after the native connection is gone and the path lease is
-        // released, otherwise an early closed check could let a caller reopen too soon.
+        // Publish closed and release the path lease only after every native handle is gone.
         if (failure == null) {
             PATH_LEASES.remove(dbPath, this);
             closed = true;
@@ -976,7 +953,6 @@ public final class SqliteProjectStore implements AutoCloseable {
         // Clear the in-flight marker before waking waiters so concurrent callers observe a
         // completed attempt and may join exactly one new retry rather than queue duplicates.
         closeInProgress = false;
-        attempt.countDown();
     }
 
     private void awaitClosed(CountDownLatch attempt) {
