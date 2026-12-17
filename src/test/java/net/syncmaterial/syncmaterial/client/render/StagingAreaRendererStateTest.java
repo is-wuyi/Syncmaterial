@@ -307,6 +307,25 @@ class StagingAreaRendererStateTest {
     }
 
     @Test
+    void warehouseReferencesExposeTheSameUnionUsedByTheRenderLoop() {
+        var state = new StagingAreaRenderer.State();
+        state.applyProjectWarehouseReferences("project-a", List.of(1, 2));
+        state.applyProjectWarehouseReferences("project-b", List.of(3));
+        state.updateWarehouseAreas(List.of(area(9, "仓库", "w")), List.of(7));
+
+        assertEquals(Set.of(1, 2, 3, 7), state.warehouseReferences(),
+                "渲染循环取到的并集必须同时包含全局与各项目引用");
+
+        state.activateProject("project-b");
+        assertEquals(Set.of(3, 7), state.warehouseReferences(),
+                "切换项目后只保留当前项目引用与全局引用");
+
+        state.clearWarehouseAreas();
+        assertEquals(Set.of(3), state.warehouseReferences(),
+                "清空全局仓库后仍保留当前项目引用");
+    }
+
+    @Test
     void activateProjectDropsOtherProjectsContainersAndReferences() {
         var state = new StagingAreaRenderer.State();
         state.updateProjectWarehouseContainers("project-a", List.of(container(1)), "w");

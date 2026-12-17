@@ -1104,6 +1104,9 @@ public class StagingAreaRenderer implements IRenderer
             return;
         }
 
+        // 引用并集每帧只取一次；旧实现放在仓库循环里，每个可见仓库都会重新分配并遍历一次。
+        Set<Integer> referencedWarehouseIds = state.warehouseReferences();
+
         String playerWorldId = McCompat.dimensionId(mc.player.level());
         String serverKey = getServerKey();
 
@@ -1137,7 +1140,7 @@ public class StagingAreaRenderer implements IRenderer
             BlockPos pos1 = new BlockPos(warehouse.x1(), warehouse.y1(), warehouse.z1());
             BlockPos pos2 = new BlockPos(warehouse.x2(), warehouse.y2(), warehouse.z2());
 
-            boolean referenced = state.warehouseReferences().contains(warehouse.areaId());
+            boolean referenced = referencedWarehouseIds.contains(warehouse.areaId());
             Color4f lineColor = referenced ? referencedLine : normalLine;
 
             RenderUtils.renderAreaOutline(pos1, pos2, 2.0f, lineColor, lineColor, lineColor);

@@ -61,6 +61,8 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     /** 底部留白：边线画在 bottom 外 1px，留 6px 保证边线不被屏幕底边裁掉 */
     private static final int CONTENT_BOTTOM_MARGIN = 34;
     private static final int WARNING_LINE_HEIGHT = 18;
+    /** 首次绑定或子界面返回后的第一次 resume 必须同步一次；之后每个点击 tick 不再重建。 */
+    private boolean bindingSyncPending = true;
 
     private int warningHeight() {
         return (this.overlapWarning != null ? WARNING_LINE_HEIGHT : 0)
@@ -804,10 +806,11 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
 
     /** 目录变化即使发生在子弹窗上方，也必须使失效选择立即退出批量意图。 */
     void retainMaterialSelection() {
+        if (this.selectedMaterials.isEmpty()) return;
         var ids = this.materialList.getMaterialsAll().stream().map(MaterialListEntry::getDatabaseId)
                 .collect(java.util.stream.Collectors.toSet());
         this.selectedMaterials.retainIds(ids);
-        if (this.getListWidget() != null) this.getListWidget().refreshEntries();
+        // 刷新由紧随其后的 onMaterialStatusUpdated() 统一完成，避免一次目录更新重建两次列表。
     }
 
     public void onMaterialCatalogUpdated() {
@@ -1275,7 +1278,10 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
         if (this.materialBinding == null) {
             this.materialBinding = this.materialList.bind(
                     this::onMaterialStatusUpdated, this::onMaterialCatalogUpdated);
+            this.bindingSyncPending = true;
         }
+        if (!this.bindingSyncPending) return;
+        this.bindingSyncPending = false;
         this.onMaterialCatalogUpdated();
     }
 
