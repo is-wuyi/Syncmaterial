@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -607,9 +608,10 @@ class PlacementsDiscoveryTest {
                     .map(project -> "hashA".equals(project.hash())).orElse(false));
 
             // A successful retry clears the marker: another scan must not notify again.
+            drainExecutor(executor);
             int changedAfterRecovery = changed.size();
             discovery.scan();
-            Thread.sleep(200);
+            drainExecutor(executor);
             assertEquals(changedAfterRecovery, changed.size());
         } finally {
             releaseB.countDown();
@@ -910,6 +912,11 @@ class PlacementsDiscoveryTest {
             if (System.nanoTime() >= deadline) throw new AssertionError("Discovery did not settle");
             Thread.sleep(5);
         }
+    }
+
+    /** Runs the single-thread ingest barrier so queued callbacks cannot leak past an absence assertion. */
+    private static void drainExecutor(ExecutorService executor) throws Exception {
+        executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
     }
 
     private static void seedProjects(Path database, SchematicMetadata... projects) throws Exception {

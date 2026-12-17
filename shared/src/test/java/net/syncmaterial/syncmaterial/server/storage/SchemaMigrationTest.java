@@ -16,8 +16,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import net.syncmaterial.syncmaterial.core.AreaBounds;
@@ -28,7 +26,6 @@ import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectSnapshot;
 import net.syncmaterial.syncmaterial.core.ProjectState;
-import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sqlite.SQLiteConfig;
@@ -39,6 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.await;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.metadata;
 
 /**
  * Real-schema migration tests. Historic v1/v2 fixtures are produced by the current store
@@ -570,13 +570,4 @@ class SchemaMigrationTest {
         return MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path));
     }
 
-    private static SchematicMetadata metadata(String id, String hash) {
-        return new SchematicMetadata(id, "Project " + id,
-                Path.of("/schematics", id + ".litematic"), hash,
-                new PlayerIdentity(null, "Owner"));
-    }
-
-    private static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(10, TimeUnit.SECONDS);
-    }
 }

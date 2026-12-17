@@ -13,7 +13,6 @@ import net.syncmaterial.syncmaterial.core.ContainerObservation;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectState;
-import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,9 +25,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,6 +32,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.await;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.failureOf;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.metadata;
 
 /** Stable area CRUD, projection, staging priority and warehouse container tests. */
 class AreaStoreTest {
@@ -631,8 +631,7 @@ class AreaStoreTest {
 
     private void project(String projectId) throws Exception {
         await(store.ingest(
-                new SchematicMetadata(projectId, "Project " + projectId,
-                        Path.of("/schematics", projectId + ".litematic"), "hash-" + projectId,
+                metadata(projectId, "hash-" + projectId,
                         new PlayerIdentity(null, "Owner")),
                 List.of(new MaterialCount(STONE, 1))));
     }
@@ -662,13 +661,4 @@ class AreaStoreTest {
         }));
     }
 
-    private static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(10, TimeUnit.SECONDS);
-    }
-
-    private static Throwable failureOf(CompletableFuture<?> future) {
-        ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> future.get(10, TimeUnit.SECONDS));
-        return failure.getCause();
-    }
 }

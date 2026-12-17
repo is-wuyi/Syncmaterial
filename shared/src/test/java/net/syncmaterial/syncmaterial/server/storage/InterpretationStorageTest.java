@@ -6,9 +6,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.syncmaterial.syncmaterial.core.ClaimSnapshot;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
@@ -23,8 +20,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.await;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.failureOf;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.metadata;
 
 /** Same hash with a different material interpretation must be treated as new counts. */
 class InterpretationStorageTest {
@@ -161,12 +161,6 @@ class InterpretationStorageTest {
                         List.of(new MaterialCount(STONE, 1)), null)));
     }
 
-    private static SchematicMetadata metadata(String id, String hash) {
-        return new SchematicMetadata(id, "Project " + id,
-                Path.of("/schematics", id + ".litematic"), hash,
-                new PlayerIdentity(null, "Owner"));
-    }
-
     private static PlayerIdentity online(String name) {
         return new PlayerIdentity(UUID.nameUUIDFromBytes(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
                 name);
@@ -184,13 +178,4 @@ class InterpretationStorageTest {
                 .orElseThrow();
     }
 
-    private static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(10, TimeUnit.SECONDS);
-    }
-
-    private static Throwable failureOf(CompletableFuture<?> future) {
-        ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> future.get(10, TimeUnit.SECONDS));
-        return failure.getCause();
-    }
 }

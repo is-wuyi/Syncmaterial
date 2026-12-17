@@ -46,6 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.await;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.failureOf;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.metadata;
 
 /**
  * Real-store tests. Schema is always created by {@link SqliteProjectStore} itself;
@@ -928,11 +931,6 @@ class SqliteProjectStoreTest {
         }));
     }
 
-    private static SchematicMetadata metadata(String id, String hash, PlayerIdentity owner) {
-        return new SchematicMetadata(id, "Project " + id,
-                Path.of("/schematics", id + ".litematic"), hash, owner);
-    }
-
     private static PlayerIdentity named(String name) {
         return new PlayerIdentity(null, name);
     }
@@ -977,13 +975,4 @@ class SqliteProjectStoreTest {
         fail("thread did not enter a waiting state: " + thread.getName());
     }
 
-    private static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(10, TimeUnit.SECONDS);
-    }
-
-    private static Throwable failureOf(CompletableFuture<?> future) {
-        ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> future.get(10, TimeUnit.SECONDS));
-        return failure.getCause();
-    }
 }

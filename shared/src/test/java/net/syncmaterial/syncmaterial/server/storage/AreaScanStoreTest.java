@@ -11,7 +11,6 @@ import net.syncmaterial.syncmaterial.core.ContainerObservation;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
 import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectState;
-import net.syncmaterial.syncmaterial.core.SchematicMetadata;
 import net.syncmaterial.syncmaterial.server.storage.AreaScanStore.ChunkToken;
 import net.syncmaterial.syncmaterial.server.storage.AreaScanStore.CoverageState;
 import org.junit.jupiter.api.AfterEach;
@@ -25,16 +24,16 @@ import java.sql.ResultSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.await;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.failureOf;
+import static net.syncmaterial.syncmaterial.server.storage.StoreTestSupport.metadata;
 
 /** Scan-store token, fence, canonical consistency, dirty update and invalidation tests. */
 class AreaScanStoreTest {
@@ -618,8 +617,7 @@ class AreaScanStoreTest {
 
     private void project(String projectId) throws Exception {
         await(store.ingest(
-                new SchematicMetadata(projectId, "Project " + projectId,
-                        Path.of("/schematics", projectId + ".litematic"), "hash-" + projectId,
+                metadata(projectId, "hash-" + projectId,
                         new PlayerIdentity(null, "Owner")),
                 List.of(new MaterialCount(STONE, 1))));
     }
@@ -654,16 +652,6 @@ class AreaScanStoreTest {
                 return resultSet.getLong(1);
             }
         }));
-    }
-
-    private static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(10, TimeUnit.SECONDS);
-    }
-
-    private static Throwable failureOf(CompletableFuture<?> future) {
-        ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> future.get(10, TimeUnit.SECONDS));
-        return failure.getCause();
     }
 
     private static final class AreaInventoryViewAssertions {

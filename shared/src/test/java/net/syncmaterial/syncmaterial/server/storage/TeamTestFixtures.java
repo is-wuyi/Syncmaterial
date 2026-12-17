@@ -10,7 +10,6 @@ import net.syncmaterial.syncmaterial.core.TeamCommand;
 import net.syncmaterial.syncmaterial.core.TeamOutcome;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,12 +19,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
-
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Shared fixtures for real-JDBC team storage tests. */
 final class TeamTestFixtures {
@@ -39,7 +35,7 @@ final class TeamTestFixtures {
     }
 
     static SchematicMetadata metadata(String id, String hash, PlayerIdentity owner) {
-        return new SchematicMetadata(id, "Project " + id, Path.of("/schematics", id + ".litematic"), hash, owner);
+        return StoreTestSupport.metadata(id, hash, owner);
     }
 
     static MaterialCount count(String itemId, long count) {
@@ -366,12 +362,10 @@ final class TeamTestFixtures {
     }
 
     static <T> T await(CompletableFuture<T> future) throws Exception {
-        return future.get(15, TimeUnit.SECONDS);
+        return StoreTestSupport.await(future, 15, TimeUnit.SECONDS);
     }
 
     static Throwable failureOf(CompletableFuture<?> future) {
-        ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> future.get(15, TimeUnit.SECONDS));
-        return failure.getCause();
+        return StoreTestSupport.failureOf(future, 15, TimeUnit.SECONDS);
     }
 }
