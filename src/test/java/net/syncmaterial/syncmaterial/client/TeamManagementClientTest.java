@@ -7,9 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -20,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import fi.dy.masa.malilib.gui.Message.MessageType;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
@@ -38,6 +41,7 @@ import net.syncmaterial.syncmaterial.network.OwnerActionResponseS2CPacket;
 import net.syncmaterial.syncmaterial.network.PlayerListRequestC2SPacket;
 import net.syncmaterial.syncmaterial.network.PlayerListResponseS2CPacket.PlayerInfo;
 import net.syncmaterial.syncmaterial.network.TeamCommandC2SPacket;
+import org.mockito.InOrder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -120,8 +124,20 @@ class TeamManagementClientTest {
 
     private static TeamResponse response(String project, long requestId, TeamAction action, long sequence,
                                          boolean success, String message, TeamState team) {
+        return response(project, requestId, action, sequence, success, message, team, 0, 0);
+    }
+
+    private static TeamResponse response(String project, long requestId, TeamAction action, long sequence,
+                                         boolean success, String message, TeamState team,
+                                         int processedCount, int changedCount) {
         return new TeamResponse(project, requestId, action, sequence, success, message, team,
-                List.of(), 0, 0);
+                List.of(), processedCount, changedCount);
+    }
+
+    private static void clientTick(int ticks) {
+        for (int index = 0; index < ticks; index++) {
+            TeamManagementClient.tick();
+        }
     }
 
     @Test
@@ -264,17 +280,21 @@ class TeamManagementClientTest {
         assertEquals(List.of(ALICE), first.command().targets());
 
         TeamManagementClient.onTeamResponse(response(PROJECT, first.command().requestId(),
-                TeamAction.KICK, 1, true, "ok", state(PROJECT, ACTOR, List.of(), true)));
+                TeamAction.KICK, 1, true, "已从 1 个材料中踢出 Alice",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
         assertEquals(2, sent.size(), "第一条成功后应继续发送下一位目标");
         TeamCommandC2SPacket second = lastCommand();
         assertEquals(List.of(BOB), second.command().targets());
         verify(dialog, never()).onGroupSucceeded(TeamAction.KICK);
 
         TeamManagementClient.onTeamResponse(response(PROJECT, second.command().requestId(),
-                TeamAction.KICK, 2, true, "ok", state(PROJECT, ACTOR, List.of(), true)));
+                TeamAction.KICK, 2, true, "已从 1 个材料中踢出 Bob",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
         verify(dialog).onGroupSucceeded(TeamAction.KICK);
         verify(dialog, never()).onGroupFailed(any());
         verify(gui).applyKickResult(true);
+        verify(gui).onTeamFeedback(true,
+                "已从 1 个材料中踢出 Alice；已从 1 个材料中踢出 Bob（实际变更 2 项）");
     }
 
     @Test
@@ -283,19 +303,230 @@ class TeamManagementClientTest {
         TeamManagementClient.onMaterialListOpened(gui);
         GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
         currentScreen = dialog;
+        when(dialog.getSelectedIdentities()).thenReturn(List.of(ALICE, BOB));
 
         assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.REMOVE_DEPUTY,
                 List.of(ALICE, BOB), List.of()));
         TeamCommandC2SPacket first = lastCommand();
         TeamManagementClient.onTeamResponse(response(PROJECT, first.command().requestId(),
-                TeamAction.REMOVE_DEPUTY, 1, true, "ok", state(PROJECT, ACTOR, List.of(), true)));
+                TeamAction.REMOVE_DEPUTY, 1, true, "已移除副负责人 Alice",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
         TeamCommandC2SPacket second = lastCommand();
 
         TeamManagementClient.onTeamResponse(response(PROJECT, second.command().requestId(),
                 TeamAction.REMOVE_DEPUTY, 2, false, "denied", null));
 
-        verify(dialog).onGroupFailed("denied");
+        verify(dialog).selectPlayer(ALICE);
+        verify(dialog, never()).selectPlayer(BOB);
+        verify(dialog).onGroupFailed(
+                "部分成功：成功 Alice（已移除副负责人 Alice）；失败 Bob：denied；实际变更 1 项");
         verify(dialog, never()).onGroupSucceeded(TeamAction.REMOVE_DEPUTY);
+    }
+
+    @Test
+    void dialogAssignSuccessReportsServerFeedbackAndActualChanges() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.ASSIGN,
+                List.of(ALICE, BOB), List.of(11, 12)));
+        TeamCommandC2SPacket packet = lastCommand();
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, packet.command().requestId(),
+                TeamAction.ASSIGN, 1, true, "已分配 4 个任务",
+                state(PROJECT, ACTOR, List.of(), true), 4, 2));
+
+        InOrder order = inOrder(dialog, gui);
+        order.verify(gui).applyBatchAssignResult(eq(true), any(MaterialSelection.Snapshot.class));
+        order.verify(dialog).onGroupSucceeded(TeamAction.ASSIGN);
+        order.verify(gui).onTeamFeedback(true,
+                "已分配 4 个任务（成功：Alice、Bob；实际变更 2 项）");
+        verify(dialog, never()).onGroupFailed(any());
+    }
+
+    @Test
+    void dialogCommittedNoticeSurvivesSuccessFeedback() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.ASSIGN,
+                List.of(ALICE), List.of(11)));
+        TeamCommandC2SPacket packet = lastCommand();
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, packet.command().requestId(),
+                TeamAction.ASSIGN, 1, true,
+                "操作已提交，但数据库连接不可用；请联系管理员，不要重复操作",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
+
+        verify(dialog).onGroupSucceeded(TeamAction.ASSIGN);
+        verify(gui).onTeamFeedback(true,
+                "操作已提交，但数据库连接不可用；请联系管理员，不要重复操作（成功：Alice；实际变更 1 项）");
+    }
+
+    @Test
+    void partialDialogFailureReportsSuccessKeepsFailedTargetAndCleansSucceededSelection() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+        when(dialog.getSelectedIdentities()).thenReturn(List.of(ALICE, BOB));
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.KICK,
+                List.of(ALICE, BOB), List.of(11)));
+        TeamCommandC2SPacket first = lastCommand();
+        TeamManagementClient.onTeamResponse(response(PROJECT, first.command().requestId(),
+                TeamAction.KICK, 1, true, "已从 1 个材料中踢出 Alice",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
+        TeamCommandC2SPacket second = lastCommand();
+        assertEquals(List.of(BOB), second.command().targets());
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, second.command().requestId(),
+                TeamAction.KICK, 2, false, "目标玩家无效或名称有歧义", null, 0, 0));
+
+        verify(dialog).selectPlayer(ALICE);
+        verify(dialog, never()).selectPlayer(BOB);
+        verify(dialog).onGroupFailed(
+                "部分成功：成功 Alice（已从 1 个材料中踢出 Alice）；失败 Bob：目标玩家无效或名称有歧义；实际变更 1 项");
+        verify(dialog, never()).onGroupSucceeded(any());
+        verify(gui).applyKickResult(true);
+    }
+
+    @Test
+    void partialDialogFailureKeepsCommittedNoticeAndActualChange() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+        when(dialog.getSelectedIdentities()).thenReturn(List.of(ALICE, BOB));
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.KICK,
+                List.of(ALICE, BOB), List.of(11)));
+        TeamCommandC2SPacket first = lastCommand();
+        TeamManagementClient.onTeamResponse(response(PROJECT, first.command().requestId(),
+                TeamAction.KICK, 1, true,
+                "操作已提交，但数据库连接不可用；请联系管理员，不要重复操作",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
+        TeamCommandC2SPacket second = lastCommand();
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, second.command().requestId(),
+                TeamAction.KICK, 2, false, "denied", null, 0, 0));
+
+        verify(dialog).selectPlayer(ALICE);
+        verify(dialog).onGroupFailed(
+                "部分成功：成功 Alice（操作已提交，但数据库连接不可用；请联系管理员，不要重复操作）；"
+                        + "失败 Bob：denied；实际变更 1 项");
+    }
+
+    @Test
+    void dialogFailureOnlyKeepsServerFailureTextAndSelection() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+        when(dialog.getSelectedIdentities()).thenReturn(List.of(ALICE));
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.KICK,
+                List.of(ALICE), List.of(11)));
+        TeamCommandC2SPacket packet = lastCommand();
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, packet.command().requestId(),
+                TeamAction.KICK, 1, false, "目标玩家无效或名称有歧义", null, 0, 0));
+
+        verify(dialog).onGroupFailed("目标玩家无效或名称有歧义");
+        verify(dialog, never()).selectPlayer(any(PlayerIdentity.class));
+        verify(dialog, never()).onGroupSucceeded(any());
+        verify(gui, never()).applyKickResult(anyBoolean());
+    }
+
+    @Test
+    void noOpKickReportsActualNoChange() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.KICK,
+                List.of(ALICE), List.of(11)));
+        TeamCommandC2SPacket packet = lastCommand();
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, packet.command().requestId(),
+                TeamAction.KICK, 1, true, "已从 1 个材料中踢出 Alice",
+                state(PROJECT, ACTOR, List.of(), true), 1, 0));
+
+        verify(dialog).onGroupSucceeded(TeamAction.KICK);
+        verify(gui).onTeamFeedback(true, "已从 1 个材料中踢出 Alice（实际无变更）");
+    }
+
+    @Test
+    void noOpRoleRemovalReportsActualNoChangeWithoutDialog() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        currentScreen = gui;
+
+        assertNull(TeamManagementClient.removeDeputy(gui, "Alice"));
+        TeamCommandC2SPacket packet = lastCommand();
+
+        TeamManagementClient.onTeamResponse(response(PROJECT, packet.command().requestId(),
+                TeamAction.REMOVE_DEPUTY, 1, true, "已移除副负责人 Alice",
+                state(PROJECT, ACTOR, List.of(), true), 1, 0));
+
+        verify(gui).onTeamFeedback(true, "已移除副负责人 Alice（实际无变更）");
+    }
+
+    @Test
+    void partialTimeoutReportsSuccessUnconfirmedTargetAndCleansSucceededSelection() {
+        scopedProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+        when(dialog.getSelectedIdentities()).thenReturn(List.of(ALICE, BOB));
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.KICK,
+                List.of(ALICE, BOB), List.of(11)));
+        TeamCommandC2SPacket first = lastCommand();
+        TeamManagementClient.onTeamResponse(response(PROJECT, first.command().requestId(),
+                TeamAction.KICK, 1, true, "已从 1 个材料中踢出 Alice",
+                state(PROJECT, ACTOR, List.of(), true), 1, 1));
+        TeamCommandC2SPacket second = lastCommand();
+        assertEquals(List.of(BOB), second.command().targets());
+
+        clientTick(200);
+
+        verify(dialog).selectPlayer(ALICE);
+        verify(dialog, never()).selectPlayer(BOB);
+        verify(dialog).onGroupUnconfirmed(TeamAction.KICK);
+        verify(dialog).addMessage(eq(MessageType.WARNING), eq(
+                "部分成功：成功 Alice（已从 1 个材料中踢出 Alice）；未确认 Bob；实际变更 1 项"));
+        verify(dialog, never()).onGroupFailed(any());
+        verify(dialog, never()).onGroupSucceeded(any());
+        verify(gui, never()).applyKickResult(anyBoolean());
+    }
+
+    @Test
+    void legacyPartialFailureReportsSuccessAndCleansSucceededSelection() {
+        legacyProtocol();
+        TeamManagementClient.onMaterialListOpened(gui);
+        GuiPlayerSelectDialog dialog = mockDialog(gui, PROJECT);
+        currentScreen = dialog;
+        PlayerIdentity alice = new PlayerIdentity(null, "Alice");
+        PlayerIdentity bob = new PlayerIdentity(null, "Bob");
+        when(dialog.getSelectedIdentities()).thenReturn(List.of(alice, bob));
+
+        assertNull(TeamManagementClient.submitGroup(gui, dialog, TeamAction.ADD_DEPUTY,
+                List.of(alice, bob), List.of()));
+        TeamManagementClient.onLegacyOwnerActionResponse(new OwnerActionResponseS2CPacket(
+                true, "added", "Owner", List.of("Alice"), true));
+        TeamManagementClient.onLegacyOwnerActionResponse(new OwnerActionResponseS2CPacket(
+                false, "denied", "", List.of(), true));
+
+        verify(dialog).selectPlayer(alice);
+        verify(dialog, never()).selectPlayer(bob);
+        verify(dialog).onGroupFailed("部分成功：成功 Alice（added）；失败 Bob：denied");
+        verify(dialog, never()).onGroupSucceeded(any());
     }
 
     @Test
@@ -335,6 +566,7 @@ class TeamManagementClientTest {
         TeamManagementClient.onLegacyOwnerActionResponse(new OwnerActionResponseS2CPacket(
                 true, "added", "Owner", List.of("Alice", "Bob"), true));
         verify(dialog).onGroupSucceeded(TeamAction.ADD_DEPUTY);
+        verify(gui).onTeamFeedback(true, "added（成功：Alice、Bob）");
 
         // 组已经完成；旧服务端可能又广播一条没有对应请求的负责人响应，必须丢弃。
         TeamManagementClient.onLegacyOwnerActionResponse(new OwnerActionResponseS2CPacket(

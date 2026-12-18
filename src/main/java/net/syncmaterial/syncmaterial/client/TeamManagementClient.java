@@ -6,12 +6,15 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import fi.dy.masa.malilib.gui.Message.MessageType;
+import fi.dy.masa.malilib.util.InfoUtils;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -111,7 +114,13 @@ public final class TeamManagementClient {
         boolean finished;
         boolean anySuccess;
         int failures;
-        String successMessage = "";
+        final List<PlayerIdentity> succeededTargets = new ArrayList<>();
+        final List<PlayerIdentity> failedTargets = new ArrayList<>();
+        final List<String> successMessages = new ArrayList<>();
+        final List<String> failureMessages = new ArrayList<>();
+        long processedTotal;
+        long changedTotal;
+        boolean countsKnown;
         String failureMessage = "";
 
         OperationGroup(String projectId, long generation, GuiMaterialList list,
@@ -361,7 +370,16 @@ public final class TeamManagementClient {
             group.awaiting = false;
             group.finished = true;
             if (group.dialog != null) {
+                String partial = null;
+                if (group.anySuccess) {
+                    PlayerIdentity pendingTarget = group.singleRequest ? null : group.remaining.peek();
+                    partial = partialFeedback(group, pendingTarget, "未确认", null);
+                    clearSucceededDialogSelections(group);
+                }
                 group.dialog.onGroupUnconfirmed(group.action);
+                if (partial != null) {
+                    group.dialog.addMessage(MessageType.WARNING, partial);
+                }
             } else if (group.list != null) {
                 group.list.onTeamFeedback(false, unconfirmedCopy());
             }
@@ -935,7 +953,9 @@ public final class TeamManagementClient {
         if (response.team() != null) {
             applyTeamState(state, pending.projectId, response.team(), response.sequence());
         }
-        recordResult(group, response.success(), response.message());
+        PlayerIdentity target = group.singleRequest ? null : group.remaining.peek();
+        recordResult(group, target, response.success(), response.message(),
+                response.processedCount(), response.changedCount(), true);
         if (!group.singleRequest) {
             group.remaining.poll();
         }
@@ -1176,10 +1196,8 @@ public final class TeamManagementClient {
             return;
         }
         group.awaiting = false;
-        if (success) {
-            group.anySuccess = true;
-        }
-        recordResult(group, success, message);
+        PlayerIdentity target = group.singleRequest ? null : group.remaining.peek();
+        recordResult(group, target, success, message, 0, 0, false);
         Deque<PlayerIdentity> remaining = group.remaining;
         if (!group.singleRequest && !remaining.isEmpty()) {
             remaining.poll();
@@ -1274,17 +1292,44 @@ public final class TeamManagementClient {
 
     // ========== 操作组 ==========
 
-    private static void recordResult(OperationGroup group, boolean success, String message) {
+    /**
+     * 记录一次回包对应的目标、服务端文案与实际变化量。
+     * 协议 4 同时带回 processed/changed；旧协议没有数量字段，保持 countsKnown=false。
+     */
+    private static void recordResult(OperationGroup group, PlayerIdentity target, boolean success,
+                                     String message, int processedCount, int changedCount,
+                                     boolean countsKnown) {
+        List<PlayerIdentity> affected = target != null
+                ? List.of(target)
+                : group.action == TeamAction.ASSIGN ? group.allTargets : List.of();
         if (success) {
             group.anySuccess = true;
+            for (PlayerIdentity identity : affected) {
+                if (!group.succeededTargets.contains(identity)) {
+                    group.succeededTargets.add(identity);
+                }
+            }
             if (message != null && !message.isBlank()) {
-                group.successMessage = message;
+                group.successMessages.add(message);
             }
         } else {
             group.failures++;
-            if (group.failureMessage.isEmpty() && message != null && !message.isBlank()) {
-                group.failureMessage = message;
+            for (PlayerIdentity identity : affected) {
+                if (!group.failedTargets.contains(identity)) {
+                    group.failedTargets.add(identity);
+                }
             }
+            if (message != null && !message.isBlank()) {
+                group.failureMessages.add(message);
+                if (group.failureMessage.isEmpty()) {
+                    group.failureMessage = message;
+                }
+            }
+        }
+        if (countsKnown) {
+            group.countsKnown = true;
+            group.processedTotal += processedCount;
+            group.changedTotal += changedCount;
         }
     }
 
@@ -1313,10 +1358,14 @@ public final class TeamManagementClient {
             if (allSucceeded) {
                 applyListSuccess(group);
                 group.dialog.onGroupSucceeded(group.action);
+                // 弹窗已经回到父界面，再展示成功/已提交警告，避免消息随弹窗一起销毁。
+                showFeedback(group, true, successFeedback(group));
+            } else if (group.anySuccess) {
+                applyListSuccess(group);
+                String summary = partialFeedback(group, null, "失败", null);
+                clearSucceededDialogSelections(group);
+                group.dialog.onGroupFailed(summary);
             } else {
-                if (group.anySuccess) {
-                    applyListSuccess(group);
-                }
                 group.dialog.onGroupFailed(group.failureMessage.isEmpty()
                         ? "操作未完成" : group.failureMessage);
             }
@@ -1325,11 +1374,156 @@ public final class TeamManagementClient {
         if (group.anySuccess) {
             applyListSuccess(group);
         }
-        if (group.list != null) {
-            group.list.onTeamFeedback(allSucceeded,
-                    allSucceeded ? group.successMessage : group.failureMessage.isEmpty()
-                            ? "操作失败" : group.failureMessage);
+        if (allSucceeded) {
+            showFeedback(group, true, successFeedback(group));
+        } else if (group.anySuccess) {
+            showFeedback(group, false, partialFeedback(group, null, "失败", null));
+        } else {
+            showFeedback(group, false, group.failureMessage.isEmpty()
+                    ? "操作失败" : group.failureMessage);
         }
+    }
+
+    /** 成功/部分成功都展示服务端反馈；空列表时退回全局提示，保证信息不丢失。 */
+    private static void showFeedback(OperationGroup group, boolean success, String message) {
+        if (message == null || message.isBlank()) {
+            return;
+        }
+        try {
+            if (group.list != null) {
+                group.list.onTeamFeedback(success, message);
+            } else {
+                InfoUtils.showGuiOrActionBarMessage(
+                        success ? MessageType.SUCCESS : MessageType.ERROR, message);
+            }
+        } catch (RuntimeException feedbackFailure) {
+            // 结果已经落地，反馈载体异常不能中断组收尾或回包处理；仅记录诊断并继续。
+            SyncMaterial.LOGGER.debug("团队操作结果反馈展示失败", feedbackFailure);
+        }
+    }
+
+    /**
+     * 汇总成功反馈并利用 changedCount 呈现实际变化：
+     * 批量分配/踢出始终补充实际变更数；角色操作只在无变更或处理数与变更数不一致时补充。
+     */
+    private static String successFeedback(OperationGroup group) {
+        String base = joinDistinct(group.successMessages);
+        if (base.isEmpty()) {
+            base = "操作成功";
+        }
+        List<String> details = new ArrayList<>();
+        if (!group.succeededTargets.isEmpty()
+                && !containsAllNames(base, group.succeededTargets)) {
+            details.add("成功：" + targetNames(group.succeededTargets));
+        }
+        String actual = actualChangeText(group, false);
+        if (!actual.isEmpty()) {
+            details.add(actual);
+        }
+        return details.isEmpty() ? base : base + "（" + String.join("；", details) + "）";
+    }
+
+    /**
+     * 部分成功摘要：保留服务端成功文案、明确成功目标、失败/未确认目标与原因，并展示实际变更。
+     * 成功目标由题面记录后单独清理勾选，失败目标留在弹窗中便于重试。
+     */
+    private static String partialFeedback(OperationGroup group, PlayerIdentity pendingTarget,
+                                          String failureLabel, String pendingReason) {
+        List<String> parts = new ArrayList<>();
+        if (!group.succeededTargets.isEmpty()) {
+            StringBuilder success = new StringBuilder("成功 ")
+                    .append(targetNames(group.succeededTargets));
+            String successText = joinDistinct(group.successMessages);
+            if (!successText.isEmpty()) {
+                success.append("（").append(successText).append("）");
+            }
+            parts.add(success.toString());
+        }
+        List<PlayerIdentity> failed = new ArrayList<>(group.failedTargets);
+        if (pendingTarget != null && !failed.contains(pendingTarget)) {
+            failed.add(pendingTarget);
+        }
+        StringBuilder failure = new StringBuilder(failureLabel);
+        if (!failed.isEmpty()) {
+            failure.append(" ").append(targetNames(failed));
+        }
+        String reasons = pendingReason != null && !pendingReason.isBlank()
+                ? pendingReason : joinDistinct(group.failureMessages);
+        if (reasons.isEmpty() && pendingReason == null) {
+            reasons = group.failureMessage;
+        }
+        if (!reasons.isEmpty()) {
+            failure.append("：").append(reasons);
+        }
+        parts.add(failure.toString());
+        String actual = actualChangeText(group, true);
+        if (!actual.isEmpty()) {
+            parts.add(actual);
+        }
+        return "部分成功：" + String.join("；", parts);
+    }
+
+    private static String actualChangeText(OperationGroup group, boolean force) {
+        if (!group.countsKnown || group.action == TeamAction.TOGGLE_SELF_CLAIM) {
+            return "";
+        }
+        boolean show = force || group.action.usesMaterials() || group.changedTotal == 0
+                || group.processedTotal != group.changedTotal;
+        if (!show) {
+            return "";
+        }
+        return group.changedTotal == 0 ? "实际无变更" : "实际变更 " + group.changedTotal + " 项";
+    }
+
+    /**
+     * 部分成功后取消已生效目标的勾选；失败目标保持选中，等待用户重试。
+     * 复用弹窗现有的身份勾选入口（与点击对应行等价），不修改弹窗类本身。
+     */
+    private static void clearSucceededDialogSelections(OperationGroup group) {
+        if (group.dialog == null || group.succeededTargets.isEmpty()
+                || group.action == TeamAction.TRANSFER
+                || group.action == TeamAction.ASSIGN
+                || group.action == TeamAction.TOGGLE_SELF_CLAIM) {
+            return;
+        }
+        List<PlayerIdentity> selected = group.dialog.getSelectedIdentities();
+        if (selected == null || selected.isEmpty()) {
+            return;
+        }
+        for (PlayerIdentity target : group.succeededTargets) {
+            if (selected.contains(target)) {
+                group.dialog.selectPlayer(target);
+            }
+        }
+    }
+
+    private static boolean containsAllNames(String text, List<PlayerIdentity> identities) {
+        if (identities.isEmpty()) {
+            return true;
+        }
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (PlayerIdentity identity : identities) {
+            if (!text.contains(identity.name())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String joinDistinct(List<String> messages) {
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String message : messages) {
+            if (message != null && !message.isBlank()) {
+                unique.add(message);
+            }
+        }
+        return String.join("；", unique);
+    }
+
+    private static String targetNames(List<PlayerIdentity> identities) {
+        return String.join("、", names(identities));
     }
 
     private static void applyListSuccess(OperationGroup group) {
