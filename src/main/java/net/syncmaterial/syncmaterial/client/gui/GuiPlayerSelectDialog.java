@@ -37,8 +37,9 @@ import net.syncmaterial.syncmaterial.network.PlayerListResponseS2CPacket.PlayerI
  * 玩家选择弹窗（标准 MaLiLib 弹窗，替代旧版手绘 Overlay）。
  *
  * 四种模式共用一个弹窗：TRANSFER（转让，单选）、ADD_DEPUTY（加副负责人，多选）、
- * ASSIGN（批量分配，多选）、KICK（按材料踢人，多选）。打开时向服务端请求玩家
- * 目录，响应由 TeamManagementClient 按请求关联路由回来。
+ * ASSIGN（批量分配，多选；所选材料会分配给每位选中玩家）、KICK（移除认领，多选；
+ * 清除选中玩家在所选材料上的认领与库存记录，不会将其移出服务器）。打开时向服务端
+ * 请求玩家目录，响应由 TeamManagementClient 按请求关联路由回来。
  *
  * 搜索框用 malilib GuiTextFieldGeneric（含光标/删除/中文输入法支持），
  * 列表滚动/斑马纹/悬停由 WidgetListBase 提供 —— 不再手写任何 UI 组件。
@@ -128,15 +129,76 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
         return players.stream().filter(p -> p.name().toLowerCase().contains(lower)).toList();
     }
 
-    private String hintForMode()
+    static String hintKeyForMode(String mode)
     {
         return switch (mode)
         {
-            case "ASSIGN" -> StringUtils.translate("syncmaterial.gui.hint.assign_to_player");
-            case "KICK" -> StringUtils.translate("syncmaterial.gui.hint.kick_from_player");
-            case "REMOVE_DEPUTY" -> StringUtils.translate("syncmaterial.gui.hint.remove_deputy");
-            default -> StringUtils.translate("syncmaterial.gui.hint.select_player");
+            case "ASSIGN" -> "syncmaterial.gui.hint.assign_to_player";
+            case "KICK" -> "syncmaterial.gui.hint.kick_from_player";
+            case "REMOVE_DEPUTY" -> "syncmaterial.gui.hint.remove_deputy";
+            default -> "syncmaterial.gui.label.please_select_player";
         };
+    }
+
+    private String hintForMode()
+    {
+        return StringUtils.translate(hintKeyForMode(this.mode));
+    }
+
+    /** 搜索框聚焦时 Enter 只交给文本框，不得触发确认提交。 */
+    static boolean confirmOnEnter(boolean searchFocused, boolean submitted, boolean canSubmit)
+    {
+        return !searchFocused && !submitted && canSubmit;
+    }
+
+    static boolean usesMaterials(String mode)
+    {
+        return "ASSIGN".equals(mode) || "KICK".equals(mode);
+    }
+
+    static boolean canSubmit(String mode, boolean submitted, int selectedPlayers,
+                           int selectedMaterials, boolean hasMaterialData)
+    {
+        if (submitted || selectedPlayers <= 0)
+        {
+            return false;
+        }
+        return !usesMaterials(mode) || (hasMaterialData && selectedMaterials > 0);
+    }
+
+    /**
+     * 确认按钮禁用时的原因文案键；可提交时返回 null。
+     * 材料类操作优先说明材料缺失，其次才提示选择玩家，避免已经选了玩家却发现无法提交却没有原因。
+     */
+    static String disabledReasonKey(String mode, int selectedPlayers, int selectedMaterials,
+                                    boolean hasMaterialData)
+    {
+        if (usesMaterials(mode))
+        {
+            if (!hasMaterialData)
+            {
+                return "syncmaterial.gui.hint.no_materials";
+            }
+            if (selectedMaterials <= 0)
+            {
+                return "syncmaterial.gui.hint.select_materials_first";
+            }
+        }
+        if (selectedPlayers <= 0)
+        {
+            return "REMOVE_DEPUTY".equals(mode)
+                    ? "syncmaterial.gui.hint.remove_deputy"
+                    : "syncmaterial.gui.label.please_select_player";
+        }
+        return null;
+    }
+
+    /** 玩家列表为空时的空态提示；副负责人移除使用“无副负责人”语义。 */
+    static String emptyStateKey(String mode)
+    {
+        return "REMOVE_DEPUTY".equals(mode)
+                ? "syncmaterial.gui.label.deputy_owner_none"
+                : "syncmaterial.gui.hint.select_player";
     }
 
     public GuiMaterialList getMaterialList()
@@ -152,6 +214,32 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
     public String getMode()
     {
         return this.mode;
+    }
+
+    private int selectedMaterialCount()
+    {
+        return this.materialList == null ? 0 : this.materialList.getSelectedMaterialIds().size();
+    }
+
+    private boolean hasMaterialData()
+    {
+        return this.materialList != null
+                && this.materialList.getMaterialList() != null
+                && !this.materialList.getMaterialList().getMaterialsAll().isEmpty();
+    }
+
+    private boolean canSubmitNow()
+    {
+        return canSubmit(this.mode, this.submitted, this.selectionModel.selectedCount(),
+                selectedMaterialCount(), hasMaterialData());
+    }
+
+    private void refreshConfirmState()
+    {
+        if (this.confirmButton != null)
+        {
+            this.confirmButton.setEnabled(canSubmitNow());
+        }
     }
 
     /** 网络响应入口：协议 4 玩家目录（UUID 与在线状态分开保存）。 */
@@ -208,10 +296,7 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
     public void onGroupFailed(String message)
     {
         this.submitted = false;
-        if (this.confirmButton != null)
-        {
-            this.confirmButton.setEnabled(!this.selectionModel.isEmpty());
-        }
+        this.refreshConfirmState();
         if (message != null && !message.isBlank())
         {
             this.addMessage(MessageType.ERROR, message);
@@ -225,10 +310,7 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
     public void onGroupUnconfirmed(TeamAction action)
     {
         this.submitted = false;
-        if (this.confirmButton != null)
-        {
-            this.confirmButton.setEnabled(!this.selectionModel.isEmpty());
-        }
+        this.refreshConfirmState();
         this.addMessage(MessageType.INFO,
                 fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.save.unconfirmed"));
     }
@@ -272,7 +354,7 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
         this.confirmButton.setPosition(this.dialogLeft + (PANEL_W - totalW) / 2, btnY);
         cancelButton.setPosition(this.confirmButton.getX() + this.confirmButton.getWidth() + 4, btnY);
 
-        this.confirmButton.setEnabled(!this.selectionModel.isEmpty() && !this.submitted);
+        this.refreshConfirmState();
         this.addButton(this.confirmButton, (btn, mouseBtn) -> confirm());
         this.addButton(cancelButton, (btn, mouseBtn) -> dismiss());
     }
@@ -288,10 +370,7 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
         {
             this.selectionModel.toggle(row.id());
         }
-        if (this.confirmButton != null)
-        {
-            this.confirmButton.setEnabled(!this.selectionModel.isEmpty());
-        }
+        this.refreshConfirmState();
     }
 
     /** 关闭弹窗：用户取消/Esc/关屏都使本弹窗发起的待处理请求失效。 */
@@ -379,7 +458,7 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
     /** 确认按钮 / Enter：整组提交给 TeamManagementClient（协议 4 或旧包 FIFO）。 */
     private void confirm()
     {
-        if (this.selectionModel.isEmpty() || this.submitted)
+        if (!canSubmitNow())
         {
             return;
         }
@@ -394,7 +473,7 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
         if (error != null)
         {
             this.submitted = false;
-            this.confirmButton.setEnabled(!this.selectionModel.isEmpty());
+            this.refreshConfirmState();
             this.addMessage(MessageType.ERROR, error);
         }
     }
@@ -443,31 +522,54 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
         }
         else if (this.listWidget != null)
         {
-            this.listWidget.drawContents(drawContext, mouseX, mouseY, partialTicks);
-
-            // 底部选择信息行
-            String info;
-            if ("TRANSFER".equals(this.mode))
+            String filter = this.searchField != null ? this.searchField.getTextWrapper() : "";
+            boolean listEmpty = this.selectionModel.rows().isEmpty()
+                    || this.selectionModel.filtered(filter).isEmpty();
+            if (listEmpty)
             {
-                List<String> selected = this.selectionModel.selectedNames();
-                info = selected.isEmpty()
-                        ? StringUtils.translate("syncmaterial.gui.label.please_select_player")
-                        : StringUtils.translate("syncmaterial.gui.button.transfer_to", selected.get(0));
-            }
-            else if ("ADD_DEPUTY".equals(this.mode) || "REMOVE_DEPUTY".equals(this.mode))
-            {
-                info = StringUtils.translate("syncmaterial.gui.label.players_selected_count",
-                        this.selectionModel.selectedCount());
+                // 空玩家列表 / 搜索无匹配：明确显示空态，而不是只留一块空白。
+                String hint = StringUtils.translate(emptyStateKey(this.mode));
+                int hintWidth = StringUtils.getStringWidth(hint);
+                this.drawString(drawContext, hint,
+                        this.dialogLeft + Math.max(10, (PANEL_W - hintWidth) / 2),
+                        this.dialogTop + 68 + (LIST_H - 8) / 2, 0xFFAAAAAA);
             }
             else
             {
-                info = StringUtils.translate("syncmaterial.gui.label.players_and_materials_count",
-                        this.selectionModel.selectedCount(), this.materialList.getSelectedMaterialIds().size());
+                this.listWidget.drawContents(drawContext, mouseX, mouseY, partialTicks);
             }
-            this.drawString(drawContext, info, this.dialogLeft + 10, this.dialogTop + 68 + LIST_H + 6, 0xFFAAAAAA);
+
+            // 底部选择信息行：不能确认时显示禁用原因，空材料/空玩家均有明确提示。
+            this.drawString(drawContext, this.infoText(),
+                    this.dialogLeft + 10, this.dialogTop + 68 + LIST_H + 6, 0xFFAAAAAA);
         }
 
         this.drawButtons(drawContext, mouseX, mouseY, partialTicks);
+    }
+
+    /** 底部信息行：优先展示禁用原因；可提交时展示当前选择摘要。 */
+    private String infoText()
+    {
+        String reasonKey = disabledReasonKey(this.mode, this.selectionModel.selectedCount(),
+                selectedMaterialCount(), hasMaterialData());
+        if (reasonKey != null)
+        {
+            return StringUtils.translate(reasonKey);
+        }
+        if ("TRANSFER".equals(this.mode))
+        {
+            List<String> selected = this.selectionModel.selectedNames();
+            return selected.isEmpty()
+                    ? StringUtils.translate("syncmaterial.gui.label.please_select_player")
+                    : StringUtils.translate("syncmaterial.gui.button.transfer_to", selected.get(0));
+        }
+        if ("ADD_DEPUTY".equals(this.mode) || "REMOVE_DEPUTY".equals(this.mode))
+        {
+            return StringUtils.translate("syncmaterial.gui.label.players_selected_count",
+                    this.selectionModel.selectedCount());
+        }
+        return StringUtils.translate("syncmaterial.gui.label.players_and_materials_count",
+                this.selectionModel.selectedCount(), selectedMaterialCount());
     }
 
     @Override
@@ -563,11 +665,14 @@ public class GuiPlayerSelectDialog extends GuiDialogBase
             dismiss();
             return true;
         }
-        if (key == KeyCodes.KEY_ENTER && this.confirmButton != null && !this.submitted)
+        boolean searchFocused = this.searchField != null && this.searchField.isFocusedWrapper();
+        if (key == KeyCodes.KEY_ENTER && this.confirmButton != null
+                && confirmOnEnter(searchFocused, this.submitted, canSubmitNow()))
         {
             confirm();
             return true;
         }
+        // 搜索框聚焦时 Enter 仍交给上层文本框处理（仅刷新列表，不提交）。
         //? if >=26.2 {
         return super.onKeyTyped(event);
         //?} else {
