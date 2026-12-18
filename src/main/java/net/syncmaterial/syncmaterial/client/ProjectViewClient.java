@@ -504,7 +504,7 @@ public final class ProjectViewClient {
                      List<ProjectViewCommandC2SPacket.InventoryCount> inventory) {
         if (!controlsProject(projectId)) return -1;
         PendingOperation pending = new PendingOperation(project.scope, project.viewId,
-                project.generation, ProjectViewAction.JOIN, materialId, 0);
+                project.generation, ProjectViewAction.JOIN, materialId, 0, null);
         long requestId = send(project, ProjectViewAction.JOIN, 0, materialId, 0, null, null, inventory);
         if (requestId > 0) pendingOperations.put(requestId, pending);
         return requestId;
@@ -513,7 +513,7 @@ public final class ProjectViewClient {
     public long leave(String projectId, int materialId) {
         if (!controlsProject(projectId)) return -1;
         PendingOperation pending = new PendingOperation(project.scope, project.viewId,
-                project.generation, ProjectViewAction.LEAVE, materialId, 0);
+                project.generation, ProjectViewAction.LEAVE, materialId, 0, null);
         long requestId = send(project, ProjectViewAction.LEAVE, 0, materialId, 0, null, null, List.of());
         if (requestId > 0) pendingOperations.put(requestId, pending);
         return requestId;
@@ -522,7 +522,7 @@ public final class ProjectViewClient {
     public long rescan(String projectId, int areaId) {
         if (!controlsProject(projectId)) return -1;
         PendingOperation pending = new PendingOperation(project.scope, project.viewId,
-                project.generation, ProjectViewAction.RESCAN, 0, areaId);
+                project.generation, ProjectViewAction.RESCAN, 0, areaId, null);
         long requestId = send(project, ProjectViewAction.RESCAN, 0, 0, areaId,
                 null, null, List.of());
         if (requestId > 0) pendingOperations.put(requestId, pending);
@@ -534,7 +534,7 @@ public final class ProjectViewClient {
         ViewState view = viewForAreaConfig(scope);
         if (view == null || !protocol5.getAsBoolean()) return -1;
         PendingOperation pending = new PendingOperation(scope, view.viewId,
-                view.generation, ProjectViewAction.AREA_CONFIG, 0, areaId);
+                view.generation, ProjectViewAction.AREA_CONFIG, 0, areaId, areaAction);
         long requestId = send(view, ProjectViewAction.AREA_CONFIG, 0, 0, areaId,
                 areaAction, areaData, List.of());
         if (requestId > 0) pendingOperations.put(requestId, pending);
@@ -772,8 +772,21 @@ public final class ProjectViewClient {
             return false;
         }
         pendingOperations.remove(packet.requestId(), pending);
+        if (packet.result() == ProjectViewS2CPacket.Result.CONFIG && packet.success()
+                && pending.action == ProjectViewAction.AREA_CONFIG
+                && isListingAction(pending.areaAction)) {
+            // A successful LIST response only materializes authoritative data (the caller
+            // renders it from the store); it is not a user operation and must not trigger
+            // operation feedback such as "Operation applied".
+            return true;
+        }
         operationListener.accept(packet);
         return true;
+    }
+
+    private static boolean isListingAction(String action) {
+        return "LIST".equals(action) || "LIST_WAREHOUSE_REFS".equals(action)
+                || "LIST_WAREHOUSES".equals(action);
     }
 
     private boolean delete(ViewState target, ProjectViewS2CPacket packet) {
@@ -1257,16 +1270,20 @@ public final class ProjectViewClient {
         private final ProjectViewAction action;
         private final int materialId;
         private final int areaId;
+        /** Original AREA_CONFIG action; response actions are normalized to LIST*. */
+        private final String areaAction;
         private int ticksRemaining = OPERATION_TIMEOUT_TICKS;
 
         private PendingOperation(ProjectViewScope scope, long viewId, long generation,
-                                 ProjectViewAction action, int materialId, int areaId) {
+                                 ProjectViewAction action, int materialId, int areaId,
+                                 String areaAction) {
             this.scope = scope;
             this.viewId = viewId;
             this.generation = generation;
             this.action = action;
             this.materialId = materialId;
             this.areaId = areaId;
+            this.areaAction = areaAction;
         }
 
         private boolean matches(ProjectViewScope scope, long viewId, long generation) {

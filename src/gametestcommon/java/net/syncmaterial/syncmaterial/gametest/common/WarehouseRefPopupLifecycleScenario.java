@@ -198,8 +198,10 @@ public final class WarehouseRefPopupLifecycleScenario {
 
         Observation managerBaseline = ctx.computeOnClient(client -> observe());
         requireNoPending(managerBaseline, "仓库管理器打开前");
+        ParentScreen returnParent = ctx.computeOnClient(client -> new ParentScreen());
         GuiWarehouseManager manager = ctx.computeOnClient(client -> {
             GuiWarehouseManager opened = new GuiWarehouseManager();
+            opened.setParent(returnParent);
             GuiBase.openGui(opened);
             return opened;
         });
@@ -247,15 +249,22 @@ public final class WarehouseRefPopupLifecycleScenario {
             throw new AssertionError("关闭弹窗释放了其他界面持有的全局 lease");
         }
 
+        // ESC must return to the screen that opened the manager (in production the Litematica
+        // main menu) instead of dropping the player into the world.
+        ctx.getInput().pressKey(256);
+        if (!waitFor(ctx, () -> ctx.computeOnClient(client ->
+                ClientScreenAccess.currentScreen(client) == returnParent
+                        && ProjectViewClient.current().flatMap(ProjectViewClient::globalStore).isEmpty()))) {
+            throw new AssertionError("仓库管理器关闭后未返回父界面或全局 lease 未释放");
+        }
         ctx.runOnClient(client -> {
-            if (ClientScreenAccess.currentScreen(client) == manager) {
-                manager.closeGui(false);
+            if (ClientScreenAccess.currentScreen(client) == returnParent) {
+                returnParent.closeToWorld();
             }
         });
         if (!waitFor(ctx, () -> ctx.computeOnClient(client ->
-                ClientScreenAccess.currentScreen(client) == null
-                        && ProjectViewClient.current().flatMap(ProjectViewClient::globalStore).isEmpty()))) {
-            throw new AssertionError("仓库管理器关闭后全局 lease 未释放");
+                ClientScreenAccess.currentScreen(client) == null))) {
+            throw new AssertionError("关闭仓库管理器父界面失败");
         }
         DemoStepLogger.mark("demo-complete");
     }
@@ -463,6 +472,17 @@ public final class WarehouseRefPopupLifecycleScenario {
             if (Boolean.TRUE.equals(condition.get())) return true;
         }
         return false;
+    }
+
+    /** Minimal parent screen proving manager ESC/close restores the opener instead of world. */
+    private static final class ParentScreen extends GuiBase {
+        private ParentScreen() {
+            this.title = "parent";
+        }
+
+        private void closeToWorld() {
+            this.closeGui(true);
+        }
     }
 
     private record Observation(long counter, Set<Long> opens, Set<Long> lists) {

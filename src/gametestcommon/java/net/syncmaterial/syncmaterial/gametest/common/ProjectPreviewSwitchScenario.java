@@ -98,15 +98,23 @@ public final class ProjectPreviewSwitchScenario {
                 waitInventory(context, backend, server, projectA, materialA, 5);
                 waitAvailable(context, activeA, materialA, 5, "预览期间 A 新背包贡献");
 
-                context.runOnClient(client -> ClientSessionManager.current().orElseThrow()
-                        .projectCoordinator().closePreview());
-                require(context, () -> context.computeOnClient(client ->
-                        ClientSessionManager.current().orElseThrow().projectCoordinator()
-                                .previewMaterialList() == null
-                                && SyncMaterialClient.getActiveMaterialList() == activeA),
-                        "关闭预览后活动模型发生变化");
-                context.runOnClient(client -> requireTrue(
-                        SyncMaterialClient.requestMaterialList(projectA), "回点 A 材料清单失败"));
+                // Real user close path: the material page close button/ESC calls closeGui(true).
+                context.runOnClient(client -> {
+                    var coordinator = ClientSessionManager.current().orElseThrow().projectCoordinator();
+                    requireTrue(coordinator.previewScreen() != null, "预览界面未打开");
+                    coordinator.previewScreen().closeGui(true);
+                });
+                require(context, () -> context.computeOnClient(client -> {
+                    var coordinator = ClientSessionManager.current().orElseThrow().projectCoordinator();
+                    GuiMaterialList screen = coordinator.materialScreen();
+                    return coordinator.previewMaterialList() == null
+                            && coordinator.previewScreen() == null
+                            && SyncMaterialClient.getActiveMaterialList() == activeA
+                            && screen != null
+                            && !screen.isPreviewMode()
+                            && screen.getMaterialList() == activeA
+                            && ClientScreenAccess.currentScreen(client) == screen;
+                }), "关闭预览未返回活动材料页，或活动模型/界面被替换");
                 waitActiveConfiguration(context, projectA);
                 waitForAreaInterest(context, backend, server, projectA);
                 server.runCommand("give @a minecraft:dirt 1");

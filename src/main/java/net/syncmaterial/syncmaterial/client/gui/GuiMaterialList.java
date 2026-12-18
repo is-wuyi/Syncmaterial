@@ -1288,7 +1288,11 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     public void closeGui(boolean showParent) {
         var coordinator = net.syncmaterial.syncmaterial.client.SyncMaterialClient.projectCoordinator();
         if (coordinator != null && coordinator.previewScreen() == this) {
-            coordinator.closePreview();
+            // The coordinator owns the preview screen replacement: a user close returns to
+            // the surviving active material page (or clears the screen), so do not fall
+            // through to MaLiLib's parent handling and overwrite that transition.
+            coordinator.closePreview(showParent);
+            return;
         } else if (coordinator != null && coordinator.materialScreen() == this) {
             coordinator.closeMaterialScreen(this);
         } else {

@@ -35,7 +35,10 @@ public abstract class MixinLitematicaMainMenu extends GuiBase {
         String warehouseLabel = fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.title.warehouse_manager");
         ButtonGeneric warehouseBtn = new ButtonGeneric(x, y, buttonWidth, 20, warehouseLabel);
         addButton(warehouseBtn, (ButtonBase b, int mb) -> {
-            ClientScreenAccess.showScreen(mc, new GuiWarehouseManager());
+            GuiWarehouseManager warehouse = new GuiWarehouseManager();
+            // Return to the Litematica main menu on ESC/back, matching SyncMaterial settings.
+            warehouse.setParent((GuiMainMenu) (Object) this);
+            ClientScreenAccess.showScreen(mc, warehouse);
         });
     }
 

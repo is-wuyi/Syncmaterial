@@ -35,6 +35,7 @@ import org.mockito.MockedStatic;
 class ClientProjectCoordinatorTest {
     private final List<CustomPacketPayload> sent = new ArrayList<>();
     private MockedStatic<Minecraft> minecraft;
+    private Minecraft minecraftClient;
     private MockedStatic<fi.dy.masa.malilib.util.InfoUtils> info;
     private MockedConstruction<GuiMaterialList> screens;
     private ClientConnectionSession session;
@@ -50,7 +51,8 @@ class ClientProjectCoordinatorTest {
     @BeforeEach
     void setUp() {
         this.minecraft = mockStatic(Minecraft.class);
-        this.minecraft.when(Minecraft::getInstance).thenReturn(mock(Minecraft.class));
+        this.minecraftClient = mock(Minecraft.class);
+        this.minecraft.when(Minecraft::getInstance).thenReturn(this.minecraftClient);
         this.info = mockStatic(fi.dy.masa.malilib.util.InfoUtils.class);
         this.screens = mockConstruction(GuiMaterialList.class, (mock, context) -> {
             SyncMaterialList projection = (SyncMaterialList) context.arguments().getFirst();
@@ -285,6 +287,44 @@ class ClientProjectCoordinatorTest {
         this.session.projectView().onPacket(this.session.connection(), this.session.token(),
                 net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(), open.requestId(),
                         open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+    }
+
+    /** Delivers one complete authoritative progress snapshot so the model counts as loaded. */
+    private void deliverProgress(String projectId, String name, long sequence) {
+        var player = mock(net.minecraft.client.player.LocalPlayer.class);
+        when(player.getUUID()).thenReturn(java.util.UUID.randomUUID());
+        when(player.getName()).thenReturn(net.minecraft.network.chat.Component.literal("Viewer"));
+        when(player.getInventory()).thenReturn(mock(net.minecraft.world.entity.player.Inventory.class));
+        this.minecraftClient.player = player;
+        var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project(projectId);
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().equals(scope))
+                .reduce((first, second) -> second).orElseThrow();
+        var snapshot = new net.syncmaterial.syncmaterial.core.ProjectProgressSnapshot(
+                projectId, name, 1, 1, sequence, true, true, false, List.of(), List.of());
+        var snapshotId = java.util.UUID.randomUUID();
+        for (var fragment : net.syncmaterial.syncmaterial.network.ProjectProgressFragmenter.encode(snapshot)) {
+            this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                    net.syncmaterial.syncmaterial.network.ProjectViewPackets.progress(
+                            scope, open.viewId(), open.generation(), snapshot, snapshotId, fragment));
+        }
+    }
+
+    private static String activeProjectDeletedMessage(String title) {
+        return fi.dy.masa.malilib.util.StringUtils.translate(
+                "syncmaterial.gui.label.current_project", title) + " — "
+                + fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.error.warehouse_missing");
+    }
+
+    private static String previewUnavailableMessage() {
+        return fi.dy.masa.malilib.util.StringUtils.translate(
+                "syncmaterial.gui.result.preview_failed",
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.project_missing"));
     }
 
     @Test
@@ -641,6 +681,7 @@ class ClientProjectCoordinatorTest {
         assertEquals("other", this.coordinator.previewMaterialList().getSchematicId());
         org.junit.jupiter.api.Assertions.assertTrue(this.coordinator.previewScreen().isPreviewMode());
 
+        this.sent.clear();
         this.coordinator.closePreview();
 
         assertSame(active, this.coordinator.materialList());
@@ -653,12 +694,17 @@ class ClientProjectCoordinatorTest {
                 .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
                 .noneMatch(packet -> packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.CLOSE
                         && packet.scope().projectId().equals("project")));
-
-        this.coordinator.requestMaterialList("project");
-        assertNotNull(this.coordinator.materialScreen());
+        assertNotNull(this.coordinator.materialScreen(),
+                "关闭预览必须返回仍存活的活动材料页，而不是掉回世界");
+        assertFalse(this.coordinator.materialScreen().isPreviewMode());
+        assertSame(active, this.coordinator.materialScreen().getMaterialList());
         assertTrue((this.session.projectView().desiredMask()
                 & net.syncmaterial.syncmaterial.core.InterestKind.AREA_CONFIG.bit()) != 0,
-                "回点活动项目必须恢复区域配置兴趣");
+                "返回活动材料页必须恢复区域配置兴趣");
+        assertTrue(this.sent.stream().noneMatch(packet ->
+                packet instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket command
+                        && command.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN),
+                "返回活动材料页不得重新 OPEN 项目视图");
     }
 
     @Test
@@ -803,6 +849,9 @@ class ClientProjectCoordinatorTest {
         assertTrue(this.sent.stream().anyMatch(packet ->
                 packet instanceof net.syncmaterial.syncmaterial.network.WarehouseContainerRequestC2SPacket request
                         && request.schematicId().equals("project") && !request.subscribe()));
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                activeProjectDeletedMessage("Project")));
     }
 
     @Test
@@ -829,15 +878,21 @@ class ClientProjectCoordinatorTest {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
         acceptOnlyOpen("project");
+        deliverProgress("project", "Project", 1);
         this.coordinator.requestMaterialList("other");
         acceptOnlyOpen("other");
+        deliverProgress("other", "Other", 2);
         SyncMaterialList preview = this.coordinator.previewMaterialList();
 
         this.coordinator.deleted("project");
 
         assertNull(this.coordinator.materialList());
         assertSame(preview, this.coordinator.previewMaterialList());
+        assertTrue(preview.hasProjectProgress(), "活动项目删除不得清空预览的内容");
         assertTrue(this.session.projectView().previewStore().isPresent());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                activeProjectDeletedMessage("Project")));
     }
 
     @Test
@@ -845,11 +900,13 @@ class ClientProjectCoordinatorTest {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
         acceptOnlyOpen("project");
+        deliverProgress("project", "Project", 1);
         SyncMaterialList active = this.coordinator.materialList();
         var activeScope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project("project");
         var activeToken = this.session.projectView().viewToken(activeScope);
         this.coordinator.requestMaterialList("other");
         acceptOnlyOpen("other");
+        deliverProgress("other", "Other", 2);
         assertNotNull(this.coordinator.previewMaterialList());
         var previewOpen = this.sent.stream()
                 .filter(packet -> packet
@@ -882,7 +939,7 @@ class ClientProjectCoordinatorTest {
         this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
                 fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
                 fi.dy.masa.malilib.util.StringUtils.translate(
-                        "syncmaterial.gui.result.preview_deleted_returned", "other")));
+                        "syncmaterial.gui.result.preview_deleted_returned", "Other")));
         assertTrue(this.sent.stream()
                 .filter(packet -> packet
                         instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
@@ -905,9 +962,11 @@ class ClientProjectCoordinatorTest {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
         acceptOnlyOpen("project");
+        deliverProgress("project", "Project", 1);
         SyncMaterialList active = this.coordinator.materialList();
         this.coordinator.requestMaterialList("other");
         acceptOnlyOpen("other");
+        deliverProgress("other", "Other", 2);
         assertNotNull(this.coordinator.previewMaterialList());
 
         this.coordinator.deleted("other");
@@ -921,11 +980,11 @@ class ClientProjectCoordinatorTest {
         this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
                 fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
                 fi.dy.masa.malilib.util.StringUtils.translate(
-                        "syncmaterial.gui.result.preview_deleted_returned", "other")));
+                        "syncmaterial.gui.result.preview_deleted_returned", "Other")));
     }
 
     @Test
-    void deletingPreviewBeforeItsOpenAckStillExplainsAndReturnsToActiveMaterialPage() {
+    void deletingPreviewBeforeItsOpenAckReportsUnavailableAndReturnsToActiveMaterialPage() {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
         acceptOnlyOpen("project");
@@ -951,9 +1010,8 @@ class ClientProjectCoordinatorTest {
         assertSame(active, this.coordinator.materialList());
         assertEquals(active.getSchematicId(), this.coordinator.materialScreen().getMaterialList().getSchematicId());
         this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
-                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
-                fi.dy.masa.malilib.util.StringUtils.translate(
-                        "syncmaterial.gui.result.preview_deleted_returned", "other")));
+                fi.dy.masa.malilib.gui.Message.MessageType.ERROR,
+                previewUnavailableMessage()));
     }
 
     @Test
@@ -966,11 +1024,16 @@ class ClientProjectCoordinatorTest {
         acceptOnlyOpen("other");
         this.coordinator.closePreview();
         assertNull(this.coordinator.previewMaterialList());
+        GuiMaterialList restored = this.coordinator.materialScreen();
+        assertNotNull(restored, "关闭预览已返回活动材料页");
+        int constructed = this.screens.constructed().size();
 
         this.coordinator.deleted("other");
 
         assertSame(active, this.coordinator.materialList());
-        assertNull(this.coordinator.materialScreen(), "已关闭的预览不得因迟到删除通知重开界面");
+        assertSame(restored, this.coordinator.materialScreen(),
+                "已关闭预览的迟到删除通知不得重开或替换活动材料页");
+        assertEquals(constructed, this.screens.constructed().size());
         this.info.verifyNoInteractions();
     }
 
@@ -979,8 +1042,10 @@ class ClientProjectCoordinatorTest {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
         acceptOnlyOpen("project");
+        deliverProgress("project", "Project", 1);
         this.coordinator.requestMaterialList("other");
         acceptOnlyOpen("other");
+        deliverProgress("other", "Other", 2);
         var previewOpen = this.sent.stream()
                 .filter(packet -> packet
                         instanceof net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket)
@@ -992,6 +1057,9 @@ class ClientProjectCoordinatorTest {
         this.coordinator.deleted("project");
         assertNull(this.coordinator.materialList());
         assertNotNull(this.coordinator.previewMaterialList(), "活动项目删除后仍保留预览候选");
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                activeProjectDeletedMessage("Project")));
 
         this.session.projectView().onPacket(this.session.connection(), this.session.token(),
                 net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(
@@ -1003,7 +1071,138 @@ class ClientProjectCoordinatorTest {
         this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
                 fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
                 fi.dy.masa.malilib.util.StringUtils.translate(
-                        "syncmaterial.gui.result.preview_deleted", "other")));
+                        "syncmaterial.gui.result.preview_deleted", "Other")));
+    }
+
+    @Test
+    void missingProjectOpenReportsMissingInsteadOfDeletion() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("missing");
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("missing"))
+                .reduce((first, second) -> second).orElseThrow();
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.opened(open.scope(),
+                        open.requestId(), open.viewId(), open.generation(), java.util.UUID.randomUUID()));
+        assertNotNull(this.coordinator.materialList());
+        assertNotNull(this.coordinator.materialScreen());
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(open.scope(),
+                        open.viewId(), open.generation()));
+
+        assertNull(this.coordinator.materialList());
+        assertNull(this.coordinator.materialScreen());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.ERROR,
+                fi.dy.masa.malilib.util.StringUtils.translate(
+                        "syncmaterial.gui.result.project_missing")));
+        this.info.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void missingPreviewDeletionReportsUnavailableInsteadOfDeletedAndReturnsToActivePage() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        deliverProgress("project", "Project", 1);
+        SyncMaterialList active = this.coordinator.materialList();
+        this.coordinator.requestMaterialList("other");
+        acceptOnlyOpen("other");
+        var previewOpen = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("other"))
+                .reduce((first, second) -> second).orElseThrow();
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(previewOpen.scope(),
+                        previewOpen.viewId(), previewOpen.generation()));
+
+        assertNull(this.coordinator.previewMaterialList());
+        assertNull(this.coordinator.previewScreen());
+        assertSame(active, this.coordinator.materialList());
+        assertNotNull(this.coordinator.materialScreen());
+        assertFalse(this.coordinator.materialScreen().isPreviewMode());
+        assertSame(active, this.coordinator.materialScreen().getMaterialList());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.ERROR,
+                previewUnavailableMessage()));
+        this.info.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void deletingLoadedActiveProjectClosesMaterialPageAndWarns() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        deliverProgress("project", "Project", 1);
+        var open = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action()
+                        == net.syncmaterial.syncmaterial.core.ProjectViewAction.OPEN
+                        && packet.scope().projectId().equals("project"))
+                .reduce((first, second) -> second).orElseThrow();
+        assertNotNull(this.coordinator.materialScreen());
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.deleted(open.scope(),
+                        open.viewId(), open.generation()));
+
+        assertNull(this.coordinator.materialList());
+        assertNull(this.coordinator.materialScreen());
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.WARNING,
+                activeProjectDeletedMessage("Project")));
+        this.info.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void rescanThroughVisibleMaterialPageShowsOneMessage() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        GuiMaterialList screen = this.coordinator.materialScreen();
+        long rescan = this.session.projectView().rescan("project", 0);
+        var command = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.RESCAN)
+                .reduce((first, second) -> second).orElseThrow();
+        assertEquals(rescan, command.requestId());
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.operation(command.scope(),
+                        command.requestId(), command.viewId(), command.generation(),
+                        net.syncmaterial.syncmaterial.core.ProjectViewAction.RESCAN, true, true, "区域扫描完成"));
+
+        verify(screen).onRescanResponse(true, "区域扫描完成");
+        this.info.verifyNoInteractions();
+    }
+
+    @Test
+    void rescanWithoutVisibleMaterialPageShowsSingleActionbarMessage() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        this.coordinator.closeMaterialScreen(this.coordinator.materialScreen());
+        this.session.projectView().rescan("project", 0);
+        var command = this.sent.stream()
+                .map(net.syncmaterial.syncmaterial.network.ProjectViewCommandC2SPacket.class::cast)
+                .filter(packet -> packet.action() == net.syncmaterial.syncmaterial.core.ProjectViewAction.RESCAN)
+                .reduce((first, second) -> second).orElseThrow();
+
+        this.session.projectView().onPacket(this.session.connection(), this.session.token(),
+                net.syncmaterial.syncmaterial.network.ProjectViewPackets.operation(command.scope(),
+                        command.requestId(), command.viewId(), command.generation(),
+                        net.syncmaterial.syncmaterial.core.ProjectViewAction.RESCAN, true, true, "区域扫描完成"));
+
+        this.info.verify(() -> fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
+                fi.dy.masa.malilib.gui.Message.MessageType.SUCCESS, "区域扫描完成"));
+        this.info.verifyNoMoreInteractions();
     }
 
     @Test

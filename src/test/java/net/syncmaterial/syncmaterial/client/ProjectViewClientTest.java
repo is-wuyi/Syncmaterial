@@ -554,12 +554,35 @@ class ProjectViewClientTest {
         client.onPacket(connection, 1, ProjectViewPackets.configuration(PROJECT, request,
                 open.viewId(), open.generation(), 4, ProjectViewAction.AREA_CONFIG, true, "", config));
 
-        assertEquals(1, operations.get());
+        assertEquals(0, operations.get(),
+                "成功 LIST 只更新权威快照，不应触发操作回执（如\"操作已生效\"）");
         assertTrue(client.projectStore().orElseThrow().configuration("LIST").isPresent());
         client.onPacket(connection, 1, ProjectViewPackets.configuration(PROJECT, 0,
                 open.viewId(), open.generation(), 3, ProjectViewAction.NONE, true, "", config));
         assertEquals(4, client.projectStore().orElseThrow().configurationSequence("LIST"));
-        assertEquals(1, operations.get());
+        assertEquals(0, operations.get());
+    }
+
+    @Test
+    void writeAckStillNotifiesOperationListenerWhileListDoesNot() {
+        client.openProject("project", ProjectInterestLeases.BASE_MASK);
+        ProjectViewCommandC2SPacket open = lastCommand();
+        AtomicInteger operations = new AtomicInteger();
+        client.setOperationListener(packet -> operations.incrementAndGet());
+
+        long list = client.areaConfig(PROJECT, 0, "LIST_WAREHOUSE_REFS", Optional.empty());
+        client.onPacket(connection, 1, ProjectViewPackets.configuration(PROJECT, list,
+                open.viewId(), open.generation(), 5, ProjectViewAction.AREA_CONFIG, true, "",
+                new ProjectViewS2CPacket.AreaConfigData("LIST_WAREHOUSE_REFS", List.of())));
+        assertEquals(0, operations.get(), "LIST 成功不弹操作回执");
+
+        var data = new net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket.AreaData(
+                "Area", 0, 64, 0, 2, 66, 2, Optional.empty());
+        long update = client.areaConfig(PROJECT, 7, "UPDATE", Optional.of(data));
+        client.onPacket(connection, 1, ProjectViewPackets.configuration(PROJECT, update,
+                open.viewId(), open.generation(), 6, ProjectViewAction.AREA_CONFIG, true, "",
+                new ProjectViewS2CPacket.AreaConfigData("LIST", List.of())));
+        assertEquals(1, operations.get(), "写入成功仍保留操作回执");
     }
 
     @Test

@@ -87,6 +87,7 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
         super.initGui();
         ensureWarehouseListRead(false);
         addTopButtons();
+        addBottomButtons();
         // 被子界面遮挡期间错过的后台配置更新，在恢复时从最新权威 store 补齐，
         // 不依赖"收到配置时 currentScreen 恰好是本界面"
         applyLatestGlobalStoreConfiguration();
@@ -174,6 +175,15 @@ public class GuiWarehouseManager extends GuiListBase<WarehouseEntry, WidgetWareh
             gui.setParent(this);
             GuiBase.openGui(gui);
         });
+    }
+
+    /** Bottom-left back button: closes to the parent (Litematica main menu) like ESC. */
+    private void addBottomButtons()
+    {
+        String label = StringUtils.translate("gui.back");
+        int width = StringUtils.getStringWidth(label) + 10;
+        ButtonGeneric back = new ButtonGeneric(10, this.getScreenHeight() - 26, width, 20, label);
+        this.addButton(back, (btn, mouseButton) -> this.closeGui(true));
     }
 
     public void requestRefresh()
