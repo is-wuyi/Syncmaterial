@@ -88,6 +88,8 @@ public class SyncMaterialList extends MaterialListBase {
     private volatile boolean authoritativeKnown;
     private final Map<Integer, AreaCounts> authoritativeCounts = new HashMap<>();
     private List<CollaborationStatusS2CPacket.AreaFreshnessInfo> authoritativeFreshness = List.of();
+    /** Project staging-area configuration; default true until an authoritative LIST arrives. */
+    private volatile boolean hasStagingAreas = true;
 
     public SyncMaterialList(String schematicId, String title) {
         this.schematicId = schematicId;
@@ -336,6 +338,15 @@ public class SyncMaterialList extends MaterialListBase {
 
     public List<CollaborationStatusS2CPacket.AreaFreshnessInfo> getAreaFreshness() {
         return this.authoritativeFreshness;
+    }
+
+    @Override
+    public boolean hasStagingAreas() {
+        return this.hasStagingAreas;
+    }
+
+    public void setHasStagingAreas(boolean hasStagingAreas) {
+        this.hasStagingAreas = hasStagingAreas;
     }
 
     /**

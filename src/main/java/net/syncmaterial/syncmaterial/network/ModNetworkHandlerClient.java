@@ -205,6 +205,10 @@ public class ModNetworkHandlerClient {
     static void routeStagingAreaResponse(StagingAreaConfigResponseS2CPacket payload) {
         String action = payload.action() == null ? "" : payload.action();
         if (!payload.success()) {
+            if ("ADD_WAREHOUSE".equals(action)
+                    && currentScreen() instanceof net.syncmaterial.syncmaterial.client.gui.GuiWarehouseRefPopup popup) {
+                popup.onWarehouseCreateFailed();
+            }
             fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
                     fi.dy.masa.malilib.gui.Message.MessageType.ERROR, payload.message());
             return;

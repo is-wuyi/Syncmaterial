@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerCon
 import net.syncmaterial.syncmaterial.compat.McCompat;
 import net.syncmaterial.syncmaterial.core.AreaBounds;
 import net.syncmaterial.syncmaterial.core.AreaCatalog;
+import net.syncmaterial.syncmaterial.core.AreaDefinition;
 import net.syncmaterial.syncmaterial.core.AreaKind;
 import net.syncmaterial.syncmaterial.core.AreaSpec;
 import net.syncmaterial.syncmaterial.core.MaterialCount;
@@ -65,6 +66,29 @@ public final class FoundationWarehouseRefPopupClientGameTest implements FabricCl
                 AreaCatalog catalog = runtime.store().areaCatalog().join();
                 return catalog.areas().stream().anyMatch(area -> area.id() == warehouseId
                         && area.kind() == AreaKind.WAREHOUSE && area.projectId() == null);
+            });
+        }
+
+        @Override
+        public int findWarehouseId(TestDedicatedServerContext server, String name) {
+            return server.computeOnServer(instance -> {
+                ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
+                if (runtime == null) return -1;
+                return runtime.store().areaCatalog().join().areas().stream()
+                        .filter(area -> area.kind() == AreaKind.WAREHOUSE
+                                && area.projectId() == null && name.equals(area.name()))
+                        .mapToInt(AreaDefinition::id).findFirst().orElse(-1);
+            });
+        }
+
+        @Override
+        public void cleanupWarehouse(TestDedicatedServerContext server, int warehouseId) {
+            server.computeOnServer(instance -> {
+                ServerRuntime runtime = ServerRuntimeRegistry.get(instance);
+                if (runtime != null && warehouseId > 0) {
+                    runtime.store().removeArea(null, AreaKind.WAREHOUSE, warehouseId).join();
+                }
+                return null;
             });
         }
 

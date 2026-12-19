@@ -250,6 +250,28 @@ class ClientProjectCoordinatorTest {
     }
 
     @Test
+    void projectStagingConfigurationControlsNoStagingFlag() {
+        this.session.handshake().response(5, "server", true);
+        this.coordinator.requestMaterialList("project");
+        acceptOnlyOpen("project");
+        SyncMaterialList model = this.coordinator.materialList();
+        assertTrue(model.hasStagingAreas(), "配置到达前按已配置处理，避免误报未配置");
+
+        pushProjectConfigurationAreas("project", 1, "LIST", List.of());
+        assertFalse(model.hasStagingAreas(), "空备货区列表应关闭已配置标记");
+
+        var warehouse = new net.syncmaterial.syncmaterial.core.AreaDefinition(9, null,
+                net.syncmaterial.syncmaterial.core.AreaKind.WAREHOUSE, "wh",
+                "minecraft:overworld", new net.syncmaterial.syncmaterial.core.AreaBounds(
+                        0, 64, 0, 2, 66, 2), 1, 0);
+        pushProjectConfigurationAreas("project", 2, "LIST", List.of(warehouse));
+        assertFalse(model.hasStagingAreas(), "全局仓库不是项目备货区");
+
+        pushAreaConfiguration("project", 3);
+        assertTrue(model.hasStagingAreas(), "新的备货区配置应恢复已配置标记");
+    }
+
+    @Test
     void failedCandidateKeepsTheAcceptedProjectAndItsModel() {
         this.session.handshake().response(5, "server", true);
         this.coordinator.requestMaterialList("project");
@@ -599,18 +621,23 @@ class ClientProjectCoordinatorTest {
     }
 
     private void pushProjectConfiguration(String projectId, long sequence, String configurationAction) {
-        var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project(projectId);
-        var token = this.session.projectView().viewToken(scope);
         var area = new net.syncmaterial.syncmaterial.core.AreaDefinition(1, projectId,
                 net.syncmaterial.syncmaterial.core.AreaKind.STAGING_AREA, "area",
                 "minecraft:overworld", new net.syncmaterial.syncmaterial.core.AreaBounds(
                         0, 64, 0, 2, 66, 2), sequence, 0);
+        pushProjectConfigurationAreas(projectId, sequence, configurationAction, List.of(area));
+    }
+
+    private void pushProjectConfigurationAreas(String projectId, long sequence,
+            String configurationAction, List<net.syncmaterial.syncmaterial.core.AreaDefinition> areas) {
+        var scope = net.syncmaterial.syncmaterial.core.ProjectViewScope.project(projectId);
+        var token = this.session.projectView().viewToken(scope);
         this.session.projectView().onPacket(this.session.connection(), this.session.token(),
                 net.syncmaterial.syncmaterial.network.ProjectViewPackets.configuration(scope, 0,
                         token.viewId(), token.generation(), sequence,
                         net.syncmaterial.syncmaterial.core.ProjectViewAction.AREA_CONFIG, true, "",
                         new net.syncmaterial.syncmaterial.network.ProjectViewS2CPacket.AreaConfigData(
-                                configurationAction, List.of(area))));
+                                configurationAction, areas)));
     }
 
     @Test

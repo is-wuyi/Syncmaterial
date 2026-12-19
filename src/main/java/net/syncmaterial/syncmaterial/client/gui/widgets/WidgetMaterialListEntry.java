@@ -492,7 +492,7 @@ public class WidgetMaterialListEntry extends WidgetListEntrySortable<MaterialLis
     /*private void renderSourceBar(GuiGraphics drawContext) {
     *///?}
         var view = this.entry.progressView(this.materialList);
-        var status = MaterialRowStatus.of(view);
+        var status = MaterialRowStatus.of(view, this.materialList.hasStagingAreas());
         var bar = this.layout.sourceBar();
         int textY = this.y + 18;
         String summary = MaterialListLayout.clipText(StringUtils.translate(status.translationKey()),

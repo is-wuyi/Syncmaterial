@@ -16,6 +16,8 @@ import fi.dy.masa.malilib.render.GuiContext;
 
 import net.syncmaterial.syncmaterial.client.gui.GuiWarehouseManager;
 import net.syncmaterial.syncmaterial.client.gui.WarehouseEntry;
+import net.syncmaterial.syncmaterial.client.gui.AreaStatusTags;
+import net.syncmaterial.syncmaterial.client.gui.MaterialListLayout;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.button.ButtonGeneric;
 import fi.dy.masa.malilib.gui.button.IButtonActionListener;
@@ -32,6 +34,7 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
     private final WarehouseEntry entryData;
     private final boolean isOdd;
     private final int buttonsStartX;
+    private final List<AreaStatusTags.Hit> tagHits = new java.util.ArrayList<>();
     private final net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker saveTracker =
             new net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker();
 
@@ -61,8 +64,14 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
         String label = type == ButtonListener.ButtonType.TOGGLE_RENDER
                 ? renderToggleLabel(this.entryData.warehouseId())
                 : type.getDisplayName();
-        return this.addButton(new ButtonGeneric(x, y, -1, true, label),
-                new ButtonListener(type, this)).getX() - 1;
+        ButtonGeneric button = new ButtonGeneric(x, y, -1, true, label);
+        if (type == ButtonListener.ButtonType.TOGGLE_RENDER
+                && !net.syncmaterial.syncmaterial.client.config.Configs.Generic.WAREHOUSE_RENDER_ENABLED.getBooleanValue()) {
+            button.setEnabled(false);
+            button.setHoverStrings(fi.dy.masa.malilib.util.StringUtils.translate(
+                    "syncmaterial.gui.hint.global_switch_off"));
+        }
+        return this.addButton(button, new ButtonListener(type, this)).getX() - 1;
     }
 
     /**
@@ -70,6 +79,12 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
      */
     private static String renderToggleLabel(int warehouseId)
     {
+        if (!net.syncmaterial.syncmaterial.client.config.Configs.Generic.WAREHOUSE_RENDER_ENABLED.getBooleanValue()) {
+            return fi.dy.masa.malilib.util.StringUtils.translate(
+                    "syncmaterial.gui.button.warehouse_wireframe",
+                    fi.dy.masa.malilib.util.StringUtils.translate(
+                            "syncmaterial.gui.label.global_switch_off"));
+        }
         boolean hidden = net.syncmaterial.syncmaterial.client.config.Configs.isWarehouseHidden(
                 net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer.getServerKey(), warehouseId);
         return fi.dy.masa.malilib.util.StringUtils.translate(
@@ -117,26 +132,42 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
             RenderUtils.drawOutline(drawContext, this.x, this.y, this.width, this.height, 0xFFE0E0E0);
         }
 
-        // 显示仓库名称 + 坐标 + 所属维度
+        // 显示仓库名称 + 坐标，右侧保留彩色维度/新鲜度标签
+        this.tagHits.clear();
+        int right = this.buttonsStartX - 6;
+        int tagY = this.y + (this.height - AreaStatusTags.tagHeight()) / 2;
+        String world = this.entryData.world();
+        String status = AreaStatusTags.warningStatusForArea(this.entryData.warehouseId(), null);
+        String statusLabel = AreaStatusTags.statusLabel(status);
+        String dimensionLabel = world != null && !world.isEmpty()
+                ? AreaStatusTags.dimensionLabel(world) : null;
+        int tagsWidth = 0;
+        if (dimensionLabel != null) tagsWidth += AreaStatusTags.tagWidth(dimensionLabel);
+        if (statusLabel != null) {
+            if (tagsWidth > 0) tagsWidth += AreaStatusTags.tagGap();
+            tagsWidth += AreaStatusTags.tagWidth(statusLabel);
+        }
+        int tagX = Math.max(this.x + 2, right - tagsWidth);
+
         String display = String.format("%s  [%d,%d,%d]~[%d,%d,%d]",
                 this.entryData.name(),
                 this.entryData.x1(), this.entryData.y1(), this.entryData.z1(),
                 this.entryData.x2(), this.entryData.y2(), this.entryData.z2());
-        this.drawString(drawContext, this.x + 2, this.y + 7, 0xFFFFFFFF, display);
+        String clipped = MaterialListLayout.clipText(display, Math.max(0, tagX - this.x - 6),
+                fi.dy.masa.malilib.util.StringUtils::getStringWidth).text();
+        this.drawString(drawContext, this.x + 2, this.y + 7, 0xFFFFFFFF, clipped);
 
-        String world = this.entryData.world();
-        if (world != null && !world.isEmpty())
-        {
-            // 与玩家当前维度不一致时标黄，提示线框和扫描都不会在此维度生效
-            var clientPlayer = net.minecraft.client.Minecraft.getInstance().player;
-            String currentWorld = clientPlayer != null
-                    ? net.syncmaterial.syncmaterial.compat.McCompat.dimensionId(clientPlayer.level())
-                    : null;
-            int color = world.equals(currentWorld) ? 0xFF888888 : 0xFFFFAA00;
-            String tag = "  @" + WidgetStagingAreaEntry.shortWorldName(world);
-            this.drawString(drawContext,
-                    this.x + 2 + fi.dy.masa.malilib.util.StringUtils.getStringWidth(display),
-                    this.y + 7, color, tag);
+        String currentWorld = AreaStatusTags.currentDimension();
+        if (dimensionLabel != null) {
+            int width = AreaStatusTags.tagWidth(dimensionLabel);
+            this.tagHits.add(AreaStatusTags.drawTag(drawContext, tagX, tagY, dimensionLabel,
+                    AreaStatusTags.dimensionColor(world, currentWorld),
+                    AreaStatusTags.dimensionTooltipKey(world, currentWorld)));
+            tagX += width + AreaStatusTags.tagGap();
+        }
+        if (statusLabel != null) {
+            this.tagHits.add(AreaStatusTags.drawTag(drawContext, tagX, tagY, statusLabel,
+                    AreaStatusTags.statusColor(status), AreaStatusTags.statusTooltipKey(status)));
         }
 
         super.render(drawContext, mouseX, mouseY, selected);
@@ -149,6 +180,7 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
     /*public void postRenderHovered(GuiGraphics drawContext, int mouseX, int mouseY, boolean selected)
     *///?}
     {
+        if (AreaStatusTags.drawHitTooltip(drawContext, mouseX, mouseY, this.tagHits)) return;
         List<String> text = new java.util.ArrayList<>();
 
         text.add(String.format("§l%s", this.entryData.name()));
@@ -214,6 +246,9 @@ public class WidgetWarehouseEntry extends WidgetListEntryBase<WarehouseEntry>
             }
             else if (this.type == ButtonType.TOGGLE_RENDER)
             {
+                if (!net.syncmaterial.syncmaterial.client.config.Configs.Generic.WAREHOUSE_RENDER_ENABLED.getBooleanValue()) {
+                    return;
+                }
                 int warehouseId = this.widget.entryData.warehouseId();
                 String serverKey = net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer.getServerKey();
                 boolean nowHidden = !net.syncmaterial.syncmaterial.client.config.Configs

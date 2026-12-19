@@ -33,6 +33,7 @@ public enum MaterialRowStatus {
     UNKNOWN("syncmaterial.gui.material_status.unknown"),
     STAGING_READY("syncmaterial.gui.material_status.staging_ready"),
     TEAM_COLLECTED("syncmaterial.gui.material_status.team_collected"),
+    TEAM_COLLECTED_NO_STAGING("syncmaterial.gui.material_status.team_collected_no_staging"),
     PARTIAL_STAGING("syncmaterial.gui.material_status.partial_staging"),
     IN_BACKPACKS("syncmaterial.gui.material_status.in_backpacks"),
     WAREHOUSE_AVAILABLE("syncmaterial.gui.material_status.warehouse_available"),
@@ -51,6 +52,14 @@ public enum MaterialRowStatus {
 
     /** Maps a trusted project progress view to one stable row state. */
     public static MaterialRowStatus of(ProjectProgressMaterialView view) {
+        return of(view, true);
+    }
+
+    /**
+     * Maps a trusted project progress view, distinguishing "collected but no staging area exists"
+     * from "collected and waiting to be delivered to a configured staging area".
+     */
+    public static MaterialRowStatus of(ProjectProgressMaterialView view, boolean hasStagingAreas) {
         Objects.requireNonNull(view, "view");
         if (view.required() == 0L) {
             return NO_DEMAND;
@@ -62,7 +71,7 @@ public enum MaterialRowStatus {
             return STAGING_READY;
         }
         if (view.teamCollected()) {
-            return TEAM_COLLECTED;
+            return hasStagingAreas ? TEAM_COLLECTED : TEAM_COLLECTED_NO_STAGING;
         }
         if (view.staging() > 0L) {
             return PARTIAL_STAGING;

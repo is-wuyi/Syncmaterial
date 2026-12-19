@@ -177,6 +177,25 @@ class MaterialHudProjectionTest {
     }
 
     @Test
+    void collectedWithoutStagingAreaUsesDistinctEmptyState() {
+        ProjectProgressMaterialView inBackpacks = view(4, STONE, 64, 0, 0, true, 0, 64, false, true, true);
+        MaterialHudProjection.Model collect = MaterialHudProjection.compute(
+                List.of(inBackpacks), false, null, true, false);
+        assertEquals(MaterialHudProjection.EmptyState.TEAM_COLLECTED_NO_STAGING,
+                collect.emptyState());
+        MaterialHudProjection.Model configured = MaterialHudProjection.compute(
+                List.of(inBackpacks), false, null, true, true);
+        assertEquals(MaterialHudProjection.EmptyState.TEAM_COLLECTED_AWAITING_STAGING,
+                configured.emptyState());
+
+        MaterialHudProjection.Model pickup = MaterialHudProjection.compute(
+                List.of(inBackpacks), true, Map.of(), true, false);
+        assertTrue(pickup.rows().isEmpty());
+        assertEquals(MaterialHudProjection.EmptyState.TEAM_COLLECTED_NO_STAGING,
+                pickup.emptyState());
+    }
+
+    @Test
     void longMaxValuesNeverWrapOrGetSummed() {
         ProjectProgressMaterialView collectHuge = view(1, STONE, Long.MAX_VALUE, 0, 0,
                 true, 0, 0, false, false, true);

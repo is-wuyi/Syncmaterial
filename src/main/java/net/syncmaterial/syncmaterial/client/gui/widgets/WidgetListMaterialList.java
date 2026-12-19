@@ -92,14 +92,34 @@ public class WidgetListMaterialList extends WidgetListBase<MaterialListEntry, Wi
                     this.posX + this.browserWidth - width - 20,
                     this.posY + this.browserHeight - 10, 0xFFAAAAAA, false);
         }
-        if (this.listWidgets.isEmpty()) {
-            String hint = fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.hint.no_materials");
+        if (this.listContents.isEmpty()) {
+            String hint = this.emptyStateHint();
             Minecraft mc = Minecraft.getInstance();
             int textWidth = mc.font.width(hint);
-            int x = this.posX + (this.browserWidth - textWidth) / 2;
+            int x = this.posX + Math.max(0, (this.browserWidth - textWidth) / 2);
             int y = this.posY + this.browserHeight / 2 - 4;
             drawContext.drawString(mc.font, hint, x, y, 0xFFAAAAAA, false);
         }
+    }
+
+    /** Pick the player-facing empty state from the authoritative material list and active filters. */
+    private String emptyStateHint() {
+        String filter = ((ViewportSearchBar) this.widgetSearchBar).state().searchFilter();
+        boolean hasSearch = filter != null && !filter.isBlank();
+        var materialList = this.gui.getMaterialList();
+        if (materialList.getCatalogRevision() < 0) {
+            return fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.empty.materials_loading");
+        }
+        if (hasSearch) {
+            return fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.empty.no_matching_materials");
+        }
+        if (this.gui.isFilterMyMaterials()) {
+            return fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.empty.no_joined_materials");
+        }
+        if (materialList.getMaterialsAll().isEmpty()) {
+            return fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.empty.no_materials_yet");
+        }
+        return fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.empty.no_matching_materials");
     }
 
     @Override

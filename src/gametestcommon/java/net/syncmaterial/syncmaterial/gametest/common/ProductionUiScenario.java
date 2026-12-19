@@ -108,6 +108,7 @@ public final class ProductionUiScenario {
     private boolean foundationRealData;
 
     public void runLegacy(ClientGameTestContext context) {
+        ensureMasterSwitchesEnabled(context);
         try {
             Files.createDirectories(SCREENSHOT_DIR);
         } catch (java.io.IOException failure) {
@@ -195,6 +196,7 @@ public final class ProductionUiScenario {
      * 本方法只替换数据来源并复用同一个生产界面。</p>
      */
     public void runFoundationFull(ClientGameTestContext context, TestDedicatedServerContext server) {
+        ensureMasterSwitchesEnabled(context);
         this.screenshotDirectory = FOUNDATION_FULL_SCREENSHOT_DIR;
         this.foundationRealData = true;
         try {
@@ -932,7 +934,9 @@ public final class ProductionUiScenario {
             defect("wide_team_button_present", "960 wide owner view must dock the panel, not show a team button");
         }
         ButtonBase assign = findButton(gui, "分配给");
-        ButtonBase kick = findButton(gui, "踢出");
+        String kickLabel = context.computeOnClient(client ->
+                fi.dy.masa.malilib.util.StringUtils.translate("syncmaterial.gui.button.kick"));
+        ButtonBase kick = findButton(gui, kickLabel);
         if (assign == null || kick == null) {
             defect("wide_management_actions",
                     "expected docked assign/kick buttons, assign=" + (assign != null)
@@ -941,6 +945,15 @@ public final class ProductionUiScenario {
             SyncMaterial.LOGGER.info("UI_INPUT wide_panel assign={} kick={}",
                     buttonLabel(assign), buttonLabel(kick));
         }
+    }
+
+    /** Local toggle buttons are meaningful only with the user-config master switches enabled. */
+    private static void ensureMasterSwitchesEnabled(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            net.syncmaterial.syncmaterial.client.config.Configs.Generic.HUD_ENABLED.setBooleanValue(true);
+            net.syncmaterial.syncmaterial.client.config.Configs.Generic.WAREHOUSE_RENDER_ENABLED
+                    .setBooleanValue(true);
+        });
     }
 
     private void verifyMemberView(ClientGameTestContext context) {

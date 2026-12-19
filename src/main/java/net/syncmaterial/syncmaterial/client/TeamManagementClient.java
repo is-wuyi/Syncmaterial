@@ -64,6 +64,10 @@ import net.syncmaterial.syncmaterial.network.TeamCommandC2SPacket;
  * 会话状态的访问入口，不再内置第二套连接状态。</p>
  */
 public final class TeamManagementClient {
+    private static String tr(String key, Object... args) {
+        return fi.dy.masa.malilib.util.StringUtils.translate(key, args);
+    }
+
     private enum LegacyKind {
         OWNER_ACTION,
         ASSIGN,
@@ -373,7 +377,8 @@ public final class TeamManagementClient {
                 String partial = null;
                 if (group.anySuccess) {
                     PlayerIdentity pendingTarget = group.singleRequest ? null : group.remaining.peek();
-                    partial = partialFeedback(group, pendingTarget, "未确认", null);
+                    partial = partialFeedback(group, pendingTarget,
+                            "syncmaterial.gui.team.result.unconfirmed", null);
                     clearSucceededDialogSelections(group);
                 }
                 group.dialog.onGroupUnconfirmed(group.action);
@@ -563,19 +568,19 @@ public final class TeamManagementClient {
             return;
         }
         if (!isCapturedScreenValid(state, list, dialog)) {
-            dialog.onPlayerListFailed("界面已关闭，请重新打开材料列表");
+            dialog.onPlayerListFailed(tr("syncmaterial.gui.team.error.screen_closed"));
             return;
         }
 
         long generation = ClientSessionManager.connectionToken();
         if (isScopedManagementSupported()) {
             if (state.PENDING.size() + 1 > TeamLimits.IN_FLIGHT) {
-                dialog.onPlayerListFailed("操作过于频繁，请稍后再试");
+                dialog.onPlayerListFailed(tr("syncmaterial.gui.team.error.rate_limited"));
                 return;
             }
             long requestId = allocateRequestId();
             if (requestId < 0) {
-                dialog.onPlayerListFailed(REQUEST_IDS_EXHAUSTED);
+                dialog.onPlayerListFailed(tr("syncmaterial.gui.team.error.request_ids_exhausted"));
                 return;
             }
             state.PENDING.put(requestId, new PendingRequest(requestId, dialog.getSchematicId(),
@@ -585,19 +590,19 @@ public final class TeamManagementClient {
                         requestId, TeamAction.PLAYERS, -1, List.of(), List.of())));
             } catch (RuntimeException sendFailure) {
                 state.PENDING.remove(requestId);
-                dialog.onPlayerListFailed("发送请求失败");
+                dialog.onPlayerListFailed(tr("syncmaterial.gui.team.error.send_failed"));
             }
             return;
         }
 
         if (hasLegacyPending(state, LegacyKind.PLAYERS)) {
-            dialog.onPlayerListFailed(LEGACY_BUSY);
+            dialog.onPlayerListFailed(tr("syncmaterial.gui.team.error.legacy_busy"));
             return;
         }
         LegacyPending pending = new LegacyPending(LegacyKind.PLAYERS, dialog.getSchematicId(),
                 generation, list, dialog, null);
         if (!enqueueLegacy(state, pending)) {
-            dialog.onPlayerListFailed(PROJECT_BUSY);
+            dialog.onPlayerListFailed(tr("syncmaterial.gui.team.error.project_busy"));
             return;
         }
         sendLegacy(state, new PlayerListRequestC2SPacket(dialog.getSchematicId()), pending);
@@ -612,7 +617,7 @@ public final class TeamManagementClient {
     public static String removeDeputy(GuiMaterialList list, String deputyName) {
         PlayerIdentity identity = resolveIdentity(list == null ? null : list.getSchematicId(), deputyName);
         if (identity == null) {
-            return "无效的玩家";
+            return tr("syncmaterial.gui.team.error.invalid_player");
         }
         return submitGroup(list, null, TeamAction.REMOVE_DEPUTY, List.of(identity), List.of());
     }
@@ -625,7 +630,7 @@ public final class TeamManagementClient {
                                      TeamAction action, List<PlayerIdentity> targets,
                                      List<Integer> materialIds) {
         if (action == null) {
-            return "未知操作";
+            return tr("syncmaterial.gui.team.error.unknown_action");
         }
         List<PlayerIdentity> safeTargets = targets == null ? List.of() : List.copyOf(targets);
         List<Integer> safeMaterials = materialIds == null ? List.of() : List.copyOf(materialIds);
@@ -652,26 +657,22 @@ public final class TeamManagementClient {
 
         if (scoped) {
             if (state.PENDING.size() + 1 > TeamLimits.IN_FLIGHT) {
-                return "操作过于频繁，请稍后再试";
+                return tr("syncmaterial.gui.team.error.rate_limited");
             }
             sendNextScoped(state, group);
             return null;
         }
 
         if (!enqueueLegacyProject(state, projectId)) {
-            return PROJECT_BUSY;
+            return tr("syncmaterial.gui.team.error.project_busy");
         }
         LegacyKind kind = legacyKindFor(action);
         if (kind != null && hasLegacyPending(state, kind)) {
-            return LEGACY_BUSY;
+            return tr("syncmaterial.gui.team.error.legacy_busy");
         }
         sendNextLegacy(state, group);
         return null;
     }
-
-    private static final String PROJECT_BUSY = "另一个项目的请求尚未完成，请稍后再试";
-    private static final String LEGACY_BUSY = "上一个操作尚未完成，请稍后再试";
-    private static final String REQUEST_IDS_EXHAUSTED = "请求编号已耗尽，请重新连接服务器";
 
     /**
      * 协议 4 与旧协议请求共同的 200 客户端 tick 等待窗口；到期只标未确认，
@@ -694,17 +695,17 @@ public final class TeamManagementClient {
 
     private static String checkContext(SessionState state, String projectId, GuiMaterialList list) {
         if (state == null || !ClientSessionManager.isConnected()) {
-            return "尚未连接到服务器";
+            return tr("syncmaterial.gui.team.error.not_connected");
         }
         if (projectId == null || projectId.isBlank()) {
-            return "项目无效";
+            return tr("syncmaterial.gui.team.error.invalid_project");
         }
         if (list == null) {
-            return "材料列表不可用";
+            return tr("syncmaterial.gui.team.error.materials_unavailable");
         }
         String activeProject = activeProject(state);
         if (activeProject != null && !activeProject.equals(projectId)) {
-            return "项目已切换，请重新打开材料列表";
+            return tr("syncmaterial.gui.team.error.project_switched");
         }
         if (state.activeGui == null) {
             state.activeProject = projectId;
@@ -713,7 +714,7 @@ public final class TeamManagementClient {
             // 真实场景中重新打开界面会先经过 SyncMaterialClient；测试或调试路径
             // 直接构造界面时，只有该界面确实是当前屏幕才接管，避免旧界面劫持。
             if (!isCurrentScreen(list)) {
-                return "界面已关闭，请重新打开材料列表";
+                return tr("syncmaterial.gui.team.error.screen_closed");
             }
             invalidateForScreen(state, state.activeGui);
             state.activeProject = projectId;
@@ -731,46 +732,46 @@ public final class TeamManagementClient {
                                         List<Integer> materialIds) {
         for (PlayerIdentity target : targets) {
             if (target == null || target.name().isBlank()) {
-                return "无效的玩家";
+                return tr("syncmaterial.gui.team.error.invalid_player");
             }
         }
         if (targets.size() > TeamLimits.TARGETS) {
-            return "选择的玩家过多";
+            return tr("syncmaterial.gui.team.error.too_many_players");
         }
         switch (action) {
             case TRANSFER -> {
                 if (targets.size() != 1 || !materialIds.isEmpty()) {
-                    return "转让需要一个目标且不能携带材料";
+                    return tr("syncmaterial.gui.team.error.transfer_invalid");
                 }
             }
             case ADD_DEPUTY, REMOVE_DEPUTY -> {
                 if (targets.isEmpty() || !materialIds.isEmpty()) {
-                    return "负责人操作需要目标且不能携带材料";
+                    return tr("syncmaterial.gui.team.error.owner_action_invalid");
                 }
             }
             case TOGGLE_SELF_CLAIM -> {
                 if (!targets.isEmpty() || !materialIds.isEmpty()) {
-                    return "开关操作不能携带目标或材料";
+                    return tr("syncmaterial.gui.team.error.toggle_invalid");
                 }
             }
             case ASSIGN -> {
                 if (targets.isEmpty() || materialIds.isEmpty()) {
-                    return "分配需要玩家和材料";
+                    return tr("syncmaterial.gui.team.error.assign_invalid");
                 }
             }
             case KICK -> {
                 if (targets.isEmpty() || materialIds.isEmpty()) {
-                    return "踢出需要玩家和材料";
+                    return tr("syncmaterial.gui.team.error.kick_invalid");
                 }
             }
             case PLAYERS, TEAM_STATE -> {
-                return "该操作不能由界面直接提交";
+                return tr("syncmaterial.gui.team.error.direct_unsupported");
             }
         }
         if (materialIds.size() > TeamLimits.MATERIALS
                 || (action == TeamAction.ASSIGN
                         && (long) materialIds.size() * targets.size() > TeamLimits.ASSIGNMENTS)) {
-            return "操作规模超出限制";
+            return tr("syncmaterial.gui.team.error.scale_limit");
         }
         return null;
     }
@@ -791,14 +792,14 @@ public final class TeamManagementClient {
         }
         if (state.PENDING.size() + 1 > TeamLimits.IN_FLIGHT) {
             group.failures++;
-            group.failureMessage = "操作过于频繁，请稍后再试";
+            group.failureMessage = tr("syncmaterial.gui.team.error.rate_limited");
             finishGroup(group);
             return;
         }
         long requestId = allocateRequestId();
         if (requestId < 0) {
             group.failures++;
-            group.failureMessage = REQUEST_IDS_EXHAUSTED;
+            group.failureMessage = tr("syncmaterial.gui.team.error.request_ids_exhausted");
             finishGroup(group);
             return;
         }
@@ -807,7 +808,7 @@ public final class TeamManagementClient {
             command = commandFor(group, requestId, target);
         } catch (RuntimeException invalid) {
             group.failures++;
-            group.failureMessage = "请求参数无效";
+            group.failureMessage = tr("syncmaterial.gui.team.error.invalid_arguments");
             finishGroup(group);
             return;
         }
@@ -820,7 +821,7 @@ public final class TeamManagementClient {
             state.PENDING.remove(requestId);
             group.awaiting = false;
             group.failures++;
-            group.failureMessage = "发送请求失败";
+            group.failureMessage = tr("syncmaterial.gui.team.error.send_failed");
             finishGroup(group);
         }
     }
@@ -1246,7 +1247,7 @@ public final class TeamManagementClient {
             }
         } catch (RuntimeException invalid) {
             group.failures++;
-            group.failureMessage = "请求参数无效";
+            group.failureMessage = tr("syncmaterial.gui.team.error.invalid_arguments");
             finishGroup(group);
             return;
         }
@@ -1255,7 +1256,7 @@ public final class TeamManagementClient {
                 group.list, group.dialog, group);
         if (!enqueueLegacy(state, pending)) {
             group.failures++;
-            group.failureMessage = PROJECT_BUSY;
+            group.failureMessage = tr("syncmaterial.gui.team.error.project_busy");
             finishGroup(group);
             return;
         }
@@ -1276,7 +1277,7 @@ public final class TeamManagementClient {
             if (group != null) {
                 group.awaiting = false;
                 group.failures++;
-                group.failureMessage = "发送请求失败";
+                group.failureMessage = tr("syncmaterial.gui.team.error.send_failed");
                 finishGroup(group);
             }
         }
@@ -1362,12 +1363,13 @@ public final class TeamManagementClient {
                 showFeedback(group, true, successFeedback(group));
             } else if (group.anySuccess) {
                 applyListSuccess(group);
-                String summary = partialFeedback(group, null, "失败", null);
+                String summary = partialFeedback(group, null,
+                        "syncmaterial.gui.team.result.failed", null);
                 clearSucceededDialogSelections(group);
                 group.dialog.onGroupFailed(summary);
             } else {
                 group.dialog.onGroupFailed(group.failureMessage.isEmpty()
-                        ? "操作未完成" : group.failureMessage);
+                        ? tr("syncmaterial.gui.team.result.incomplete") : group.failureMessage);
             }
             return;
         }
@@ -1377,10 +1379,11 @@ public final class TeamManagementClient {
         if (allSucceeded) {
             showFeedback(group, true, successFeedback(group));
         } else if (group.anySuccess) {
-            showFeedback(group, false, partialFeedback(group, null, "失败", null));
+            showFeedback(group, false, partialFeedback(group, null,
+                    "syncmaterial.gui.team.result.failed", null));
         } else {
             showFeedback(group, false, group.failureMessage.isEmpty()
-                    ? "操作失败" : group.failureMessage);
+                    ? tr("syncmaterial.gui.result.failed") : group.failureMessage);
         }
     }
 
@@ -1409,18 +1412,21 @@ public final class TeamManagementClient {
     private static String successFeedback(OperationGroup group) {
         String base = joinDistinct(group.successMessages);
         if (base.isEmpty()) {
-            base = "操作成功";
+            base = tr("syncmaterial.gui.team.result.success");
         }
         List<String> details = new ArrayList<>();
         if (!group.succeededTargets.isEmpty()
                 && !containsAllNames(base, group.succeededTargets)) {
-            details.add("成功：" + targetNames(group.succeededTargets));
+            details.add(tr("syncmaterial.gui.team.result.succeeded_targets",
+                    targetNames(group.succeededTargets)));
         }
         String actual = actualChangeText(group, false);
         if (!actual.isEmpty()) {
             details.add(actual);
         }
-        return details.isEmpty() ? base : base + "（" + String.join("；", details) + "）";
+        return details.isEmpty() ? base
+                : tr("syncmaterial.gui.team.result.base_with_details", base,
+                        String.join(tr("syncmaterial.gui.team.result.details_separator"), details));
     }
 
     /**
@@ -1428,39 +1434,44 @@ public final class TeamManagementClient {
      * 成功目标由题面记录后单独清理勾选，失败目标留在弹窗中便于重试。
      */
     private static String partialFeedback(OperationGroup group, PlayerIdentity pendingTarget,
-                                          String failureLabel, String pendingReason) {
+                                          String failureLabelKey, String pendingReason) {
         List<String> parts = new ArrayList<>();
         if (!group.succeededTargets.isEmpty()) {
-            StringBuilder success = new StringBuilder("成功 ")
-                    .append(targetNames(group.succeededTargets));
             String successText = joinDistinct(group.successMessages);
-            if (!successText.isEmpty()) {
-                success.append("（").append(successText).append("）");
-            }
-            parts.add(success.toString());
+            String names = targetNames(group.succeededTargets);
+            parts.add(successText.isEmpty()
+                    ? tr("syncmaterial.gui.team.result.succeeded_targets", names)
+                    : tr("syncmaterial.gui.team.result.succeeded_with_reason", names, successText));
         }
         List<PlayerIdentity> failed = new ArrayList<>(group.failedTargets);
         if (pendingTarget != null && !failed.contains(pendingTarget)) {
             failed.add(pendingTarget);
-        }
-        StringBuilder failure = new StringBuilder(failureLabel);
-        if (!failed.isEmpty()) {
-            failure.append(" ").append(targetNames(failed));
         }
         String reasons = pendingReason != null && !pendingReason.isBlank()
                 ? pendingReason : joinDistinct(group.failureMessages);
         if (reasons.isEmpty() && pendingReason == null) {
             reasons = group.failureMessage;
         }
-        if (!reasons.isEmpty()) {
-            failure.append("：").append(reasons);
+        String failureLabel = tr(failureLabelKey);
+        String failedNames = failed.isEmpty() ? null : targetNames(failed);
+        String failure;
+        if (failedNames != null && !reasons.isEmpty()) {
+            failure = tr("syncmaterial.gui.team.result.label_with_targets_and_reason",
+                    failureLabel, failedNames, reasons);
+        } else if (failedNames != null) {
+            failure = tr("syncmaterial.gui.team.result.label_with_targets", failureLabel, failedNames);
+        } else if (!reasons.isEmpty()) {
+            failure = tr("syncmaterial.gui.team.result.label_with_reason", failureLabel, reasons);
+        } else {
+            failure = failureLabel;
         }
-        parts.add(failure.toString());
+        parts.add(failure);
         String actual = actualChangeText(group, true);
         if (!actual.isEmpty()) {
             parts.add(actual);
         }
-        return "部分成功：" + String.join("；", parts);
+        return tr("syncmaterial.gui.team.result.partial_success",
+                String.join(tr("syncmaterial.gui.team.result.details_separator"), parts));
     }
 
     private static String actualChangeText(OperationGroup group, boolean force) {
@@ -1472,7 +1483,9 @@ public final class TeamManagementClient {
         if (!show) {
             return "";
         }
-        return group.changedTotal == 0 ? "实际无变更" : "实际变更 " + group.changedTotal + " 项";
+        return group.changedTotal == 0
+                ? tr("syncmaterial.gui.team.result.actual_unchanged")
+                : tr("syncmaterial.gui.team.result.actual_changed", group.changedTotal);
     }
 
     /**
@@ -1519,11 +1532,11 @@ public final class TeamManagementClient {
                 unique.add(message);
             }
         }
-        return String.join("；", unique);
+        return String.join(tr("syncmaterial.gui.team.result.details_separator"), unique);
     }
 
     private static String targetNames(List<PlayerIdentity> identities) {
-        return String.join("、", names(identities));
+        return String.join(tr("syncmaterial.gui.team.result.names_separator"), names(identities));
     }
 
     private static void applyListSuccess(OperationGroup group) {

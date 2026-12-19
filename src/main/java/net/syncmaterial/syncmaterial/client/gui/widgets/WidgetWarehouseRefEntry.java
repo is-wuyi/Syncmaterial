@@ -17,6 +17,8 @@ import fi.dy.masa.malilib.render.GuiContext;
 
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigResponseS2CPacket;
+import net.syncmaterial.syncmaterial.client.gui.AreaStatusTags;
+import net.syncmaterial.syncmaterial.client.gui.MaterialListLayout;
 import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.gui.button.ButtonBase;
 import fi.dy.masa.malilib.gui.button.ButtonGeneric;
@@ -32,6 +34,7 @@ public class WidgetWarehouseRefEntry extends WidgetListEntryBase<StagingAreaConf
     private final StagingAreaConfigResponseS2CPacket.AreaInfo entryData;
     private final boolean isOdd;
     private final int buttonsStartX;
+    private final List<AreaStatusTags.Hit> tagHits = new java.util.ArrayList<>();
     private final net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker saveTracker =
             new net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker();
 
@@ -96,18 +99,49 @@ public class WidgetWarehouseRefEntry extends WidgetListEntryBase<StagingAreaConf
             RenderUtils.drawOutline(drawContext, this.x, this.y, this.width, this.height, 0xFFE0E0E0);
         }
 
-        // 来源标签
-        String sourceTag = "[仓库] ";
-        int sourceColor = 0xFF55AAFF;
-        int tagWidth = StringUtils.getStringWidth(sourceTag);
-        this.drawString(drawContext, this.x + 2, this.y + 7, sourceColor, sourceTag);
+        this.tagHits.clear();
+        int right = this.buttonsStartX - 6;
+        int tagY = this.y + (this.height - AreaStatusTags.tagHeight()) / 2;
+        String world = this.entryData.world();
+        String projectId = this.parent.getSchematicId();
+        String status = AreaStatusTags.warningStatusForArea(this.entryData.areaId(), projectId);
+        String statusLabel = AreaStatusTags.statusLabel(status);
+        String dimensionLabel = world != null && !world.isEmpty()
+                ? AreaStatusTags.dimensionLabel(world) : null;
+        int tagsWidth = 0;
+        if (dimensionLabel != null) tagsWidth += AreaStatusTags.tagWidth(dimensionLabel);
+        if (statusLabel != null) {
+            if (tagsWidth > 0) tagsWidth += AreaStatusTags.tagGap();
+            tagsWidth += AreaStatusTags.tagWidth(statusLabel);
+        }
+        int tagX = Math.max(this.x + 2, right - tagsWidth);
+
+        String sourceTag = AreaStatusTags.sourceLabel(true);
+        AreaStatusTags.drawTag(drawContext, this.x + 2, tagY, sourceTag,
+                AreaStatusTags.sourceColor(true), null);
+        int cursorX = this.x + 2 + AreaStatusTags.tagWidth(sourceTag) + 4;
 
         // 名称 + 坐标
         String display = StringUtils.translate("syncmaterial.gui.label.area_entry_display",
                 this.entryData.name(),
                 this.entryData.x1(), this.entryData.y1(), this.entryData.z1(),
                 this.entryData.x2(), this.entryData.y2(), this.entryData.z2());
-        this.drawString(drawContext, this.x + 2 + tagWidth, this.y + 7, 0xFFFFFFFF, display);
+        String clipped = MaterialListLayout.clipText(display, Math.max(0, tagX - cursorX - 4),
+                StringUtils::getStringWidth).text();
+        this.drawString(drawContext, cursorX, this.y + 7, 0xFFFFFFFF, clipped);
+
+        String currentWorld = AreaStatusTags.currentDimension();
+        if (dimensionLabel != null) {
+            int width = AreaStatusTags.tagWidth(dimensionLabel);
+            this.tagHits.add(AreaStatusTags.drawTag(drawContext, tagX, tagY, dimensionLabel,
+                    AreaStatusTags.dimensionColor(world, currentWorld),
+                    AreaStatusTags.dimensionTooltipKey(world, currentWorld)));
+            tagX += width + AreaStatusTags.tagGap();
+        }
+        if (statusLabel != null) {
+            this.tagHits.add(AreaStatusTags.drawTag(drawContext, tagX, tagY, statusLabel,
+                    AreaStatusTags.statusColor(status), AreaStatusTags.statusTooltipKey(status)));
+        }
 
         super.render(drawContext, mouseX, mouseY, selected);
     }
@@ -119,6 +153,7 @@ public class WidgetWarehouseRefEntry extends WidgetListEntryBase<StagingAreaConf
     /*public void postRenderHovered(GuiGraphics drawContext, int mouseX, int mouseY, boolean selected)
     *///?}
     {
+        if (AreaStatusTags.drawHitTooltip(drawContext, mouseX, mouseY, this.tagHits)) return;
         List<String> text = new java.util.ArrayList<>();
         text.add(String.format("§l%s", this.entryData.name()));
         text.add(StringUtils.translate("syncmaterial.gui.label.area_coords",

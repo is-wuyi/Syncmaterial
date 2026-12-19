@@ -78,6 +78,19 @@ class MaterialRowStatusTest {
     }
 
     @Test
+    void collectedWithoutStagingAreaIsDistinctFromWaitingForStaging() {
+        ProjectProgressMaterialView collected = view(10, 0, 0, 10, 0, false, true, true, false);
+        assertEquals(MaterialRowStatus.TEAM_COLLECTED, MaterialRowStatus.of(collected, true));
+        assertEquals(MaterialRowStatus.TEAM_COLLECTED_NO_STAGING,
+                MaterialRowStatus.of(collected, false));
+        assertEquals(MaterialRowStatus.TEAM_COLLECTED, MaterialRowStatus.of(collected));
+        ProjectProgressMaterialView unknown = view(10, 10, 10, 10, 10,
+                false, false, false, false);
+        assertEquals(MaterialRowStatus.UNKNOWN, MaterialRowStatus.of(unknown, false),
+                "unknown preparation must still win over the missing-staging-area branch");
+    }
+
+    @Test
     void translationKeysAreStableEnglishI18nKeys() {
         Set<String> keys = new HashSet<>();
         for (MaterialRowStatus status : MaterialRowStatus.values()) {
@@ -89,8 +102,8 @@ class MaterialRowStatusTest {
             assertTrue(keys.add(key), "duplicate translation key: " + key);
         }
         assertEquals(MaterialRowStatus.values().length, keys.size());
-        assertEquals(8, MaterialRowStatus.values().length);
-        assertEquals(8, Arrays.stream(MaterialRowStatus.values())
+        assertEquals(9, MaterialRowStatus.values().length);
+        assertEquals(9, Arrays.stream(MaterialRowStatus.values())
                 .map(MaterialRowStatus::translationKey)
                 .distinct()
                 .count());

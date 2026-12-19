@@ -65,6 +65,40 @@ class TeamManagementClientTest {
     private SyncMaterialList syncList;
     private Screen currentScreen;
 
+    private static String tr(String key, Object... args) {
+        return fi.dy.masa.malilib.util.StringUtils.translate(key, args);
+    }
+
+    private static String sep() {
+        return tr("syncmaterial.gui.team.result.details_separator");
+    }
+
+    private static String actualChanged(int count) {
+        return tr("syncmaterial.gui.team.result.actual_changed", count);
+    }
+
+    private static String actualUnchanged() {
+        return tr("syncmaterial.gui.team.result.actual_unchanged");
+    }
+
+    private static String withDetails(String base, String... details) {
+        return tr("syncmaterial.gui.team.result.base_with_details", base,
+                String.join(sep(), details));
+    }
+
+    private static String partial(String... parts) {
+        return tr("syncmaterial.gui.team.result.partial_success", String.join(sep(), parts));
+    }
+
+    private static String succeededWithReason(String names, String reason) {
+        return tr("syncmaterial.gui.team.result.succeeded_with_reason", names, reason);
+    }
+
+    private static String failed(String labelKey, String names, String reason) {
+        return tr("syncmaterial.gui.team.result.label_with_targets_and_reason",
+                tr(labelKey), names, reason);
+    }
+
     @BeforeEach
     void setUp() {
         TeamManagementClient.resetForTesting();
@@ -294,7 +328,8 @@ class TeamManagementClientTest {
         verify(dialog, never()).onGroupFailed(any());
         verify(gui).applyKickResult(true);
         verify(gui).onTeamFeedback(true,
-                "已从 1 个材料中踢出 Alice；已从 1 个材料中踢出 Bob（实际变更 2 项）");
+                withDetails("已从 1 个材料中踢出 Alice" + sep() + "已从 1 个材料中踢出 Bob",
+                        actualChanged(2)));
     }
 
     @Test
@@ -319,7 +354,9 @@ class TeamManagementClientTest {
         verify(dialog).selectPlayer(ALICE);
         verify(dialog, never()).selectPlayer(BOB);
         verify(dialog).onGroupFailed(
-                "部分成功：成功 Alice（已移除副负责人 Alice）；失败 Bob：denied；实际变更 1 项");
+                partial(succeededWithReason("Alice", "已移除副负责人 Alice"),
+                        failed("syncmaterial.gui.team.result.failed", "Bob", "denied"),
+                        actualChanged(1)));
         verify(dialog, never()).onGroupSucceeded(TeamAction.REMOVE_DEPUTY);
     }
 
@@ -342,7 +379,10 @@ class TeamManagementClientTest {
         order.verify(gui).applyBatchAssignResult(eq(true), any(MaterialSelection.Snapshot.class));
         order.verify(dialog).onGroupSucceeded(TeamAction.ASSIGN);
         order.verify(gui).onTeamFeedback(true,
-                "已分配 4 个任务（成功：Alice、Bob；实际变更 2 项）");
+                withDetails("已分配 4 个任务",
+                        tr("syncmaterial.gui.team.result.succeeded_targets",
+                                "Alice" + tr("syncmaterial.gui.team.result.names_separator") + "Bob"),
+                        actualChanged(2)));
         verify(dialog, never()).onGroupFailed(any());
     }
 
@@ -364,7 +404,9 @@ class TeamManagementClientTest {
 
         verify(dialog).onGroupSucceeded(TeamAction.ASSIGN);
         verify(gui).onTeamFeedback(true,
-                "操作已提交，但数据库连接不可用；请联系管理员，不要重复操作（成功：Alice；实际变更 1 项）");
+                withDetails("操作已提交，但数据库连接不可用；请联系管理员，不要重复操作",
+                        tr("syncmaterial.gui.team.result.succeeded_targets", "Alice"),
+                        actualChanged(1)));
     }
 
     @Test
@@ -390,7 +432,9 @@ class TeamManagementClientTest {
         verify(dialog).selectPlayer(ALICE);
         verify(dialog, never()).selectPlayer(BOB);
         verify(dialog).onGroupFailed(
-                "部分成功：成功 Alice（已从 1 个材料中踢出 Alice）；失败 Bob：目标玩家无效或名称有歧义；实际变更 1 项");
+                partial(succeededWithReason("Alice", "已从 1 个材料中踢出 Alice"),
+                        failed("syncmaterial.gui.team.result.failed", "Bob", "目标玩家无效或名称有歧义"),
+                        actualChanged(1)));
         verify(dialog, never()).onGroupSucceeded(any());
         verify(gui).applyKickResult(true);
     }
@@ -417,8 +461,10 @@ class TeamManagementClientTest {
 
         verify(dialog).selectPlayer(ALICE);
         verify(dialog).onGroupFailed(
-                "部分成功：成功 Alice（操作已提交，但数据库连接不可用；请联系管理员，不要重复操作）；"
-                        + "失败 Bob：denied；实际变更 1 项");
+                partial(succeededWithReason("Alice",
+                                "操作已提交，但数据库连接不可用；请联系管理员，不要重复操作"),
+                        failed("syncmaterial.gui.team.result.failed", "Bob", "denied"),
+                        actualChanged(1)));
     }
 
     @Test
@@ -458,7 +504,8 @@ class TeamManagementClientTest {
                 state(PROJECT, ACTOR, List.of(), true), 1, 0));
 
         verify(dialog).onGroupSucceeded(TeamAction.KICK);
-        verify(gui).onTeamFeedback(true, "已从 1 个材料中踢出 Alice（实际无变更）");
+        verify(gui).onTeamFeedback(true,
+                withDetails("已从 1 个材料中踢出 Alice", actualUnchanged()));
     }
 
     @Test
@@ -474,7 +521,8 @@ class TeamManagementClientTest {
                 TeamAction.REMOVE_DEPUTY, 1, true, "已移除副负责人 Alice",
                 state(PROJECT, ACTOR, List.of(), true), 1, 0));
 
-        verify(gui).onTeamFeedback(true, "已移除副负责人 Alice（实际无变更）");
+        verify(gui).onTeamFeedback(true,
+                withDetails("已移除副负责人 Alice", actualUnchanged()));
     }
 
     @Test
@@ -500,7 +548,10 @@ class TeamManagementClientTest {
         verify(dialog, never()).selectPlayer(BOB);
         verify(dialog).onGroupUnconfirmed(TeamAction.KICK);
         verify(dialog).addMessage(eq(MessageType.WARNING), eq(
-                "部分成功：成功 Alice（已从 1 个材料中踢出 Alice）；未确认 Bob；实际变更 1 项"));
+                partial(succeededWithReason("Alice", "已从 1 个材料中踢出 Alice"),
+                        tr("syncmaterial.gui.team.result.label_with_targets",
+                                tr("syncmaterial.gui.team.result.unconfirmed"), "Bob"),
+                        actualChanged(1))));
         verify(dialog, never()).onGroupFailed(any());
         verify(dialog, never()).onGroupSucceeded(any());
         verify(gui, never()).applyKickResult(anyBoolean());
@@ -525,7 +576,8 @@ class TeamManagementClientTest {
 
         verify(dialog).selectPlayer(alice);
         verify(dialog, never()).selectPlayer(bob);
-        verify(dialog).onGroupFailed("部分成功：成功 Alice（added）；失败 Bob：denied");
+        verify(dialog).onGroupFailed(partial(succeededWithReason("Alice", "added"),
+                failed("syncmaterial.gui.team.result.failed", "Bob", "denied")));
         verify(dialog, never()).onGroupSucceeded(any());
     }
 
@@ -566,7 +618,9 @@ class TeamManagementClientTest {
         TeamManagementClient.onLegacyOwnerActionResponse(new OwnerActionResponseS2CPacket(
                 true, "added", "Owner", List.of("Alice", "Bob"), true));
         verify(dialog).onGroupSucceeded(TeamAction.ADD_DEPUTY);
-        verify(gui).onTeamFeedback(true, "added（成功：Alice、Bob）");
+        verify(gui).onTeamFeedback(true, withDetails("added",
+                tr("syncmaterial.gui.team.result.succeeded_targets",
+                        "Alice" + tr("syncmaterial.gui.team.result.names_separator") + "Bob")));
 
         // 组已经完成；旧服务端可能又广播一条没有对应请求的负责人响应，必须丢弃。
         TeamManagementClient.onLegacyOwnerActionResponse(new OwnerActionResponseS2CPacket(
@@ -710,7 +764,7 @@ class TeamManagementClientTest {
 
         assertNull(error);
         assertTrue(sent.isEmpty(), "编号耗尽时不得发送请求");
-        verify(gui).onTeamFeedback(false, "请求编号已耗尽，请重新连接服务器");
+        verify(gui).onTeamFeedback(false, tr("syncmaterial.gui.team.error.request_ids_exhausted"));
         assertEquals(0, TeamManagementClient.pendingCountForTesting());
     }
 

@@ -19,8 +19,16 @@ public final class ProjectViewEditorSupport {
     public static long write(ProjectViewScope scope, int areaId, String areaAction,
             Optional<StagingAreaConfigC2SPacket.AreaData> data,
             StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker) {
+        return write(scope, areaId, areaAction, data, legacyPacket, tracker, null);
+    }
+
+    /** Same write, optionally notifying the caller when an async AREA_CONFIG result completes or times out. */
+    public static long write(ProjectViewScope scope, int areaId, String areaAction,
+            Optional<StagingAreaConfigC2SPacket.AreaData> data,
+            StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker,
+            @Nullable EditorResponseRouter.CompletionListener listener) {
         long version = tracker.edit();
-        return writePrepared(scope, areaId, areaAction, data, legacyPacket, tracker, version);
+        return writePrepared(scope, areaId, areaAction, data, legacyPacket, tracker, version, null, listener);
     }
 
     /**
@@ -35,20 +43,30 @@ public final class ProjectViewEditorSupport {
     public static long writePrepared(ProjectViewScope scope, int areaId, String areaAction,
             Optional<StagingAreaConfigC2SPacket.AreaData> data,
             StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker, long version) {
-        return writePrepared(scope, areaId, areaAction, data, legacyPacket, tracker, version, null);
+        return writePrepared(scope, areaId, areaAction, data, legacyPacket, tracker, version, null, null);
     }
 
     static long writePrepared(ProjectViewScope scope, int areaId, String areaAction,
             Optional<StagingAreaConfigC2SPacket.AreaData> data,
             StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker, long version,
             @Nullable AreaEditSession editSession) {
+        return writePrepared(scope, areaId, areaAction, data, legacyPacket, tracker, version,
+                editSession, null);
+    }
+
+    private static long writePrepared(ProjectViewScope scope, int areaId, String areaAction,
+            Optional<StagingAreaConfigC2SPacket.AreaData> data,
+            StagingAreaConfigC2SPacket legacyPacket, EditorSaveTracker tracker, long version,
+            @Nullable AreaEditSession editSession,
+            @Nullable EditorResponseRouter.CompletionListener listener) {
         if (tracker.version() != version) return -1;
         if (ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS)) {
             ProjectViewClient session = ProjectViewClient.current().orElse(null);
             long request = session == null ? -1L
                     : session.areaConfig(scope, areaId, areaAction, data);
             ProjectViewClient.ViewToken target = session == null ? null : session.viewToken(scope);
-            EditorResponseRouter.CompletionListener listener = editSession == null ? null
+            EditorResponseRouter.CompletionListener effective = listener != null ? listener
+                    : editSession == null ? null
                     : new EditorResponseRouter.CompletionListener() {
                         @Override
                         public void onComplete(long requestId, boolean success) {
@@ -61,7 +79,7 @@ public final class ProjectViewEditorSupport {
                         }
                     };
             if (request > 0 && target != null && tracker.sent(version, request)
-                    && EditorResponseRouter.register(request, tracker, target, listener)) return request;
+                    && EditorResponseRouter.register(request, tracker, target, effective)) return request;
             if (editSession != null) {
                 editSession.discard(areaId, version);
             } else {

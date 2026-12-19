@@ -132,7 +132,8 @@ public class MaterialListHudRenderer implements IInfoHudRenderer {
         }
 
         MaterialHudProjection.Model model = MaterialHudProjection.compute(
-                views, isPickupMode, liveCounts, this.materialList.isPreparationKnown());
+                views, isPickupMode, liveCounts, this.materialList.isPreparationKnown(),
+                this.materialList.hasStagingAreas());
 
         String warning = this.warningText(model);
         Font font = mc.font;

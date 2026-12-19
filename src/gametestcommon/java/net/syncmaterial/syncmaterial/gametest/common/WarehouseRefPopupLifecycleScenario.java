@@ -9,10 +9,13 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 import fi.dy.masa.malilib.gui.GuiBase;
+import fi.dy.masa.malilib.gui.GuiTextInput;
 import fi.dy.masa.malilib.gui.button.ButtonBase;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.syncmaterial.syncmaterial.SyncMaterial;
 import net.syncmaterial.syncmaterial.client.ClientScreenAccess;
 import net.syncmaterial.syncmaterial.client.ProjectViewClient;
 import net.syncmaterial.syncmaterial.client.TeamManagementClient;
@@ -20,6 +23,7 @@ import net.syncmaterial.syncmaterial.client.gui.EditorSaveTracker;
 import net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorNormal;
 import net.syncmaterial.syncmaterial.client.gui.GuiWarehouseManager;
 import net.syncmaterial.syncmaterial.client.gui.GuiWarehouseRefPopup;
+import net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
 import net.syncmaterial.syncmaterial.network.ProtocolVersion;
@@ -47,6 +51,10 @@ public final class WarehouseRefPopupLifecycleScenario {
         int prepare(TestDedicatedServerContext server, String projectId);
 
         boolean warehouseExists(TestDedicatedServerContext server, int warehouseId);
+
+        int findWarehouseId(TestDedicatedServerContext server, String name);
+
+        void cleanupWarehouse(TestDedicatedServerContext server, int warehouseId);
 
         boolean projectReferences(TestDedicatedServerContext server, String projectId, int warehouseId);
 
@@ -184,6 +192,9 @@ public final class WarehouseRefPopupLifecycleScenario {
             throw new AssertionError("移除引用必须只取消项目关联，不能删除全局仓库");
         }
         DemoStepLogger.mark("reference-removed");
+
+        // ===== 4b. Real "create and reference" flow: button -> name -> selector -> ref =====
+        verifyCreateAndReference(ctx, backend, server, projectId, editor, warehouseId);
 
         // ===== 5. Manager resize: still one LIST for this global view =====
         ctx.runOnClient(client -> {
@@ -346,6 +357,88 @@ public final class WarehouseRefPopupLifecycleScenario {
             throw new AssertionError("未找到真实仓库引用条目的移除按钮");
         });
         clickAt(ctx, point);
+    }
+
+    private static void verifyCreateAndReference(ClientGameTestContext ctx,
+                                                  Backend backend,
+                                                  TestDedicatedServerContext server,
+                                                  String projectId,
+                                                  GuiStagingAreaEditorNormal editor,
+                                                  int fixtureWarehouseId) {
+        DemoStepLogger.mark("create-and-reference");
+        String createdName = "Popup-created-" + System.nanoTime();
+        GuiWarehouseRefPopup popup = ctx.computeOnClient(client -> {
+            if (ClientScreenAccess.currentScreen(client) != editor) {
+                throw new AssertionError("新建并引用前父编辑器不是当前界面");
+            }
+            GuiWarehouseRefPopup opened = new GuiWarehouseRefPopup(projectId);
+            GuiBase.openGui(opened);
+            return opened;
+        });
+        if (!waitFor(ctx, () -> ctx.computeOnClient(client ->
+                ClientScreenAccess.currentScreen(client) == popup
+                        && popupHasWarehouse(popup, fixtureWarehouseId)))) {
+            throw new AssertionError("新建并引用弹窗未加载仓库列表");
+        }
+        double[] createPoint = ctx.computeOnClient(client -> {
+            ButtonBase button = findButtonByLabel(popup,
+                    fi.dy.masa.malilib.util.StringUtils.translate(
+                            "syncmaterial.gui.button.create_and_reference_warehouse"));
+            if (button == null || !Boolean.TRUE.equals(field(button, "enabled"))) {
+                throw new AssertionError("弹窗缺少可用的“新建并引用”按钮");
+            }
+            return toScreenPoint(client, button.getX() + button.getWidth() / 2.0,
+                    button.getY() + button.getHeight() / 2.0);
+        });
+        clickAt(ctx, createPoint);
+        if (!waitFor(ctx, () -> ctx.computeOnClient(client ->
+                ClientScreenAccess.currentScreen(client) instanceof GuiTextInput))) {
+            throw new AssertionError("新建并引用未打开名称输入弹窗");
+        }
+        ctx.getInput().typeChars(createdName);
+        ctx.getInput().pressKey(257);
+        if (!waitFor(ctx, () -> ctx.computeOnClient(client ->
+                StagingAreaSelector.getInstance().isActive()
+                        && ClientScreenAccess.currentScreen(client) == null))) {
+            throw new AssertionError("新建并引用名称提交后选区未激活");
+        }
+        BlockPos pos1 = StagingAreaDimensionScenario.setCornerByRealClick(ctx, server, true);
+        BlockPos pos2 = StagingAreaDimensionScenario.setCornerByRealClick(ctx, server, false);
+        ctx.getInput().pressKey(257);
+        if (!waitFor(ctx, () -> backend.findWarehouseId(server, createdName) > 0)) {
+            throw new AssertionError("新建并引用未在服务端创建仓库");
+        }
+        int createdId = backend.findWarehouseId(server, createdName);
+        if (!waitFor(ctx, () -> backend.projectReferences(server, projectId, createdId))) {
+            throw new AssertionError("新建并引用未自动添加项目引用: warehouse=" + createdId);
+        }
+        if (!waitFor(ctx, () -> ctx.computeOnClient(client ->
+                ClientScreenAccess.currentScreen(client) == editor
+                        && editorHasRef(editor, createdId)))) {
+            throw new AssertionError("新建并引用完成后未返回编辑器或引用列表未刷新: warehouse="
+                    + createdId);
+        }
+        if (!editorHasRef(editor, createdId)) {
+            throw new AssertionError("编辑器仓库引用列表缺少新建仓库 " + createdId);
+        }
+        SyncMaterial.LOGGER.info("UI_INPUT create_and_reference warehouse={} pos1={} pos2={}",
+                createdId, pos1, pos2);
+        backend.cleanupWarehouse(server, createdId);
+        if (!waitFor(ctx, () -> backend.findWarehouseId(server, createdName) <= 0)) {
+            throw new AssertionError("新建并引用测试清理仓库失败");
+        }
+    }
+
+    private static ButtonBase findButtonByLabel(GuiBase gui, String label) {
+        Object value = field(gui, "buttons");
+        if (!(value instanceof List<?> buttons)) return null;
+        for (Object candidate : buttons) {
+            if (!(candidate instanceof ButtonBase button)) continue;
+            Object display = field(button, "displayString");
+            String text = display == null ? "" : display.toString();
+            if (text.equals(label) || text.contains(label)) return button;
+        }
+        return null;
     }
 
     private static void clickAt(ClientGameTestContext ctx, double[] point) {

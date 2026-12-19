@@ -597,7 +597,43 @@
       "syncmaterial.gui.tooltip.dimension.other",
       "syncmaterial.gui.tooltip.tag.pending",
       "syncmaterial.gui.tooltip.tag.stale",
-      "syncmaterial.gui.tooltip.tag.unverified"
+      "syncmaterial.gui.tooltip.tag.unverified",
+      "syncmaterial.gui.team.result.success",
+      "syncmaterial.gui.team.result.failed",
+      "syncmaterial.gui.team.result.unconfirmed",
+      "syncmaterial.gui.team.result.incomplete",
+      "syncmaterial.gui.team.result.partial_success",
+      "syncmaterial.gui.team.result.succeeded_targets",
+      "syncmaterial.gui.team.result.succeeded_with_reason",
+      "syncmaterial.gui.team.result.label_with_targets_and_reason",
+      "syncmaterial.gui.team.result.label_with_targets",
+      "syncmaterial.gui.team.result.label_with_reason",
+      "syncmaterial.gui.team.result.base_with_details",
+      "syncmaterial.gui.team.result.details_separator",
+      "syncmaterial.gui.team.result.names_separator",
+      "syncmaterial.gui.team.result.actual_unchanged",
+      "syncmaterial.gui.team.result.actual_changed",
+      "syncmaterial.gui.team.error.screen_closed",
+      "syncmaterial.gui.team.error.rate_limited",
+      "syncmaterial.gui.team.error.send_failed",
+      "syncmaterial.gui.team.error.invalid_player",
+      "syncmaterial.gui.team.error.unknown_action",
+      "syncmaterial.gui.team.error.project_busy",
+      "syncmaterial.gui.team.error.legacy_busy",
+      "syncmaterial.gui.team.error.request_ids_exhausted",
+      "syncmaterial.gui.team.error.not_connected",
+      "syncmaterial.gui.team.error.invalid_project",
+      "syncmaterial.gui.team.error.materials_unavailable",
+      "syncmaterial.gui.team.error.project_switched",
+      "syncmaterial.gui.team.error.too_many_players",
+      "syncmaterial.gui.team.error.transfer_invalid",
+      "syncmaterial.gui.team.error.owner_action_invalid",
+      "syncmaterial.gui.team.error.toggle_invalid",
+      "syncmaterial.gui.team.error.assign_invalid",
+      "syncmaterial.gui.team.error.kick_invalid",
+      "syncmaterial.gui.team.error.direct_unsupported",
+      "syncmaterial.gui.team.error.scale_limit",
+      "syncmaterial.gui.team.error.invalid_arguments"
     ],
     "placeholders": {
       "syncmaterial.gui.button.hud_toggle": {
@@ -708,6 +744,30 @@
       },
       "syncmaterial.message.protocol.server_newer": {
         "s": 1
+      },
+      "syncmaterial.gui.team.result.partial_success": {
+        "s": 1
+      },
+      "syncmaterial.gui.team.result.succeeded_targets": {
+        "s": 1
+      },
+      "syncmaterial.gui.team.result.succeeded_with_reason": {
+        "s": 2
+      },
+      "syncmaterial.gui.team.result.label_with_targets_and_reason": {
+        "s": 3
+      },
+      "syncmaterial.gui.team.result.label_with_targets": {
+        "s": 2
+      },
+      "syncmaterial.gui.team.result.label_with_reason": {
+        "s": 2
+      },
+      "syncmaterial.gui.team.result.base_with_details": {
+        "s": 2
+      },
+      "syncmaterial.gui.team.result.actual_changed": {
+        "d": 1
       }
     }
   }

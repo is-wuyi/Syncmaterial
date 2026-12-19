@@ -115,12 +115,12 @@ class PlayerSelectDialogStateTest {
         assertTrue(zh.contains("\"syncmaterial.gui.button.kick\": \"移除认领\""), zh);
         assertTrue(zh.contains("\"syncmaterial.gui.title.select_kick_player\": \"移除认领\""), zh);
         assertTrue(zh.contains("不会移出服务器"), zh);
-        assertTrue(zh.contains("可多选玩家") && zh.contains("每位选中玩家") && zh.contains("全部所选材料"), zh);
+        assertTrue(zh.contains("每位选中的玩家共同完成收集全部所选材料"), zh);
         assertTrue(zh.contains("\"syncmaterial.gui.hint.select_player\": \"暂无可选玩家\""), zh);
         assertFalse(zh.contains("踢出"), "界面文案不再使用“踢出”表述");
         assertTrue(en.contains("\"syncmaterial.gui.button.kick\": \"Remove Claims\""), en);
         assertTrue(en.contains("no server kick"), en);
-        assertTrue(en.contains("each gets every selected material"), en);
+        assertTrue(en.contains("Selected players work together to collect all selected materials"), en);
         assertTrue(en.contains("\"syncmaterial.gui.hint.select_player\": \"No players available\""), en);
     }
 

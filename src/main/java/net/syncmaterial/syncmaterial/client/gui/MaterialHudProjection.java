@@ -41,6 +41,8 @@ public final class MaterialHudProjection {
         WAREHOUSE_EMPTY("syncmaterial.gui.hint.warehouse_empty"),
         /** 团队总量已够，但备货区还没收到。 */
         TEAM_COLLECTED_AWAITING_STAGING("syncmaterial.gui.material_status.team_collected"),
+        /** 团队总量已够，但项目尚未配置备货区，没有可送达目标。 */
+        TEAM_COLLECTED_NO_STAGING("syncmaterial.gui.material_status.team_collected_no_staging"),
         /** 备货区已能满足全部已认领需求。 */
         STAGING_READY("syncmaterial.gui.material_status.staging_ready"),
         /** 区域库存未知/过期，不能确认已备齐或已收集。 */
@@ -106,6 +108,14 @@ public final class MaterialHudProjection {
                                 boolean pickupMode,
                                 Map<String, Long> liveCounts,
                                 boolean preparationKnown) {
+        return compute(views, pickupMode, liveCounts, preparationKnown, true);
+    }
+
+    public static Model compute(List<ProjectProgressMaterialView> views,
+                                boolean pickupMode,
+                                Map<String, Long> liveCounts,
+                                boolean preparationKnown,
+                                boolean hasStagingAreas) {
         Objects.requireNonNull(views, "views");
 
         List<PickupModeState.MaterialSnapshot> snapshots = pickupMode
@@ -158,7 +168,7 @@ public final class MaterialHudProjection {
 
         EmptyState emptyState = rows.isEmpty()
                 ? classifyEmpty(views, pickupMode, pickupNeeds, anyDemand, claimedCount,
-                        allClaimedZeroDemand, completionTrusted)
+                        allClaimedZeroDemand, completionTrusted, hasStagingAreas)
                 : EmptyState.NONE;
 
         // 只有"本人已认领且确有需求"时，区域库存未知才影响 HUD 结论；
@@ -174,7 +184,8 @@ public final class MaterialHudProjection {
                                             boolean anyDemand,
                                             int claimedCount,
                                             boolean allClaimedZeroDemand,
-                                            boolean completionTrusted) {
+                                            boolean completionTrusted,
+                                            boolean hasStagingAreas) {
         // 零需求独立于区域新鲜度，和 MaterialRowStatus 的判定顺序保持一致。
         if (!anyDemand) {
             return EmptyState.NO_DEMAND;
@@ -208,7 +219,8 @@ public final class MaterialHudProjection {
             }
             // 团队总量已够时，可取数自然为 0 的原因不是仓库没货，而是还没送达备货区。
             return teamCollected
-                    ? EmptyState.TEAM_COLLECTED_AWAITING_STAGING
+                    ? (hasStagingAreas ? EmptyState.TEAM_COLLECTED_AWAITING_STAGING
+                            : EmptyState.TEAM_COLLECTED_NO_STAGING)
                     : EmptyState.WAREHOUSE_EMPTY;
         }
 
@@ -222,7 +234,8 @@ public final class MaterialHudProjection {
         }
         return stagingReady
                 ? EmptyState.STAGING_READY
-                : EmptyState.TEAM_COLLECTED_AWAITING_STAGING;
+                : (hasStagingAreas ? EmptyState.TEAM_COLLECTED_AWAITING_STAGING
+                        : EmptyState.TEAM_COLLECTED_NO_STAGING);
     }
 
     /** 视图到取货计算输入的适配；字段名与 {@link PickupModeState.MaterialSnapshot} 一致。 */

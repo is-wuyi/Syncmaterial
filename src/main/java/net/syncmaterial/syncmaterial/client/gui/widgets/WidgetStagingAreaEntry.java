@@ -26,6 +26,8 @@ import net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorSubRegion;
 import net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorNormal;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaEditorGui;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaEntry;
+import net.syncmaterial.syncmaterial.client.gui.AreaStatusTags;
+import net.syncmaterial.syncmaterial.client.gui.MaterialListLayout;
 import net.syncmaterial.syncmaterial.network.StagingAreaConfigC2SPacket.AreaData;
 import net.syncmaterial.syncmaterial.selection.AreaSelection;
 import net.syncmaterial.syncmaterial.selection.Box;
@@ -44,6 +46,7 @@ public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry
     private final StagingAreaEntry entryData;
     private final boolean isOdd;
     private final int buttonsStartX;
+    private final List<AreaStatusTags.Hit> tagHits = new java.util.ArrayList<>();
     public WidgetStagingAreaEntry(int x, int y, int width, int height, boolean isOdd,
             StagingAreaEntry entry, int listIndex, AreaSelection selection, WidgetListStagingAreas parent)
     {
@@ -69,7 +72,7 @@ public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry
     }
 
     /** 维度 ID 去掉命名空间前缀，界面上更紧凑 */
-    static String shortWorldName(String worldId)
+    public static String shortWorldName(String worldId)
     {
         int idx = worldId.indexOf(':');
         return idx >= 0 && idx < worldId.length() - 1 ? worldId.substring(idx + 1) : worldId;
@@ -115,32 +118,49 @@ public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry
             RenderUtils.drawOutline(drawContext, this.x, this.y, this.width, this.height, 0xFFE0E0E0);
         }
 
-        // Phase 5: 来源标签
-        String sourceTag = "[备货区] ";
-        int sourceColor = 0xFF55FF55; // 绿色
-        int tagWidth = fi.dy.masa.malilib.util.StringUtils.getStringWidth(sourceTag);
-        this.drawString(drawContext, this.x + 2, this.y + 7, sourceColor, sourceTag);
+        // 来源标签、名称坐标与右侧彩色维度/新鲜度标签，窄行时优先保留标签
+        this.tagHits.clear();
+        int right = this.buttonsStartX - 6;
+        int tagY = this.y + (this.height - AreaStatusTags.tagHeight()) / 2;
+        String world = this.entryData.world();
+        Integer serverId = this.parent.getEditorGui().getAreaServerId(this.entryData.name());
+        String status = serverId == null ? null
+                : AreaStatusTags.warningStatusForArea(serverId, this.parent.getEditorGui().getSchematicId());
+        String statusLabel = AreaStatusTags.statusLabel(status);
+        String dimensionLabel = world != null && !world.isEmpty()
+                ? AreaStatusTags.dimensionLabel(world) : null;
+        int tagsWidth = 0;
+        if (dimensionLabel != null) tagsWidth += AreaStatusTags.tagWidth(dimensionLabel);
+        if (statusLabel != null) {
+            if (tagsWidth > 0) tagsWidth += AreaStatusTags.tagGap();
+            tagsWidth += AreaStatusTags.tagWidth(statusLabel);
+        }
+        int tagX = Math.max(this.x + 2, right - tagsWidth);
 
-        // Display: "备货区名称  [x1,y1,z1]~[x2,y2,z2]"
+        String sourceTag = AreaStatusTags.sourceLabel(false);
+        AreaStatusTags.drawTag(drawContext, this.x + 2, tagY, sourceTag,
+                AreaStatusTags.sourceColor(false), null);
+        int cursorX = this.x + 2 + AreaStatusTags.tagWidth(sourceTag) + 4;
         String display = fi.dy.masa.malilib.util.StringUtils.translate(
                 "syncmaterial.gui.label.area_entry_display",
                 this.entryData.name(),
                 this.entryData.x1(), this.entryData.y1(), this.entryData.z1(),
                 this.entryData.x2(), this.entryData.y2(), this.entryData.z2());
-        this.drawString(drawContext, this.x + 2 + tagWidth, this.y + 7, 0xFFFFFFFF, display);
+        String clipped = MaterialListLayout.clipText(display, Math.max(0, tagX - cursorX - 4),
+                fi.dy.masa.malilib.util.StringUtils::getStringWidth).text();
+        this.drawString(drawContext, cursorX, this.y + 7, 0xFFFFFFFF, clipped);
 
-        String world = this.entryData.world();
-        if (world != null && !world.isEmpty())
-        {
-            // 与玩家当前维度不一致时标黄，提示线框和扫描都不会在此维度生效
-            var clientPlayer = net.minecraft.client.Minecraft.getInstance().player;
-            String currentWorld = clientPlayer != null
-                    ? net.syncmaterial.syncmaterial.compat.McCompat.dimensionId(clientPlayer.level())
-                    : null;
-            int color = world.equals(currentWorld) ? 0xFF888888 : 0xFFFFAA00;
-            this.drawString(drawContext,
-                    this.x + 2 + tagWidth + fi.dy.masa.malilib.util.StringUtils.getStringWidth(display),
-                    this.y + 7, color, "  @" + shortWorldName(world));
+        String currentWorld = AreaStatusTags.currentDimension();
+        if (dimensionLabel != null) {
+            int width = AreaStatusTags.tagWidth(dimensionLabel);
+            this.tagHits.add(AreaStatusTags.drawTag(drawContext, tagX, tagY, dimensionLabel,
+                    AreaStatusTags.dimensionColor(world, currentWorld),
+                    AreaStatusTags.dimensionTooltipKey(world, currentWorld)));
+            tagX += width + AreaStatusTags.tagGap();
+        }
+        if (statusLabel != null) {
+            this.tagHits.add(AreaStatusTags.drawTag(drawContext, tagX, tagY, statusLabel,
+                    AreaStatusTags.statusColor(status), AreaStatusTags.statusTooltipKey(status)));
         }
 
         super.render(drawContext, mouseX, mouseY, selected);
@@ -153,6 +173,7 @@ public class WidgetStagingAreaEntry extends WidgetListEntryBase<StagingAreaEntry
     /*public void postRenderHovered(GuiGraphics drawContext, int mouseX, int mouseY, boolean selected)
     *///?}
     {
+        if (AreaStatusTags.drawHitTooltip(drawContext, mouseX, mouseY, this.tagHits)) return;
         List<String> text = new java.util.ArrayList<>();
 
         text.add(String.format("§l%s", this.entryData.name()));

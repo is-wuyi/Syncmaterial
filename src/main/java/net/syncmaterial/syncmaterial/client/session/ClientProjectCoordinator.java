@@ -22,6 +22,8 @@ import net.syncmaterial.syncmaterial.client.gui.GuiMaterialList;
 import net.syncmaterial.syncmaterial.client.gui.StagingAreaSelector;
 import net.syncmaterial.syncmaterial.client.gui.SyncMaterialList;
 import net.syncmaterial.syncmaterial.client.render.StagingAreaRenderer;
+import net.syncmaterial.syncmaterial.core.AreaDefinition;
+import net.syncmaterial.syncmaterial.core.AreaKind;
 import net.syncmaterial.syncmaterial.core.ProjectViewAction;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
 import net.syncmaterial.syncmaterial.network.ClientProtocolState;
@@ -570,6 +572,8 @@ public final class ClientProjectCoordinator {
             if (!store.valid()) {
                 this.previewModel.invalidateProjectProgress();
             } else {
+                store.configuration("LIST").ifPresent(areas ->
+                        this.previewModel.setHasStagingAreas(hasStagingAreas(areas)));
                 store.progress().ifPresent(this.previewModel::applyProjectProgress);
             }
             return;
@@ -581,9 +585,13 @@ public final class ClientProjectCoordinator {
             StagingAreaRenderer renderer = StagingAreaRenderer.getInstance();
             renderer.activateProject(projectId);
             if (store.valid()) {
-                store.configuration("LIST").ifPresent(areas ->
-                        renderer.applyProjectConfiguration(projectId, areas,
-                                store.configurationSequence("LIST"), accepted));
+                store.configuration("LIST").ifPresent(areas -> {
+                    if (this.model != null && projectId.equals(this.model.getSchematicId())) {
+                        this.model.setHasStagingAreas(hasStagingAreas(areas));
+                    }
+                    renderer.applyProjectConfiguration(projectId, areas,
+                            store.configurationSequence("LIST"), accepted);
+                });
                 store.configuration("LIST_WAREHOUSE_REFS").ifPresent(areas ->
                         renderer.applyWarehouseReferences(projectId, areas));
             } else if (this.model != null && projectId.equals(this.model.getSchematicId())) {
@@ -631,6 +639,10 @@ public final class ClientProjectCoordinator {
                 this.materialScreen.onRescanResponse(packet.success(), packet.message());
                 return;
             }
+        }
+        if (packet.action() == ProjectViewAction.AREA_CONFIG && packet.success()) {
+            // Editors render their own save state; write ACKs must not add a second success toast.
+            return;
         }
         String message;
         if (packet.result() == ProjectViewS2CPacket.Result.OPERATION
@@ -746,6 +758,9 @@ public final class ClientProjectCoordinator {
 
     public void deleted(String projectId) {
         if (this.closed || projectId == null) return;
+        Minecraft mc = Minecraft.getInstance();
+        Screen beforeDeletion = ClientScreenAccess.currentScreen(mc);
+        GuiMaterialList previewScreenBefore = this.previewScreen;
         boolean previewDeleted = projectId.equals(this.pendingPreviewCloseProject);
         String previewTitle = this.pendingPreviewCloseTitle;
         boolean previewLoaded = this.pendingPreviewCloseLoaded;
@@ -769,24 +784,18 @@ public final class ClientProjectCoordinator {
         if (selection != null && projectId.equals(selection.projectId())) {
             StagingAreaSelector.getInstance().discard();
         }
-        Minecraft mc = Minecraft.getInstance();
         Screen visible = ClientScreenAccess.currentScreen(mc);
-        boolean deletedProjectScreen = switch (visible) {
-            case null -> false;
-            case net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorNormal editor ->
-                    projectId.equals(editor.getSchematicId());
-            case net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorSubRegion editor ->
-                    projectId.equals(editor.getSchematicId());
-            case net.syncmaterial.syncmaterial.client.gui.GuiWarehouseRefPopup popup ->
-                    projectId.equals(popup.getSchematicId());
-            case GuiMaterialList gui -> projectId.equals(gui.getSchematicId());
-            default -> false;
-        };
+        // Include dialogs whose parent chain belongs to the deleted project, so cancel/submit
+        // cannot reopen a disposed material or editor screen.
+        boolean deletedProjectScreen = screenChainMatchesProject(visible, projectId);
         if (deletedProjectScreen) ClientScreenAccess.showScreen(mc, null);
         if (previewDeleted && (this.model == null || !projectId.equals(this.model.getSchematicId()))) {
             // Explain the preview's disappearance and return to the surviving material page;
             // never open a material page for an unrelated project.
-            boolean returnedToActive = this.model != null;
+            boolean previewAffectedVisible = beforeDeletion == null
+                    || beforeDeletion == previewScreenBefore
+                    || screenChainMatchesProject(beforeDeletion, projectId);
+            boolean returnedToActive = this.model != null && previewAffectedVisible;
             if (returnedToActive) showMaterialScreen();
             if (previewLoaded) {
                 fi.dy.masa.malilib.util.InfoUtils.showGuiOrActionBarMessage(
@@ -918,5 +927,34 @@ public final class ClientProjectCoordinator {
 
     private static boolean supportsViews() {
         return ClientProtocolState.serverSupports(ProtocolVersion.SCOPED_PROJECT_VIEWS);
+    }
+
+    private static boolean hasStagingAreas(List<AreaDefinition> areas) {
+        return areas != null && areas.stream().anyMatch(area -> area.kind() == AreaKind.STAGING_AREA);
+    }
+
+    /** True when the visible screen or any parent dialog belongs to the given project. */
+    private static boolean screenChainMatchesProject(Screen visible, String projectId) {
+        Screen cursor = visible;
+        int guard = 0;
+        while (cursor != null && guard++ < 16) {
+            if (screenMatchesProject(cursor, projectId)) return true;
+            cursor = cursor instanceof GuiBase gui ? gui.getParent() : null;
+        }
+        return false;
+    }
+
+    private static boolean screenMatchesProject(Screen visible, String projectId) {
+        return switch (visible) {
+            case null -> false;
+            case net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorNormal editor ->
+                    projectId.equals(editor.getSchematicId());
+            case net.syncmaterial.syncmaterial.client.gui.GuiStagingAreaEditorSubRegion editor ->
+                    projectId.equals(editor.getSchematicId());
+            case net.syncmaterial.syncmaterial.client.gui.GuiWarehouseRefPopup popup ->
+                    projectId.equals(popup.getSchematicId());
+            case GuiMaterialList gui -> projectId.equals(gui.getSchematicId());
+            default -> false;
+        };
     }
 }

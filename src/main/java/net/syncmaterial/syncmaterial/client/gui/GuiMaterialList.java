@@ -69,6 +69,20 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
                 + (this.freshnessWarnings.isEmpty() ? 0 : WARNING_LINE_HEIGHT);
     }
 
+    private boolean hudMasterEnabled() {
+        return net.syncmaterial.syncmaterial.client.config.Configs.Generic.HUD_ENABLED.getBooleanValue();
+    }
+
+    private String hudToggleLabel() {
+        if (!this.hudMasterEnabled()) {
+            return StringUtils.translate("syncmaterial.gui.button.hud_toggle",
+                    StringUtils.translate("syncmaterial.gui.label.global_switch_off"));
+        }
+        return StringUtils.translate("syncmaterial.gui.button.hud_toggle",
+                StringUtils.translate(this.materialList.getHudRenderer().getShouldRender()
+                        ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"));
+    }
+
     private int contentTop() {
         return CONTENT_TOP + Math.max(0, this.toolbarRows() - 1) * 22 + this.warningHeight();
     }
@@ -102,9 +116,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
             widths.add(StringUtils.getStringWidth(StringUtils.translate(
                     "syncmaterial.gui.button.set_as_current")) + 10);
         } else {
-            widths.add(StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.hud_toggle",
-                    StringUtils.translate(this.materialList.getHudRenderer().getShouldRender()
-                            ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"))) + 10);
+            widths.add(StringUtils.getStringWidth(this.hudToggleLabel()) + 10);
             widths.add(StringUtils.getStringWidth(StringUtils.translate("syncmaterial.gui.button.pickup_mode",
                     StringUtils.translate(this.isPickupMode()
                             ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"))) + 10);
@@ -486,15 +498,18 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
     }
 
     private int createButtonToggleHud(int x, int y) {
-        String label = StringUtils.translate("syncmaterial.gui.button.hud_toggle",
-                StringUtils.translate(this.materialList.getHudRenderer().getShouldRender() ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off"));
+        boolean masterEnabled = this.hudMasterEnabled();
+        String label = this.hudToggleLabel();
         ButtonGeneric button = new ButtonGeneric(x, y, -1, false, label);
+        if (!masterEnabled) {
+            button.setEnabled(false);
+            button.setHoverStrings(StringUtils.translate("syncmaterial.gui.hint.global_switch_off"));
+        }
         this.addButton(button, (btn, mouseButton) -> {
             this.materialList.getHudRenderer().toggleShouldRender();
             net.syncmaterial.syncmaterial.client.session.ClientSessionManager.current()
                     .ifPresent(session -> session.hudVisible(this.materialList.getHudRenderer().getShouldRender()));
-            btn.setDisplayString(StringUtils.translate("syncmaterial.gui.button.hud_toggle",
-                    StringUtils.translate(this.materialList.getHudRenderer().getShouldRender() ? "syncmaterial.gui.label.toggle_on" : "syncmaterial.gui.label.toggle_off")));
+            btn.setDisplayString(this.hudToggleLabel());
         });
         footerControls.add(button);
         return button.getWidth();
@@ -1075,7 +1090,7 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
             warningY += 18;
         }
         if (!freshnessWarnings.isEmpty()) {
-            renderFreshnessWarnings(drawContext, warningY);
+            renderFreshnessWarnings(drawContext, warningY, mouseX, mouseY);
         }
 
         // 右栏动态文本：已选材料数（勾选实时变，不能走 initGui 静态标签）
@@ -1142,9 +1157,9 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
      * 在列表上方显示数据新鲜度警告
      */
     //? if >=26.2 {
-    private void renderFreshnessWarnings(GuiContext drawContext, int y) {
+    private void renderFreshnessWarnings(GuiContext drawContext, int y, int mouseX, int mouseY) {
     //?} else {
-    /*private void renderFreshnessWarnings(GuiGraphics drawContext, int y) {
+    /*private void renderFreshnessWarnings(GuiGraphics drawContext, int y, int mouseX, int mouseY) {
     *///?}
         int x = 12;
         int bgColor = 0xA0FF8800; // 橙色半透明背景
@@ -1159,6 +1174,10 @@ public class GuiMaterialList extends GuiListBase<MaterialListEntry, WidgetMateri
                 StringUtils::getStringWidth).text();
         drawContext.fill(x, y, x + boxWidth, y + boxHeight, bgColor);
         drawContext.drawString(this.mc.font, displayed, x + 4, y + 3, textColor, false);
+        if (mouseX >= x && mouseX <= x + boxWidth && mouseY >= y && mouseY <= y + boxHeight) {
+            fi.dy.masa.malilib.render.RenderUtils.drawHoverText(drawContext, mouseX, mouseY,
+                    java.util.List.of(text));
+        }
     }
 
     @Override

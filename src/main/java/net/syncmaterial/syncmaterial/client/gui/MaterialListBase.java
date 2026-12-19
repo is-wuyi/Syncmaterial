@@ -28,6 +28,12 @@ public abstract class MaterialListBase
         return true;
     }
 
+    /** Whether the project has at least one configured staging area; unknown before config arrives counts as configured. */
+    public boolean hasStagingAreas()
+    {
+        return true;
+    }
+
     public MaterialListHudRenderer getHudRenderer()
     {
         return this.hudRenderer;
