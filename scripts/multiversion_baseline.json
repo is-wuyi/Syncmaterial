@@ -578,7 +578,26 @@
       "syncmaterial.gui.tooltip.area_overlap_warning",
       "syncmaterial.gui.tooltip.self_claim_disabled",
       "syncmaterial.message.protocol.client_too_old",
-      "syncmaterial.message.protocol.server_newer"
+      "syncmaterial.message.protocol.server_newer",
+      "syncmaterial.gui.button.create_and_reference_warehouse",
+      "syncmaterial.gui.empty.materials_loading",
+      "syncmaterial.gui.empty.no_joined_materials",
+      "syncmaterial.gui.empty.no_matching_materials",
+      "syncmaterial.gui.empty.no_materials_yet",
+      "syncmaterial.gui.hint.global_switch_off",
+      "syncmaterial.gui.label.global_switch_off",
+      "syncmaterial.gui.material_status.team_collected_no_staging",
+      "syncmaterial.gui.tag.dimension.overworld",
+      "syncmaterial.gui.tag.dimension.the_end",
+      "syncmaterial.gui.tag.dimension.the_nether",
+      "syncmaterial.gui.tag.pending",
+      "syncmaterial.gui.tag.stale",
+      "syncmaterial.gui.tag.unverified",
+      "syncmaterial.gui.tooltip.dimension.current",
+      "syncmaterial.gui.tooltip.dimension.other",
+      "syncmaterial.gui.tooltip.tag.pending",
+      "syncmaterial.gui.tooltip.tag.stale",
+      "syncmaterial.gui.tooltip.tag.unverified"
     ],
     "placeholders": {
       "syncmaterial.gui.button.hud_toggle": {
