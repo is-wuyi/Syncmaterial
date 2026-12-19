@@ -8,17 +8,17 @@
 
 | 项目 | 状态 |
 |---|---|
-| 最近核对日期 | 2026-12-18 |
-| 当前阶段 | beta.22定向性能与健壮性改进已完成，默认Foundation与单业务实现，本地、验证与主线CI均通过；历史兼容与正式发布延后 |
-| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta22-targeted-final` |
-| 最新已验收实现 | [`d4faa7b`](https://github.com/is-wuyi/Syncmaterial/commit/d4faa7bc4d962d8ad4882e555190f19f90f1dd97)：beta.22定向性能与健壮性改进，本地、验证与主线CI通过并已集成，详见§4ZF |
+| 最近核对日期 | 2026-12-19 |
+| 当前阶段 | beta.23界面反馈修复、区域标签与多语言已完成，默认Foundation与单业务实现，本地、验证与主线CI均通过；历史兼容与正式发布延后 |
+| 开发分支 | `rewrite/backend-foundation`；本批整合于 `validation/beta23-ux-final` |
+| 最新已验收实现 | [`1fdceab`](https://github.com/is-wuyi/Syncmaterial/commit/1fdceab5ab58c82e030618fc96e3fa3d8a8acaf2)：beta.23界面反馈、区域状态与多语言修复，本地、验证与主线CI通过并已集成，详见§4ZG |
 | CI演示试点 | [`08e7d39`](https://github.com/is-wuyi/Syncmaterial/commit/08e7d39f7f73ced932d36f38d026455d9758178b)：真实录制、GIF／MP4、独立Pages发布，[CI 45549278491](https://github.com/is-wuyi/Syncmaterial/actions/runs/45549278491)全部10项通过 |
-| 实现版本 | 0.4.0-beta.22本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
+| 实现版本 | 0.4.0-beta.23本地、验证与主线CI通过；协议5／最低兼容1／Foundation schema3不变 |
 | 运行时支持 | Minecraft 1.21.7、1.21.8、26.2；共享业务只维护一份，各节点分别构建和验收 |
 | 默认后端 | **切换为 Foundation**；旧后端业务按删除DAG退场，不再维持双后端默认路径 |
-| 本批范围 | GUI／渲染热路径、网络异常边界、SQLite关闭与测试支撑的定向改进；不迁移旧库、不恢复历史兼容、不进入正式发布 |
+| 本批范围 | 界面反馈、返回路径、选择弹窗、空态、总开关、区域维度／旧数据标签、新建并引用仓库与客户端多语言；取货指示器不改，滚轮保持MaLiLib既有行为；不迁移旧库、不进入正式发布 |
 | 当前边界 | 旧库不导入／迁移／覆盖／删除原文件；历史协议与客户端兼容延至稳定版后；WP11与正式发布待全部任务完成后另行评估 |
-| 发布状态 | beta.22已集成主开发分支，主线CI全部成功且Foundation demo-pages已部署；未打tag、未release、未部署正式服，历史兼容延后 |
+| 发布状态 | beta.23已集成主开发分支，主线CI全部成功且Foundation demo-pages已部署；未打tag、未release、未部署正式服，历史兼容延后 |
 
 当前 Foundation 已接通材料导入／查询、基础认领与在线库存、区域配置／仓库引用、被动扫描、去重库存和新鲜度，以及负责人写操作、批量分配、按材料踢人、玩家目录。WP5 管理闭环、WP6／WP7 的团队收集／订阅／生产主清单与 WP8 客户端会话及状态迁移均已完成，WP10 旧业务已实际退场（beta.20，见§4ZD）；WP1 覆盖清单、WP9 职责收敛与 WP11 全仓终态验收尚未完成，不能据此宣称全项目重构完成。
 
@@ -430,6 +430,19 @@
 - **测试与媒体证据**：shared 543项，1.21.7／1.21.8各995项、26.2为992项；每节点服务端41＋19、客户端33＋13，完整客户端共138项，缺依赖双后端通过。完整[播放页](https://is-wuyi.github.io/Syncmaterial/demos/47623318852/)为33／33 PASS，commit `85f172a` 与beta.6一致；原始和标注MP4约241.77秒、854×480、7253帧，全部素材SHA-256匹配，raw/demo MP4及GIF的Range请求均返回206。
 - **范围边界**：协议5、最低兼容1、schema3、默认legacy与旧库隔离不变，不做多项目同时活跃，不进入WP10，不打tag、不release、不部署正式服。
 
+## 4ZG. beta.23 界面反馈修复、区域标签与多语言（本地、验证与主线CI通过）
+
+以beta.22最终主线`78ee087`为基线，按用户2026-12-18／19反馈修复界面反馈、返回路径、选择弹窗、空态、开关、区域状态和多语言；保留协议5／最低兼容1、schema 3与默认Foundation边界。
+
+- **反馈与返回路径**：团队操作展示完整成功／部分成功／失败／未确认及实际变更数，部分成功清除已成功目标勾选并保留失败目标；已加载项目删除与缺失／未就绪区分，预览关闭与删除回到活动材料页；LIST只读响应与AREA_CONFIG写入成功不再叠加“操作已生效”，RESCAN仅提示一次；仓库管理返回主菜单；项目删除清理父链上的玩家选择／文本弹窗，避免取消后重新显示已销毁的旧材料页。
+- **选择与文案**：玩家选择弹窗搜索框Enter只刷新不提交，提交条件统一；踢出改为移除认领；分配提示改为“每位选中的玩家共同完成收集全部所选材料”。
+- **区域与仓库体验**：备货区、仓库管理与编辑器引用列表改用彩色维度／旧数据标签并支持悬停解释；HUD和仓库线框总开关关闭时局部按钮禁用并显示“总开关已关闭”；无备货区时行与HUD显示“已凑齐 · 备货区未配置”；材料列表空态区分加载／无匹配／未加入／暂无材料；仓库引用弹窗新增“新建并引用”，真实按钮→名称输入→准星选区→自动建立引用→返回编辑器的完整界面回归通过。
+- **多语言与边界**：8语言扩展至259键，团队反馈与错误文案全部接入语言键；客户端用户可见硬编码中文已清理。服务端协议／扫描原始中文按线格式兼容保留，待后续能力协商迁移。取货指示器本批不改代码；滚轮保持MaLiLib既有行为，未引入全局按钮Mixin，Litematica不受影响。
+- **本地完整验收**：2026-12-19最终候选执行`clean buildAllVersions checkAllVersions testAllClients testOptionalDependencies --no-build-cache`，37分29秒以`BUILD SUCCESSFUL`退出。统一严格守卫51／51通过，Python合同146项通过；shared 612项，平台791／791／788项（1.21.7／1.21.8／26.2），全部0跳过／失败／错误；每节点Foundation服务端19、客户端38，缺依赖每节点服务端3＋客户端1；SpotBugs shared 0、平台各2且无新增。三个beta.23 jar版本与Java 65／65／69、shared／SQLite嵌套及测试隔离通过。507份受控输入的验后逐文件SHA-256清单与实现提交一致，清单摘要为`9ff9fe2f3ab39d7046157684b06b5c4fa26ce493db0693d4b93148e12421d8ca`。
+- **验证与主线集成**：实现提交[`1fdceab`](https://github.com/is-wuyi/Syncmaterial/commit/1fdceab5ab58c82e030618fc96e3fa3d8a8acaf2)对应[验证CI 50453080815](https://github.com/is-wuyi/Syncmaterial/actions/runs/50453080815)，9项测试／汇总全部成功，demo-pages按验证分支规则跳过；随后快进`rewrite/backend-foundation`并推送，主线[CI 50454857396](https://github.com/is-wuyi/Syncmaterial/actions/runs/50454857396)的preflight、shared、三节点平台／客户端及统一summary、独立demo-pages全部成功。
+- **公开演示**：完整[Foundation离线演示](https://is-wuyi.github.io/Syncmaterial/demos/50454857396/)为1.21.8 Foundation 38个步骤全部PASS，commit `1fdceab5ab58c82e030618fc96e3fa3d8a8acaf2`与实现一致，公开素材仅含CI离线Player0／测试世界。
+- **验收修正与后续**：真实UI场景按新语义更新了“移除认领”按钮定位，并在场景开始前统一启用HUD／仓库线框总开关夹具；新增“新建并引用”真实按钮与选区全链路验证，同时验证弹窗全局租约在准星选区期间由会话按返回链保留。取货指示器与协议中文消息的后续设计不在本批实现范围。
+
 ## 4ZF. beta.22 定向性能与健壮性改进（本地、验证与主线CI通过）
 
 以beta.21最终主线`052a052`为基线，复核外部只读性能／维护性报告后按证据选择改造，不按行数或重复率进行全仓重写。
@@ -801,6 +814,7 @@ beta.9交付后复核beta.8的取货新鲜度边界：服务端虽拒绝将未�
 
 | 日期 | 批次 | 实现提交 | 提交／推送 | CI |
 |---|---|---|---|---|
+| 2026-12-19 | beta.23 界面反馈、区域标签与多语言 | [`1fdceab`](https://github.com/is-wuyi/Syncmaterial/commit/1fdceab5ab58c82e030618fc96e3fa3d8a8acaf2) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/50453080815)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/50454857396) |
 | 2026-12-18 | beta.22 定向性能与健壮性改进 | [`d4faa7b`](https://github.com/is-wuyi/Syncmaterial/commit/d4faa7bc4d962d8ad4882e555190f19f90f1dd97) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/50179580707)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/50181663151) |
 | 2026-12-17 | beta.21 WP11全仓终态验收 | [`00ba1f0`](https://github.com/is-wuyi/Syncmaterial/commit/00ba1f0b18ef79e675bc08084f2d0de0418e4e16) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49869603102)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49873281710) |
 | 2026-12-16 | beta.20 WP10旧业务实际退场与默认Foundation | [`1a66b07`](https://github.com/is-wuyi/Syncmaterial/commit/1a66b07274802366fe6fc2d520982f6323c45c9c) | 已提交、已推送验证及主开发分支 | [验证9项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49816261755)；[主线10项全成功](https://github.com/is-wuyi/Syncmaterial/actions/runs/49818470044) |
