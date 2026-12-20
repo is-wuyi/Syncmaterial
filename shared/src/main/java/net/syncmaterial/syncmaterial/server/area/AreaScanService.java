@@ -407,11 +407,6 @@ public final class AreaScanService implements AutoCloseable {
         // A fresh load is new evidence: retry immediately instead of waiting for a backoff.
         state.scanRetryAtNanos = 0;
         state.dirtyRetryAtNanos = 0;
-        if (!state.staleMarkInFlight) {
-            // The full read this load schedules supersedes any failed stale-mark retry.
-            state.stalePending = 0;
-            state.staleRetryAtNanos = 0;
-        }
         state.sequence++;
         if (!catalog.areasCovering(chunk).isEmpty()) {
             markScan(state, false);
@@ -439,17 +434,8 @@ public final class AreaScanService implements AutoCloseable {
             if (state.dirty != null) {
                 cancelDirtyOp(state.dirty);
             }
+            syncState(state);
         }
-
-        // Stale is physical coverage state, so it cannot depend on a project reference
-        // (an unreferenced warehouse would otherwise look known after a later reference).
-        if (catalog.areasCovering(chunk).isEmpty()) {
-            if (state != null) {
-                syncState(state);
-            }
-            return;
-        }
-        queueStale(state != null ? state : state(chunk), projectsForChunk(chunk));
     }
 
     public void containerChanged(ContainerKey key) {
@@ -597,11 +583,9 @@ public final class AreaScanService implements AutoCloseable {
         for (ChunkState state : new ArrayList<>(chunks.values())) {
             boolean scanDue = state.scanRetryAtNanos != 0 && now - state.scanRetryAtNanos >= 0;
             boolean dirtyDue = state.dirtyRetryAtNanos != 0 && now - state.dirtyRetryAtNanos >= 0;
-            boolean staleDue = state.stalePending > 0 && !state.staleMarkInFlight
-                    && state.staleRetryAtNanos != 0 && now - state.staleRetryAtNanos >= 0;
             boolean watermarkDue = state.watermarkPending > 0 && !state.watermarkReadInFlight
                     && state.watermarkRetryAtNanos != 0 && now - state.watermarkRetryAtNanos >= 0;
-            if (!scanDue && !dirtyDue && !staleDue && !watermarkDue) {
+            if (!scanDue && !dirtyDue && !watermarkDue) {
                 continue;
             }
             if (scanDue) {
@@ -609,10 +593,6 @@ public final class AreaScanService implements AutoCloseable {
             }
             if (dirtyDue) {
                 state.dirtyRetryAtNanos = 0;
-            }
-            if (staleDue) {
-                state.staleRetryAtNanos = 0;
-                startStaleMark(state);
             }
             if (watermarkDue) {
                 state.watermarkRetryAtNanos = 0;
@@ -995,7 +975,7 @@ public final class AreaScanService implements AutoCloseable {
         state.dirtyRetryAtNanos = 0;
         state.changed.clear();
         state.removed.clear();
-        queueStale(state, projectsForChunk(state.chunk));
+        syncState(state);
     }
 
     private ChunkScanFilter filterFor(ChunkKey chunk, List<AreaDefinition> areas) {
@@ -1040,7 +1020,7 @@ public final class AreaScanService implements AutoCloseable {
             state.scanWanted = false;
             state.sequence++;
             loadedChunks.remove(chunk);
-            queueStale(state, projectsForChunk(chunk));
+            syncState(state);
             return;
         }
         List<AreaDefinition> areas = catalog.areasCovering(chunk);
@@ -1275,7 +1255,6 @@ public final class AreaScanService implements AutoCloseable {
         if (!loaded && loadedChunks.contains(state.chunk)) {
             loadedChunks.remove(state.chunk);
             state.sequence++;
-            queueStale(state, projectsForChunk(state.chunk));
         }
         state.scanWanted = rescan && loaded;
         if (!loaded) {
@@ -1320,61 +1299,6 @@ public final class AreaScanService implements AutoCloseable {
         }
         captureWatermark(state, projectsForChunk(state.chunk));
         syncState(state);
-    }
-
-    private void queueStale(ChunkState state, Set<String> projects) {
-        if (projects.isEmpty() && catalog.areasCovering(state.chunk).isEmpty()) {
-            return;
-        }
-        state.stalePending++;
-        ensureReason(state, projects);
-        startStaleMark(state);
-        syncState(state);
-    }
-
-    /**
-     * Marks one unloaded chunk stale at a time. A failure keeps the pending reason (and its
-     * project fence) and arms the same monotonic backoff used by scan/dirty retries; a
-     * successful mark settles every coalesced request for this chunk. A fresh load or a full
-     * rescan supersedes the retry because that scan will rewrite the authoritative coverage.
-     */
-    private void startStaleMark(ChunkState state) {
-        if (!open.get() || state.staleMarkInFlight || state.stalePending == 0
-                || !retryDue(state.staleRetryAtNanos, clock.getAsLong())) {
-            return;
-        }
-        state.staleMarkInFlight = true;
-        state.staleRetryAtNanos = 0;
-        backend.markChunkStale(state.chunk).whenComplete((rows, error) -> enqueue(() -> {
-            if (!open.get()) {
-                return;
-            }
-            state.staleMarkInFlight = false;
-            if (loadedChunks.contains(state.chunk)) {
-                // A reload started a fresh full read: it owns coverage now, so the old
-                // stale retry must not keep the chunk fenced.
-                state.stalePending = 0;
-                state.staleRetryAtNanos = 0;
-                if (error == null) {
-                    broadcast(projectsForChunk(state.chunk));
-                    captureWatermark(state, projectsForChunk(state.chunk));
-                }
-                syncState(state);
-                return;
-            }
-            if (error != null) {
-                long now = clock.getAsLong();
-                state.staleRetryAtNanos = now + AUTO_RETRY_NANOS;
-                reportChunkFailure(state, "区块扫描发现未加载后标记过期失败，保留待处理并按退避重试",
-                        error, now);
-                syncState(state);
-                return;
-            }
-            state.stalePending = 0;
-            broadcast(projectsForChunk(state.chunk));
-            captureWatermark(state, projectsForChunk(state.chunk));
-            syncState(state);
-        }));
     }
 
     // ==================================================================
@@ -1790,7 +1714,7 @@ public final class AreaScanService implements AutoCloseable {
 
     private boolean isBusy(ChunkState state) {
         return state.scanWanted || state.scan != null || state.dirty != null
-                || state.stalePending > 0 || state.watermarkPending > 0
+                || state.watermarkPending > 0
                 || state.invalidationInFlight
                 || !state.changed.isEmpty() || !state.removed.isEmpty();
     }
@@ -1820,7 +1744,7 @@ public final class AreaScanService implements AutoCloseable {
             state.scanWanted = false;
             state.changed.clear();
             state.removed.clear();
-            if (state.stalePending == 0 && state.watermarkPending == 0) {
+            if (state.watermarkPending == 0) {
                 if (state.reasonId != 0) {
                     endReason(state.reasonId);
                     state.reasonId = 0;
@@ -1989,16 +1913,12 @@ public final class AreaScanService implements AutoCloseable {
         /** Automatic retry deadlines after scan/dirty storage or source failures (0 = none). */
         private long scanRetryAtNanos;
         private long dirtyRetryAtNanos;
-        /** Failed stale-mark retry deadline and single-flight guard (pending count stays > 0). */
-        private long staleRetryAtNanos;
-        private boolean staleMarkInFlight;
         /** Failed watermark re-read deadline and single-flight guard (pending count stays > 0). */
         private long watermarkRetryAtNanos;
         private boolean watermarkReadInFlight;
         private final FailureLog failures = new FailureLog();
         /** Bumped per accepted scan request; an op only clears requests it captured. */
         private long scanRequestSequence;
-        private int stalePending;
         private int watermarkPending;
         private boolean invalidationInFlight;
         private long invalidatedSequence = -1L;

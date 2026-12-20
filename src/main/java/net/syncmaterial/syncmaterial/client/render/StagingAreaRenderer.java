@@ -74,6 +74,8 @@ public class StagingAreaRenderer implements IRenderer
         private volatile WarehouseContainersSnapshot warehouseContainers = WarehouseContainersSnapshot.empty();
         private final Map<String, WarehouseContainersSnapshot> projectContainers = new ConcurrentHashMap<>();
         private final Map<String, Set<Integer>> projectWarehouseReferences = new ConcurrentHashMap<>();
+        private final Map<String, List<StagingAreaConfigResponseS2CPacket.AreaInfo>> projectWarehouseReferenceAreas
+                = new ConcurrentHashMap<>();
         private volatile WarehouseAreasSnapshot warehouseAreas = WarehouseAreasSnapshot.empty();
 
         public State() {}
@@ -166,6 +168,7 @@ public class StagingAreaRenderer implements IRenderer
             this.projectAreas.remove(schematicId);
             this.projectContainers.remove(schematicId);
             this.projectWarehouseReferences.remove(schematicId);
+            this.projectWarehouseReferenceAreas.remove(schematicId);
             this.renderEnabled.remove(schematicId);
             this.schematicNames.remove(schematicId);
             Highlight current = this.highlight;
@@ -186,6 +189,7 @@ public class StagingAreaRenderer implements IRenderer
             this.projectAreas.remove(projectId);
             this.projectContainers.remove(projectId);
             this.projectWarehouseReferences.remove(projectId);
+            this.projectWarehouseReferenceAreas.remove(projectId);
         }
 
         /**
@@ -213,6 +217,10 @@ public class StagingAreaRenderer implements IRenderer
             for (String key : List.copyOf(this.projectWarehouseReferences.keySet()))
             {
                 if (!projectId.equals(key)) this.projectWarehouseReferences.remove(key);
+            }
+            for (String key : List.copyOf(this.projectWarehouseReferenceAreas.keySet()))
+            {
+                if (!projectId.equals(key)) this.projectWarehouseReferenceAreas.remove(key);
             }
             for (String key : List.copyOf(this.schematicNames.keySet()))
             {
@@ -243,6 +251,7 @@ public class StagingAreaRenderer implements IRenderer
             this.projectAreas.clear();
             this.projectContainers.clear();
             this.projectWarehouseReferences.clear();
+            this.projectWarehouseReferenceAreas.clear();
             this.renderEnabled.clear();
             this.schematicNames.clear();
             this.highlight = Highlight.NONE;
@@ -343,11 +352,51 @@ public class StagingAreaRenderer implements IRenderer
                     referencedIds == null ? Set.of() : Set.copyOf(referencedIds));
         }
 
+        /**
+         * 协议 5 项目引用的完整仓库定义。它们来自该项目的权威快照，因此即使尚未打开
+         * 全局仓库界面，也能按项目引用的世界与坐标绘制线框；全局定义到达后按 areaId 优先。
+         */
+        public void applyProjectWarehouseReferenceAreas(String projectId,
+                List<StagingAreaConfigResponseS2CPacket.AreaInfo> areas)
+        {
+            if (projectId == null) return;
+            List<StagingAreaConfigResponseS2CPacket.AreaInfo> copy =
+                    areas == null ? List.of() : List.copyOf(areas);
+            this.projectWarehouseReferenceAreas.put(projectId, copy);
+            this.projectWarehouseReferences.put(projectId,
+                    copy.stream().map(StagingAreaConfigResponseS2CPacket.AreaInfo::areaId)
+                            .collect(java.util.stream.Collectors.toUnmodifiableSet()));
+        }
+
         /** 只清一个项目的仓库引用；不影响其他项目，也不影响 global 仓库定义。 */
         public void clearProjectWarehouseReferences(String projectId)
         {
             if (projectId == null) return;
             this.projectWarehouseReferences.remove(projectId);
+            this.projectWarehouseReferenceAreas.remove(projectId);
+        }
+
+        /** Global warehouse definitions plus any project-referenced definitions not yet loaded globally. */
+        public List<StagingAreaConfigResponseS2CPacket.AreaInfo> effectiveWarehouseAreas()
+        {
+            if (this.projectWarehouseReferenceAreas.isEmpty())
+            {
+                return this.warehouseAreas.areas();
+            }
+            java.util.LinkedHashMap<Integer, StagingAreaConfigResponseS2CPacket.AreaInfo> merged =
+                    new java.util.LinkedHashMap<>();
+            for (var area : this.warehouseAreas.areas())
+            {
+                merged.put(area.areaId(), area);
+            }
+            for (var areas : this.projectWarehouseReferenceAreas.values())
+            {
+                for (var area : areas)
+                {
+                    merged.putIfAbsent(area.areaId(), area);
+                }
+            }
+            return List.copyOf(merged.values());
         }
 
         /**
@@ -403,6 +452,8 @@ public class StagingAreaRenderer implements IRenderer
             this.clearAllSelections();
             this.clearWarehouseContainers();
             this.clearWarehouseAreas();
+            this.projectWarehouseReferences.clear();
+            this.projectWarehouseReferenceAreas.clear();
         }
 
         /** 不可变的仓库容器快照。 */
@@ -781,11 +832,14 @@ public class StagingAreaRenderer implements IRenderer
             java.util.List<net.syncmaterial.syncmaterial.core.AreaDefinition> areas) {
         State state = currentState();
         if (state == null) return;
-        List<Integer> ids = areas.stream().map(area -> area.id()).toList();
         if (projectId == null) {
+            List<Integer> ids = areas.stream().map(area -> area.id()).toList();
             updateWarehouseAreas(getWarehouseAreas(), ids);
         } else {
-            state.applyProjectWarehouseReferences(projectId, ids);
+            state.applyProjectWarehouseReferenceAreas(projectId,
+                    areas.stream().map(area -> new StagingAreaConfigResponseS2CPacket.AreaInfo(
+                            area.id(), area.name(), area.bounds().x1(), area.bounds().y1(), area.bounds().z1(),
+                            area.bounds().x2(), area.bounds().y2(), area.bounds().z2(), area.world())).toList());
         }
     }
 
@@ -1098,8 +1152,8 @@ public class StagingAreaRenderer implements IRenderer
         }
 
         // 整个渲染过程使用同一代快照
-        State.WarehouseAreasSnapshot snapshot = state.warehouseAreas();
-        if (snapshot.areas().isEmpty() || mc.player == null)
+        List<StagingAreaConfigResponseS2CPacket.AreaInfo> warehouseAreas = state.effectiveWarehouseAreas();
+        if (warehouseAreas.isEmpty() || mc.player == null)
         {
             return;
         }
@@ -1116,7 +1170,7 @@ public class StagingAreaRenderer implements IRenderer
         boolean labelEnabled = net.syncmaterial.syncmaterial.client.config.Configs.Render.LABEL_ENABLED.getBooleanValue();
         float labelScale = (float) net.syncmaterial.syncmaterial.client.config.Configs.Render.LABEL_SCALE.getDoubleValue();
 
-        for (var warehouse : snapshot.areas())
+        for (var warehouse : warehouseAreas)
         {
             // 逐个维度过滤：仓库是全局的，可能位于其他维度
             if (!matchesWorld(warehouse.world(), playerWorldId))

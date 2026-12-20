@@ -67,6 +67,10 @@ public final class MaterialListLayout {
     private static final int COLUMN_GAP = 6;
     private static final int ACTION_GAP = 8;
     private static final int ACTION_PADDING = 8;
+    /** Item names expand only up to this width; extra wide rows keep the numeric block near the name. */
+    private static final int ITEM_COLUMN_MAX_WIDTH = 280;
+    private static final int ITEM_COLUMN_ROW_WIDTH_FRACTION_DENOMINATOR = 5;
+    private static final int ITEM_COLUMN_ROW_WIDTH_FRACTION_NUMERATOR = 2;
     private static final String ELLIPSIS = "\u2026";
 
     private static final List<ColumnKey> DATA_COLUMNS = List.of(
@@ -250,7 +254,11 @@ public final class MaterialListLayout {
 
         long itemWidth = widths.get(ColumnKey.ITEM);
         if (naturalWidth <= input.rowWidth()) {
-            itemWidth += input.rowWidth() - naturalWidth;
+            long extra = input.rowWidth() - naturalWidth;
+            long percentageCap = (long) input.rowWidth() * ITEM_COLUMN_ROW_WIDTH_FRACTION_NUMERATOR
+                    / ITEM_COLUMN_ROW_WIDTH_FRACTION_DENOMINATOR;
+            long cap = Math.max(itemWidth, Math.min((long) ITEM_COLUMN_MAX_WIDTH, percentageCap));
+            itemWidth = Math.min(cap, itemWidth + extra);
         }
 
         List<Column> columns = new ArrayList<>(DATA_COLUMNS.size());
@@ -549,7 +557,7 @@ public final class MaterialListLayout {
     private static Alignment alignmentOf(ColumnKey key) {
         return key == ColumnKey.ITEM || key == ColumnKey.CLAIM
                 ? Alignment.LEFT
-                : Alignment.RIGHT;
+                : Alignment.CENTER;
     }
 
     private static ActionRegion actionAt(long x, long width) {
@@ -611,7 +619,8 @@ public final class MaterialListLayout {
     /** Horizontal alignment used by drawing and clipping. */
     public enum Alignment {
         LEFT,
-        RIGHT
+        RIGHT,
+        CENTER
     }
 
     /** Source-bar segment kinds in stable draw order. */
@@ -664,9 +673,11 @@ public final class MaterialListLayout {
         /** Draw x for already-clipped text, clamped to the column content bounds. */
         public int textX(String text, ToIntFunction<String> textWidth) {
             int measured = Math.min(contentWidth(), measure(textWidth, text));
-            return this.alignment == Alignment.RIGHT
-                    ? contentX() + contentWidth() - measured
-                    : contentX();
+            return switch (this.alignment) {
+                case LEFT -> contentX();
+                case RIGHT -> contentX() + contentWidth() - measured;
+                case CENTER -> contentX() + Math.max(0, (contentWidth() - measured) / 2);
+            };
         }
 
         /** Clips text to this column's content width. */

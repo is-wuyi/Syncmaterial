@@ -16,6 +16,7 @@ import net.syncmaterial.syncmaterial.core.AreaDefinition;
 import net.syncmaterial.syncmaterial.core.AreaKind;
 import net.syncmaterial.syncmaterial.core.CollaborationOutcome;
 import net.syncmaterial.syncmaterial.core.InterestKind;
+import net.syncmaterial.syncmaterial.core.PlayerIdentity;
 import net.syncmaterial.syncmaterial.core.ProjectProgressSnapshot;
 import net.syncmaterial.syncmaterial.core.ProjectViewAction;
 import net.syncmaterial.syncmaterial.core.ProjectViewScope;
@@ -77,7 +78,23 @@ final class FoundationProjectViewNetworkAdapter {
         if (player(server, runtime, player.getUUID()) == null) return;
         FoundationNetworkAdapter.send(player, ProjectViewPackets.opened(request.scope(), request.requestId(),
                 request.viewId(), request.generation(), UUID.randomUUID()));
-        sendContent(server, runtime, view, request.interestMask());
+        // Placements discovery stores only the uploader's name. Upgrade that name-only
+        // identity from this trusted online player before reading TEAM_STATE, so the owner
+        // is recognized on the first material-list open in this session.
+        long connection = runtime.connection(player.getUUID());
+        PlayerIdentity actor = new PlayerIdentity(player.getUUID(), player.getName().getString());
+        runtime.teams().reconcile(actor).whenComplete((ignored, error) ->
+                FoundationNetworkAdapter.execute(server, runtime, () -> {
+                    if (error != null) {
+                        net.syncmaterial.syncmaterial.SyncMaterial.LOGGER.warn(
+                                "打开项目视图时校正玩家身份失败，先发送当前可见内容", error);
+                    }
+                    ServerPlayer current = player(server, runtime, player.getUUID());
+                    if (current == null || runtime.connection(player.getUUID()) != connection
+                            || !runtime.views().matches(player.getUUID(), connection, request.scope(),
+                            request.viewId(), request.generation())) return;
+                    sendContent(server, runtime, view, request.interestMask());
+                }));
     }
 
     private static void setInterests(MinecraftServer server, ServerRuntime runtime, ServerPlayer player,

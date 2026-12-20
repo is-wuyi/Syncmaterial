@@ -340,4 +340,43 @@ class StagingAreaRendererStateTest {
         assertFalse(state.isWarehouseReferenced(1));
         assertTrue(state.isWarehouseReferenced(2));
     }
+
+    @Test
+    void projectReferencedWarehouseGeometryIsRenderableWithoutGlobalWarehouseView() {
+        var state = new StagingAreaRenderer.State();
+        AreaInfo nether = area(3, "下界旧仓库", "minecraft:the_nether");
+        state.applyProjectWarehouseReferenceAreas("project-a", List.of(nether));
+
+        assertEquals(List.of(nether), state.effectiveWarehouseAreas(),
+                "项目引用自带的仓库几何必须能直接用于线框，不必等全局仓库视图加载");
+        assertTrue(state.isWarehouseReferenced(3));
+
+        AreaInfo renamed = new AreaInfo(3, "下界旧仓库-改名", 0, 64, 0, 5, 70, 5,
+                "minecraft:the_nether");
+        AreaInfo overworld = area(9, "主仓库", "minecraft:overworld");
+        state.updateWarehouseAreas(List.of(renamed, overworld), List.of());
+        assertEquals(List.of(renamed, overworld), state.effectiveWarehouseAreas(),
+                "全局定义到达后按 areaId 去重，以全局仓库定义为准");
+
+        state.clearProjectWarehouseReferences("project-a");
+        assertEquals(List.of(renamed, overworld), state.effectiveWarehouseAreas());
+        assertFalse(state.isWarehouseReferenced(3));
+    }
+
+    @Test
+    void projectReferenceGeometrySurvivesGlobalClearUntilProjectIsCleared() {
+        var state = new StagingAreaRenderer.State();
+        AreaInfo nether = area(3, "下界旧仓库", "minecraft:the_nether");
+        state.applyProjectWarehouseReferenceAreas("project-a", List.of(nether));
+        state.applyProjectWarehouseReferenceAreas("project-b", List.of(area(4, "B", "w")));
+
+        state.clearWarehouseAreas();
+        assertEquals(Set.of(3, 4), state.warehouseReferences());
+        assertEquals(2, state.effectiveWarehouseAreas().size(),
+                "清空全局仓库定义不能丢掉项目引用仓库的线框几何");
+
+        state.activateProject("project-a");
+        assertEquals(List.of(nether), state.effectiveWarehouseAreas());
+        assertEquals(Set.of(3), state.warehouseReferences());
+    }
 }

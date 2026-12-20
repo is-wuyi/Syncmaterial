@@ -65,7 +65,7 @@ class AreaRuntimeIntegrationTest {
     }
 
     @Test
-    void unloadPreservesLastKnownAndReloadReplacesRatherThanAdds() throws Exception {
+    void unloadKeepsValidatedStockAndReloadReplacesRatherThanAdds() throws Exception {
         try (ServerRuntime runtime = runtime()) {
             FixtureSource source = new FixtureSource();
             source.observations = List.of(observation(32));
@@ -75,11 +75,11 @@ class AreaRuntimeIntegrationTest {
             drain(runtime, () -> ready(runtime, 32));
             source.loaded = false;
             runtime.areas().chunkUnloaded(CHUNK);
-            runtime.store().areaScanStore().inventoryRevision().get(5, TimeUnit.SECONDS);
-            var stale = runtime.store().snapshot(PROJECT).get(5, TimeUnit.SECONDS).orElseThrow().inventory();
-            assertFalse(stale.known());
-            assertEquals(32L, stale.staging().get(STONE));
-            assertFalse(stale.freshness().isEmpty());
+            var known = runtime.store().snapshot(PROJECT).get(5, TimeUnit.SECONDS).orElseThrow().inventory();
+            assertTrue(known.known(), "unloading a chunk must not make validated stock unknown");
+            assertEquals(32L, known.staging().get(STONE));
+            assertTrue(known.freshness().isEmpty(), "unloading must not leave a stale freshness warning");
+            assertTrue(runtime.areas().isInventoryCurrent(PROJECT, known));
 
             source.loaded = true;
             source.observations = List.of(observation(16));

@@ -77,6 +77,7 @@ class FoundationProjectViewNetworkAdapterTest {
     private CollaborationService collaboration;
     private ProjectViewTracker views;
     private ProjectInterestRegistry interests;
+    private TeamManagementService teams;
     private ServerPlayNetworking.Context context;
     private ProjectProgressRead read;
     private ProjectProgressSnapshot snapshot;
@@ -115,8 +116,10 @@ class FoundationProjectViewNetworkAdapterTest {
         when(runtime.connection(playerId)).thenReturn(1L);
         when(runtime.nextPublicationSequence()).thenReturn(11L);
         when(runtime.teamRequests()).thenReturn(new TeamRequestTracker());
-        TeamManagementService teams = mock(TeamManagementService.class);
+        teams = mock(TeamManagementService.class);
         when(runtime.teams()).thenReturn(teams);
+        when(teams.reconcile(any(PlayerIdentity.class)))
+                .thenReturn(CompletableFuture.completedFuture(null));
         net.syncmaterial.syncmaterial.server.area.AreaScanService areas =
                 mock(net.syncmaterial.syncmaterial.server.area.AreaScanService.class);
         when(runtime.areas()).thenReturn(areas);
@@ -202,6 +205,15 @@ class FoundationProjectViewNetworkAdapterTest {
                 .map(MaterialCatalogUpdateS2CPacket.class::cast).findFirst().orElseThrow();
         assertEquals(runtime.catalogs().currentRevision(playerId, PROJECT, 1).orElseThrow(), token.revision());
         assertEquals(3, snapshot.catalogRevision(), "persisted revision remains separate from management token");
+    }
+
+    @Test
+    void openReconcilesTrustedIdentityBeforeReadingTeamState() {
+        receive(command(SCOPE, 99, 7, 3, ProjectViewAction.OPEN, InterestKind.TEAM.bit()));
+
+        var order = inOrder(teams);
+        order.verify(teams).reconcile(new PlayerIdentity(playerId, "Player"));
+        order.verify(teams).state(PROJECT);
     }
 
     @Test

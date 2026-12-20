@@ -123,6 +123,32 @@ class MaterialListLayoutTest {
     }
 
     @Test
+    void numericColumnsAreCenteredAndWideItemColumnStopsGrowing() {
+        MaterialListLayout layout = MaterialListLayout.compute(2000, CODEPOINT_WIDTH,
+                samples("1", "Item", "Claim"), "Claim", 0);
+        assertEquals(MaterialListLayout.Alignment.LEFT,
+                layout.column(MaterialListLayout.ColumnKey.ITEM).alignment());
+        assertEquals(MaterialListLayout.Alignment.LEFT,
+                layout.column(MaterialListLayout.ColumnKey.CLAIM).alignment());
+        for (MaterialListLayout.ColumnKey key : List.of(
+                MaterialListLayout.ColumnKey.TOTAL,
+                MaterialListLayout.ColumnKey.MISSING,
+                MaterialListLayout.ColumnKey.MINE,
+                MaterialListLayout.ColumnKey.OTHERS,
+                MaterialListLayout.ColumnKey.STAGING,
+                MaterialListLayout.ColumnKey.WAREHOUSE)) {
+            MaterialListLayout.Column column = layout.column(key);
+            assertEquals(MaterialListLayout.Alignment.CENTER, column.alignment());
+            int textX = column.textX("1", CODEPOINT_WIDTH);
+            assertEquals(column.contentX() + (column.contentWidth() - 1) / 2, textX);
+        }
+        assertTrue(layout.column(MaterialListLayout.ColumnKey.ITEM).width() <= 280,
+                "wide screens must not keep stretching the item column");
+        assertTrue(layout.action().x() - layout.column(MaterialListLayout.ColumnKey.CLAIM).right() > 100,
+                "leftover width belongs between the data columns and the pinned action, not inside the item column");
+    }
+
+    @Test
     void extremelyNarrowWidths_reportOverflowWithoutNegativeGeometry() {
         MaterialListLayout layout = MaterialListLayout.compute(40, CODEPOINT_WIDTH,
                 samples(Long.toString(Long.MAX_VALUE), "Very Long Material Name",

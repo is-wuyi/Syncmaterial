@@ -309,7 +309,7 @@ public class FoundationServerGameTest {
     }
 
     @GameTest(structure = "empty", maxTicks = 900)
-    public void unloadKeepsLastKnownAndReloadReplaces(GameTestHelper helper) {
+    public void unloadKeepsValidatedAndReloadReplaces(GameTestHelper helper) {
         ServerRuntime runtime = runtime(helper);
         String projectId = createProject(runtime, "native-unload");
         List<BlockPos> blocks = new ArrayList<>();
@@ -331,11 +331,12 @@ public class FoundationServerGameTest {
                     }
                     FoundationAreaEvents.chunkUnloaded(level, chunk);
                     phase[0] = 1;
-                    throw helper.assertionException("等待卸载后的最近观测");
+                    throw helper.assertionException("等待卸载后的已完成覆盖");
                 }
                 if (phase[0] == 1) {
-                    if (!(!view.known() && count(view, "minecraft:stone") == 5)) {
-                        throw helper.assertionException("区块卸载后必须保留最近观测并标记未知/过期");
+                    if (!(view.known() && view.freshness().isEmpty()
+                            && count(view, "minecraft:stone") == 5)) {
+                        throw helper.assertionException("已验证区块卸载后必须保持新鲜并保留最近观测");
                     }
                     chest.setItem(0, new ItemStack(Items.DIRT, 6));
                     FoundationAreaEvents.chunkLoaded(level, chunk);
@@ -366,9 +367,8 @@ public class FoundationServerGameTest {
             throw error;
         }
     }
-
     @GameTest(structure = "syncmaterial-foundation-test:isolated_chunk", maxTicks = 900)
-    public void unreferencedWarehouseUnloadRetainsStaleCoverageUntilReload(GameTestHelper helper) {
+    public void unreferencedWarehouseUnloadKeepsFreshUntilReload(GameTestHelper helper) {
         ServerRuntime runtime = runtime(helper);
         String projectId = createProject(runtime, "native-unreferenced-unload");
         List<BlockPos> blocks = new ArrayList<>();
@@ -409,15 +409,15 @@ public class FoundationServerGameTest {
                     }
                     FoundationAreaEvents.chunkUnloaded(level, chunk);
                     phase[0] = 2;
-                    throw helper.assertionException("等待无引用仓库的卸载覆盖标为过期");
+                    throw helper.assertionException("等待无引用仓库的卸载保留完整覆盖");
                 }
                 if (phase[0] == 2) {
                     var coverage = runtime.store().areaScanStore().coverage(warehouseId).join();
                     ChunkKey unloaded = FoundationAreaEvents.chunkKey(level, chunk);
                     var unloadedCoverage = coverage.stream().filter(row -> row.chunk().equals(unloaded)).toList();
                     if (unloadedCoverage.size() != 1 || unloadedCoverage.get(0).state()
-                            != net.syncmaterial.syncmaterial.server.storage.AreaScanStore.CoverageState.STALE) {
-                        throw helper.assertionException("无项目引用不能跳过仓库卸载的过期标记");
+                            != net.syncmaterial.syncmaterial.server.storage.AreaScanStore.CoverageState.COMPLETE) {
+                        throw helper.assertionException("无项目引用也必须保留已验证仓库区块的完整覆盖");
                     }
                     if (coverage.stream().filter(row -> !row.chunk().equals(unloaded)).anyMatch(row -> row.state()
                             != net.syncmaterial.syncmaterial.server.storage.AreaScanStore.CoverageState.COMPLETE)) {
@@ -433,18 +433,18 @@ public class FoundationServerGameTest {
                             .referencedWarehouseIds(projectId).contains(warehouseId)) {
                         throw helper.assertionException("重新添加仓库引用未生效");
                     }
-                    AreaInventoryView stale = view(runtime, projectId);
-                    if (stale.known() || !stale.hasWarnings()
-                            || stale.warehouse().getOrDefault("minecraft:stone", 0L) != 5) {
-                        throw helper.assertionException("重新引用不能把卸载前的数量当作新鲜库存");
+                    AreaInventoryView fresh = view(runtime, projectId);
+                    if (!(fresh.known() && fresh.freshness().isEmpty()
+                            && fresh.warehouse().getOrDefault("minecraft:stone", 0L) == 5)) {
+                        throw helper.assertionException("重新引用已验证的卸载仓库必须继续显示为新鲜库存");
                     }
                     chest.setItem(0, new ItemStack(Items.STONE, 7));
                     FoundationAreaEvents.chunkLoaded(level, chunk);
                     phase[0] = 4;
                     throw helper.assertionException("等待重新加载后的仓库扫描");
                 }
-                AreaInventoryView fresh = view(runtime, projectId);
-                if (!(fresh.known() && fresh.warehouse().getOrDefault("minecraft:stone", 0L) == 7)) {
+                AreaInventoryView reloaded = view(runtime, projectId);
+                if (!(reloaded.known() && reloaded.warehouse().getOrDefault("minecraft:stone", 0L) == 7)) {
                     throw helper.assertionException("重新加载必须替换最近观测并恢复新鲜状态");
                 }
             });
@@ -453,7 +453,6 @@ public class FoundationServerGameTest {
             throw error;
         }
     }
-
     @GameTest(structure = "empty", maxTicks = 500)
     public void unloadedAreaStaysUnknownWithoutLoadingChunks(GameTestHelper helper) {
         ServerRuntime runtime = runtime(helper);

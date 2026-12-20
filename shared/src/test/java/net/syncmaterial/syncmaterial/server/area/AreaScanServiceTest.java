@@ -243,7 +243,8 @@ class AreaScanServiceTest {
         fixture.resetCounters();
         fixture.service.chunkUnloaded(chunk);
         fixture.runTicks(12);
-        assertEquals(1, fixture.backend.stales.size());
+        assertTrue(fixture.backend.stales.isEmpty(), "unload must not stale last-known rows");
+        assertTrue(fixture.backend.complete.contains(chunk), "the completed chunk stays fresh after unload");
         assertTrue(fixture.backend.chunkApplies.isEmpty(), "unload must not commit an empty chunk");
         assertTrue(fixture.backend.dirtyApplies.isEmpty(), "unload must preserve canonical last-known rows");
     }
@@ -343,7 +344,9 @@ class AreaScanServiceTest {
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled, WORLD));
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled, NETHER));
 
-        fixture.service.chunkUnloaded(overworld);
+        fixture.backend.failInvalidation = true;
+        fixture.service.containerChanged(key(1, 1, 1));
+        fixture.runTicks(6);
 
         assertFalse(fixture.service.isInventoryCurrent(PROJECT, settled),
                 "the original full-project fence must still block on any dimension");
@@ -352,9 +355,11 @@ class AreaScanServiceTest {
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, settled, NETHER),
                 "the same pending reason must not block fresh nether pickup");
 
+        fixture.backend.failInvalidation = false;
+        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
         fixture.runTicks(12);
+        tickUntil(fixture.service, () -> "overworld dirty retry settles", () -> !fixture.service.hasPendingWork());
 
-        assertTrue(fixture.backend.stales.contains(overworld));
         assertFalse(fixture.service.isInventoryCurrent(PROJECT, settled, NETHER),
                 "a nether view sampled before the overworld commit must fail the global revision fence");
         AreaInventoryView latest = view(true, fixture.backend.revision);
@@ -710,7 +715,8 @@ class AreaScanServiceTest {
         fixture.source.loaded.remove(chunk);
         fixture.service.chunkUnloaded(chunk);
         fixture.runTicks(8);
-        assertEquals(List.of(chunk), fixture.backend.stales, "unload keeps the canonical rows stale");
+        assertTrue(fixture.backend.stales.isEmpty(), "unload must keep canonical complete rows fresh");
+        assertTrue(fixture.backend.complete.contains(chunk));
         fixture.resetCounters();
 
         fixture.service.containerChanged(key(1, 1, 1));
@@ -880,7 +886,7 @@ class AreaScanServiceTest {
     }
 
     @Test
-    void unreferencedWarehouseUnloadMarksCoverageStaleAndLaterReferenceStaysUnknown() throws Exception {
+    void unreferencedWarehouseUnloadKeepsFreshCoverageAndReloadRefreshes() throws Exception {
         try (SqliteProjectStore store = SqliteProjectStore.open(tempDir.resolve("area-scan.sqlite"))) {
             store.ingest(new SchematicMetadata(PROJECT, "Project", Path.of("fixture.litematic"), "hash",
                             new PlayerIdentity(UUID.randomUUID(), "Owner")),
@@ -913,43 +919,42 @@ class AreaScanServiceTest {
                 awaitCoverage(service, store, warehouse.id(), AreaScanStore.CoverageState.COMPLETE,
                         "the reference removal");
 
-                // The chunk unloads while no project references the warehouse.
+                // Unloading a chunk does not invalidate already validated rows: its contents
+                // cannot change while the chunk is unloaded.
                 source.loaded.remove(chunk);
                 service.chunkUnloaded(chunk);
-                assertTrue(service.configuration().orElseThrow().warehouseReferences().isEmpty());
-                awaitCoverage(service, store, warehouse.id(), AreaScanStore.CoverageState.STALE,
-                        "the unreferenced unload");
+                assertEquals(AreaScanStore.CoverageState.COMPLETE,
+                        store.areaScanStore().coverage(warehouse.id()).join().get(0).state(),
+                        "unload must keep the validated coverage row complete");
 
-                // A later reference must not expose the last complete rows as fresh.
+                // Re-referencing while unloaded exposes the last validated data as fresh.
                 store.addWarehouseReference(PROJECT, warehouse.id()).get(5, TimeUnit.SECONDS);
                 awaitRefresh(service, store);
-                for (int i = 0; i < 5; i++) {
-                    service.tick();
-                }
-                AreaInventoryView stale = inventory(store);
-                assertFalse(stale.known(), "an unloaded warehouse must stay unknown after being re-referenced");
-                assertTrue(stale.hasWarnings());
-                assertEquals(5L, stale.warehouse().getOrDefault("minecraft:stone", 0L),
-                        "last-known counts stay visible even though they are not known");
-                assertFalse(service.isInventoryCurrent(PROJECT, stale));
+                tickUntil(service, () -> "re-referenced fresh warehouse stays known and current",
+                        () -> {
+                            AreaInventoryView view = inventory(store);
+                            return view.known() && service.isInventoryCurrent(PROJECT, view)
+                                    && !service.hasPendingWork();
+                        });
+                AreaInventoryView fresh = inventory(store);
+                assertTrue(fresh.known(), "unload must not make a validated warehouse unknown");
+                assertFalse(fresh.hasWarnings());
+                assertEquals(5L, fresh.warehouse().getOrDefault("minecraft:stone", 0L));
 
-                // Reload replaces last-known rows with a fresh observation.
+                // Re-loading performs a fresh scan and replaces the last observation.
                 source.loaded.add(chunk);
                 source.full.put(chunk, List.of(observation(1, 1, 1, "minecraft:stone", 7)));
                 service.chunkLoaded(chunk);
-                awaitCoverage(service, store, warehouse.id(), AreaScanStore.CoverageState.COMPLETE,
-                        "the reload scan");
-                awaitReady(service, store);
-                AreaInventoryView fresh = inventory(store);
-                assertTrue(fresh.known());
-                assertTrue(service.isInventoryCurrent(PROJECT, fresh));
-                assertEquals(7L, fresh.warehouse().getOrDefault("minecraft:stone", 0L));
+                tickUntil(service, () -> "reload scan refreshes the warehouse count", () -> {
+                    AreaInventoryView view = inventory(store);
+                    return view.known() && service.isInventoryCurrent(PROJECT, view)
+                            && view.warehouse().getOrDefault("minecraft:stone", 0L) == 7L;
+                });
             }
         }
     }
-
     @Test
-    void warehouseUnloadInvalidatesOnlyItsChunkWhenAreaSpansLoadedNeighbors() throws Exception {
+    void unloadKeepsFreshCoverageAndRestartRequiresEveryChunkToRescan() throws Exception {
         try (SqliteProjectStore store = SqliteProjectStore.open(tempDir.resolve("cross-chunk-stale.sqlite"))) {
             store.ingest(new SchematicMetadata(PROJECT, "Project", Path.of("fixture.litematic"), "hash",
                             new PlayerIdentity(UUID.randomUUID(), "Owner")),
@@ -970,43 +975,64 @@ class AreaScanServiceTest {
                 service.attachSource(source);
                 awaitReady(service, store);
                 assertEquals(12L, inventory(store).warehouse().get("minecraft:stone"));
-                store.removeWarehouseReference(PROJECT, warehouse.id()).get(5, TimeUnit.SECONDS);
-                awaitRefresh(service, store);
-                tickUntil(service, () -> "both warehouse chunks must finish before unloading one", () -> {
-                    var rows = store.areaScanStore().coverage(warehouse.id()).join();
-                    return rows.size() == 2 && rows.stream().allMatch(row -> row.state()
-                            == AreaScanStore.CoverageState.COMPLETE) && !service.hasPendingWork();
-                });
+
+                // Unloading one chunk while the area is fully fresh must keep both chunks
+                // and the project inventory current, including the unloaded neighbor.
                 source.loaded.remove(first);
                 service.chunkUnloaded(first);
-                tickUntil(service, () -> "only the unloaded chunk must become stale", () -> {
-                    var rows = store.areaScanStore().coverage(warehouse.id()).join();
-                    return rows.size() == 2 && rows.stream().anyMatch(row -> row.chunk().equals(first)
-                            && row.state() == AreaScanStore.CoverageState.STALE);
-                });
+                for (int i = 0; i < 8; i++) {
+                    service.tick();
+                }
                 var coverage = store.areaScanStore().coverage(warehouse.id()).join();
-                assertTrue(coverage.stream().anyMatch(row -> row.chunk().equals(neighbor)
-                        && row.state() == AreaScanStore.CoverageState.COMPLETE));
-                store.addWarehouseReference(PROJECT, warehouse.id()).get(5, TimeUnit.SECONDS);
-                awaitRefresh(service, store);
-                AreaInventoryView stale = inventory(store);
-                assertFalse(stale.known());
-                assertEquals(12L, stale.warehouse().get("minecraft:stone"));
-                assertTrue(stale.hasWarnings());
-                assertTrue(stale.freshness().stream().allMatch(warning -> warning.areaId() == warehouse.id()));
-                source.full.put(first, List.of(observation(1, 1, 1, "minecraft:stone", 9)));
-                source.loaded.add(first);
-                service.chunkLoaded(first);
-                awaitReady(service, store);
-                assertEquals(16L, inventory(store).warehouse().get("minecraft:stone"));
+                assertTrue(coverage.size() == 2 && coverage.stream()
+                                .allMatch(row -> row.state() == AreaScanStore.CoverageState.COMPLETE),
+                        "unload must keep both validated chunk rows complete: " + coverage);
+                AreaInventoryView afterUnload = inventory(store);
+                assertTrue(afterUnload.known(), "unload must not mark the area stale or unknown");
+                assertEquals(12L, afterUnload.warehouse().get("minecraft:stone"));
+                assertTrue(service.isInventoryCurrent(PROJECT, afterUnload));
+            }
+
+            // A server restart stales every stored row. Loading only one chunk of a
+            // multi-chunk area must leave the whole area stale until every chunk is rescanned.
+            FakeSource restartSource = new FakeSource();
+            restartSource.loaded.add(neighbor);
+            restartSource.full.put(neighbor, List.of(observation(17, 1, 1, "minecraft:stone", 7)));
+            try (AreaScanService restarted = new AreaScanService(RUNTIME, ignored -> {}, store)) {
+                awaitCatalog(restarted, warehouse.id());
+                restarted.attachSource(restartSource);
+                tickUntil(restarted, () -> "neighbor must rescan while the missing chunk stays stale",
+                        () -> {
+                            var rows = store.areaScanStore().coverage(warehouse.id()).join();
+                            return rows.size() == 2
+                                    && rows.stream().anyMatch(row -> row.chunk().equals(neighbor)
+                                            && row.state() == AreaScanStore.CoverageState.COMPLETE)
+                                    && rows.stream().anyMatch(row -> row.chunk().equals(first)
+                                            && row.state() == AreaScanStore.CoverageState.STALE)
+                                    && !restarted.hasPendingWork();
+                        });
+                AreaInventoryView partial = inventory(store);
+                assertFalse(partial.known(),
+                        "a multi-chunk area is not fresh until every chunk has been revalidated");
+                assertTrue(partial.hasWarnings());
+                assertEquals(12L, partial.warehouse().get("minecraft:stone"),
+                        "last-known counts stay visible while the area stays stale");
+                assertFalse(restarted.isInventoryCurrent(PROJECT, partial));
+
+                // Only after the missing chunk loads and scans does the whole area become fresh.
+                restartSource.full.put(first, List.of(observation(1, 1, 1, "minecraft:stone", 9)));
+                restartSource.loaded.add(first);
+                restarted.chunkLoaded(first);
+                tickUntil(restarted, () -> "both chunks must rescan before the area is fresh", () -> {
+                    var rows = store.areaScanStore().coverage(warehouse.id()).join();
+                    return rows.size() == 2 && rows.stream()
+                            .allMatch(row -> row.state() == AreaScanStore.CoverageState.COMPLETE)
+                            && inventory(store).warehouse().getOrDefault("minecraft:stone", 0L) == 16L
+                            && restarted.isInventoryCurrent(PROJECT, inventory(store));
+                });
             }
         }
     }
-
-    // ==================================================================
-    // Automatic failure backoff (no-spin) and recovery
-    // ==================================================================
-
     @Test
     void catalogAutoRefreshFailureBacksOffByMonotonicTimeAndRecovers() {
         Fixture fixture = new Fixture(backend -> backend.failCatalog = true);
@@ -1199,7 +1225,7 @@ class AreaScanServiceTest {
     }
 
     @Test
-    void staleMarkFailureKeepsChunkFencedUntilBackoffRetrySucceeds() {
+    void unloadDoesNotAttemptStaleMarkOrFenceFreshCoverage() {
         Fixture fixture = new Fixture();
         fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
         fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
@@ -1207,38 +1233,19 @@ class AreaScanServiceTest {
         fixture.runTicks(20);
         ChunkKey chunk = chunk(0, 0);
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
-        long oldRevision = fixture.backend.revision;
 
         fixture.backend.failMarkStale = true;
         fixture.service.chunkUnloaded(chunk);
-        fixture.runTicks(6);
-        assertEquals(1, fixture.backend.markStaleCalls, "the unload must attempt the stale mark once");
-        assertTrue(fixture.backend.stales.isEmpty(), "a failed stale mark must not be recorded as stale");
-        assertTrue(fixture.service.hasPendingWork(), "a failed stale mark must keep the chunk fenced");
-        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
-                "the old committed view must stay not-current");
-        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)),
-                "even the newest committed revision must stay fenced until the stale mark succeeds");
-
-        int frozenCalls = fixture.backend.markStaleCalls;
-        fixture.runTicks(300);
-        assertEquals(frozenCalls, fixture.backend.markStaleCalls,
-                "a failed stale mark must not be retried every tick");
-
-        fixture.backend.failMarkStale = false;
-        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
-        fixture.runTicks(8);
-        assertTrue(fixture.backend.stales.contains(chunk),
-                "the due backoff retry must mark the unloaded chunk stale");
-        tickUntil(fixture.service, () -> "the recovered stale mark must release its fence",
-                () -> !fixture.service.hasPendingWork());
-        assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
-                "an old revision must remain fenced after the stale watermark advances");
+        fixture.runTicks(20);
+        assertEquals(0, fixture.backend.markStaleCalls, "unload must not attempt a stale mark");
+        assertTrue(fixture.backend.stales.isEmpty());
+        assertFalse(fixture.service.hasPendingWork(), "unload must not leave a stale retry fence");
+        assertTrue(fixture.backend.complete.contains(chunk), "the completed chunk stays fresh after unload");
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
     }
 
     @Test
-    void fullReloadScanSupersedesFailedStaleMarkRetry() {
+    void reloadAfterUnloadRescansWithoutStaleMark() {
         Fixture fixture = new Fixture();
         fixture.backend.areas.add(area(1, PROJECT, 0, 15, 0, 15));
         fixture.source.full.put(chunk(0, 0), List.of(observation(1, 1, 1, "minecraft:stone", 5)));
@@ -1248,24 +1255,23 @@ class AreaScanServiceTest {
 
         fixture.backend.failMarkStale = true;
         fixture.service.chunkUnloaded(chunk);
-        fixture.runTicks(6);
-        assertTrue(fixture.service.hasPendingWork());
-        assertEquals(1, fixture.backend.markStaleCalls);
+        fixture.runTicks(20);
+        assertFalse(fixture.service.hasPendingWork(), "unload must settle without stale retry");
+        assertEquals(0, fixture.backend.markStaleCalls);
 
+        fixture.resetCounters();
+        fixture.source.full.put(chunk, List.of(observation(1, 1, 1, "minecraft:stone", 9)));
         fixture.source.loaded.add(chunk);
         fixture.service.chunkLoaded(chunk);
         fixture.runTicks(20);
         tickUntil(fixture.service, () -> "the reloaded chunk must settle through its full scan",
                 () -> !fixture.service.hasPendingWork());
         assertTrue(fixture.service.isInventoryCurrent(PROJECT, view(true, fixture.backend.revision)));
-        assertTrue(fixture.backend.stales.isEmpty(),
-                "a reload must not leave the failed stale mark as an authoritative stale row");
-
-        int supersededCalls = fixture.backend.markStaleCalls;
-        fixture.advance(AreaScanService.AUTO_RETRY_NANOS);
-        fixture.runTicks(20);
-        assertEquals(supersededCalls, fixture.backend.markStaleCalls,
-                "the full rescan must supersede the old stale-mark retry");
+        assertTrue(fixture.backend.stales.isEmpty());
+        assertEquals(0, fixture.backend.markStaleCalls);
+        assertTrue(fixture.backend.chunkApplies.stream()
+                .anyMatch(applied -> applied.observations().stream()
+                        .anyMatch(observation -> Long.valueOf(9).equals(observation.counts().get("minecraft:stone")))));
     }
 
     @Test
@@ -1279,9 +1285,9 @@ class AreaScanServiceTest {
         long oldRevision = fixture.backend.revision;
 
         fixture.backend.failInventoryRevision = true;
-        fixture.service.chunkUnloaded(chunk);
-        fixture.runTicks(6);
-        assertTrue(fixture.backend.stales.contains(chunk));
+        fixture.source.selected.put(key(1, 1, 1), observation(1, 1, 1, "minecraft:stone", 9));
+        fixture.service.containerChanged(key(1, 1, 1));
+        fixture.runTicks(12);
         assertTrue(fixture.service.hasPendingWork(),
                 "a failed watermark read must keep the pending reason");
         assertFalse(fixture.service.isInventoryCurrent(PROJECT, view(true, oldRevision)),
